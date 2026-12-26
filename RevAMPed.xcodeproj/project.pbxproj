@@ -1,0 +1,931 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		0068DD1BF14F51DD04F46E6D /* DESIGN_STUDY.md in Resources */ = {isa = PBXBuildFile; fileRef = EE1454C9A87BE9EF65356B3C /* DESIGN_STUDY.md */; };
+		0CA59D09C55D7B0108A32917 /* EqualizerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1EF2B1B38D34A927BE96DB4A /* EqualizerView.swift */; };
+		1126C331E00AF9F116C27580 /* PlexKit in Frameworks */ = {isa = PBXBuildFile; productRef = 3113501B61BFFFFCA33903C9 /* PlexKit */; };
+		2E60FAFC1212385D82D31E2F /* LocalCollectionModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = DC057836A425FEEAF004E4B3 /* LocalCollectionModel.swift */; };
+		099F97E0F5B9DB2618938A64 /* DeviceCollectionModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1E128C0E59E63B3F4B6EEE41 /* DeviceCollectionModel.swift */; };
+		3D853AE3B50BFD729C47D5FA /* LocalCollectionsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C1AA538DAC9623E5B44D4175 /* LocalCollectionsView.swift */; };
+		5B220839E10DF8F68E337411 /* MusicEntities.swift in Sources */ = {isa = PBXBuildFile; fileRef = 55454BF7FFD2F9FF9C12EC8C /* MusicEntities.swift */; };
+		61608595D44C11B7F54B3B8B /* PlaybackKit in Frameworks */ = {isa = PBXBuildFile; productRef = DA28203065C4C7839FDCBE67 /* PlaybackKit */; };
+		6347AF28D147D74F6A0F8560 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 5D39BA30CAC745F81A89650A /* Assets.xcassets */; };
+		684AE9B77434465580BF7D7B /* AppModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 313025E47AEEC64699A54573 /* AppModel.swift */; };
+		69DB2A63678D3D76A6FFA534 /* RevAMPedWidgets.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 9F35647CD9980335CA5F05E9 /* RevAMPedWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		6AA99BD81B10199E30951A26 /* PlaybackIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 43154DC2DFBA49F93D52545E /* PlaybackIntents.swift */; };
+		707693585CF52C9580A00C60 /* ArtworkKit in Frameworks */ = {isa = PBXBuildFile; productRef = 55EFDF78FB06058058E16022 /* ArtworkKit */; };
+		74FD3191D17245EA37EA2E77 /* LibraryViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = E272DE759EEABE6223F32A3F /* LibraryViews.swift */; };
+		79B7DC46B81325EA56B5C5D0 /* VisualizerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B590F6E7216FA3EC269E118B /* VisualizerView.swift */; };
+		EBB5FF6C60D9F654D6FE4EC5 /* VisualizerPaletteControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4838638AEBA5813553C9F858 /* VisualizerPaletteControls.swift */; };
+		001856CF703A92EDDF265972 /* PlayerVisualizerStage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1C98B3C38CEBFC557178FC33 /* PlayerVisualizerStage.swift */; };
+		9389582F92261BA86B7C310D /* PlayerLyricsStage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9D377D661B30B6D8D1EB7431 /* PlayerLyricsStage.swift */; };
+		7EE3148619F8BD9ABE82D523 /* ConnectionViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8F8088D5C7E194F4A8FD326C /* ConnectionViews.swift */; };
+		7FB0D47E7E8F38B0FF379DD9 /* NavigationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2FAD9952746918F797314AF6 /* NavigationTests.swift */; };
+		82CA048402CDA8E54298DEC8 /* RootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 268DCAAC36F1CE45251653F8 /* RootView.swift */; };
+		86D7A833805075DCB84CD025 /* PlaylistViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 86BFE5724D16DDA98FB4F1A8 /* PlaylistViews.swift */; };
+		8A49F3BEF7F72B3372CCA5F1 /* HomePINValidation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 29955779743194F049E16D25 /* HomePINValidation.swift */; };
+		8C2E1C446B4D0C11046EFC95 /* CarPlaySceneDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6C1D64B6997C8CBEF7CE34D9 /* CarPlaySceneDelegate.swift */; };
+		907BF6AFD9A37917DBB89622 /* StudyArtwork.swift in Sources */ = {isa = PBXBuildFile; fileRef = CBDB2C52E9B1356BD1F3197A /* StudyArtwork.swift */; };
+		9B458F19EB09EC3356B6D171 /* MusicComponents.swift in Sources */ = {isa = PBXBuildFile; fileRef = AED2601C0966D312F8EE1329 /* MusicComponents.swift */; };
+		9DCBFC87F62346DBB811F830 /* HomeProfilePINView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6BDCCD776419706AB2F8F66E /* HomeProfilePINView.swift */; };
+		A6D10CCF5DE82CD038844481 /* PlayerViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3BFAB67320794012F1ABB5CB /* PlayerViews.swift */; };
+		B23E83757D8C712FE4C771A2 /* DesignStudy.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5EBF43847A270286572B4C36 /* DesignStudy.swift */; };
+		B2FE4A858E9B9012FFF8AF63 /* HomeProfileView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 17A096B13775C9B36591B004 /* HomeProfileView.swift */; };
+		B596A72F18AB1A8EF2D07AF7 /* RevAMPedWidgets.swift in Sources */ = {isa = PBXBuildFile; fileRef = 40DA95C5B447EA5D4DD73683 /* RevAMPedWidgets.swift */; };
+		B6303640151C15AAA61D5CEA /* RevAMPedDomain in Frameworks */ = {isa = PBXBuildFile; productRef = 9D1C635F8EA6E962F8E0F116 /* RevAMPedDomain */; };
+		B64277D2D4618775E543B595 /* ListeningViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6BFAFB83D50040C206936768 /* ListeningViews.swift */; };
+		B8BB66DE7C78788910A52418 /* SystemPlaybackAdapter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9C67DA9DB803D8F3C2C44C3E /* SystemPlaybackAdapter.swift */; };
+		C1732D29F9CA122744228AC7 /* EqualizerProfilesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 87C82EE66A03811DE25BAAB6 /* EqualizerProfilesView.swift */; };
+		CDDFA4AC45EBD62DFFE1F5A1 /* IntegrationBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2173F96FA6CCE031EBFDF35F /* IntegrationBridge.swift */; };
+		D1374BCD02B4118A7FBEAB53 /* LocalPlaylistDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 69DF931484A8376B6F450909 /* LocalPlaylistDetailView.swift */; };
+		D2DB8E69A1B4123499F623E9 /* SmartCollectionViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = BF8EDF221340557F9937D324 /* SmartCollectionViews.swift */; };
+		E42F816C34172A6EC46E0EA8 /* RevAMPedApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = D715B9700BC74CCA35994DB9 /* RevAMPedApp.swift */; };
+		E8BF6BA43ED0CE6A7BA2EBEB /* DesignSystem in Frameworks */ = {isa = PBXBuildFile; productRef = 1C4AF034FD1566C17B474C70 /* DesignSystem */; };
+		FB7E22A4BF9FD0D3C77C7356 /* LibraryStore in Frameworks */ = {isa = PBXBuildFile; productRef = D57C5557AC08BF29090B3B8A /* LibraryStore */; };
+		FB946BCC88822E8C070FBA5E /* DownloadController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1CA181EB9DAE40DCB81CA9C0 /* DownloadController.swift */; };
+		60048AF1C3206B2ED107B661 /* DevicePlaylistViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4084C285A7E1DCC73A943FD7 /* DevicePlaylistViews.swift */; };
+		3E90A949BA89A8E8541BAF99 /* AppIconController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4E23F3BA7DE27280B04E478D; };
+		D0F88D4B3D95C5004DC18BE7 /* AppIconSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 29C54B98FF023D0B332C438F; };
+		0C26EC3C8B7B68AB2EB58E1E /* icon-prism-pulse-preview.png in Resources */ = {isa = PBXBuildFile; fileRef = 36F67E378629858B9D22097A; };
+		0DFFE39EC20D2DD67777ACE4 /* icon-aurora-preview.png in Resources */ = {isa = PBXBuildFile; fileRef = 0DD3793BEC425854A420A3C3; };
+		1C266D8574C92A6182E89F77 /* icon-ember-preview.png in Resources */ = {isa = PBXBuildFile; fileRef = 91125BBE65D71B42A8CBE3D3; };
+		62DAE8819D8A7666698D5318 /* icon-midnight-preview.png in Resources */ = {isa = PBXBuildFile; fileRef = E1ECC938E2DF6B8EA08D4DEF; };
+		62F5BEBF5F0658FAA6B058BE /* icon-pearl-preview.png in Resources */ = {isa = PBXBuildFile; fileRef = 3C3561465DC48F1D2355F36A; };
+		66100072A5D6043A17D692F3 /* icon-electric-preview.png in Resources */ = {isa = PBXBuildFile; fileRef = B2B38B7FCB7C508C9CDF1B54; };
+		F1E552A1C1AC1F325E99B702 /* DeviceLibraryHero.swift in Sources */ = {isa = PBXBuildFile; fileRef = 91DA26A4BDD9FEE9C104AB45; };
+		EFF59FE073E2CD8A37CB7734 /* MusicIntentCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6FD0686A6A94232FBE4FAB4A /* MusicIntentCatalog.swift */; };
+		E6C255C768182D9BC099687E /* AlbumAndEqualizerIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4F0F4B38C4F02E4380F1224B /* AlbumAndEqualizerIntents.swift */; };
+		A4E7F9406CAB530DD1DE3F18 /* DownloadedPlaylistViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = F5B309F7C395589C7D032E26 /* DownloadedPlaylistViews.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		2B7DE4A3602AB122E99F2131 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 88969F86DCFF80D62D7A0DBB /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 4223BF64ED40A5665FB4F62E;
+			remoteInfo = RevAMPed;
+		};
+		516EF05D57EC7BE3915B0C73 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 88969F86DCFF80D62D7A0DBB /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = AA49A56E15DE1F9F2DCE589B;
+			remoteInfo = RevAMPedWidgets;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		07196D4C182271DFFF3A2B58 /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				69DB2A63678D3D76A6FFA534 /* RevAMPedWidgets.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXFileReference section */
+		0FBB6695795D4679E3E87629 /* DesignSystem */ = {isa = PBXFileReference; lastKnownFileType = folder; name = DesignSystem; path = packages/DesignSystem; sourceTree = SOURCE_ROOT; };
+		145A59A638FFE988E7C95F41 /* LibraryStore */ = {isa = PBXFileReference; lastKnownFileType = folder; name = LibraryStore; path = packages/LibraryStore; sourceTree = SOURCE_ROOT; };
+		17A096B13775C9B36591B004 /* HomeProfileView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeProfileView.swift; sourceTree = "<group>"; };
+		1CA181EB9DAE40DCB81CA9C0 /* DownloadController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DownloadController.swift; sourceTree = "<group>"; };
+		1EF2B1B38D34A927BE96DB4A /* EqualizerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EqualizerView.swift; sourceTree = "<group>"; };
+		2173F96FA6CCE031EBFDF35F /* IntegrationBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IntegrationBridge.swift; sourceTree = "<group>"; };
+		268DCAAC36F1CE45251653F8 /* RootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RootView.swift; sourceTree = "<group>"; };
+		29955779743194F049E16D25 /* HomePINValidation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomePINValidation.swift; sourceTree = "<group>"; };
+		2FAD9952746918F797314AF6 /* NavigationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NavigationTests.swift; sourceTree = "<group>"; };
+		313025E47AEEC64699A54573 /* AppModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppModel.swift; sourceTree = "<group>"; };
+		3BFAB67320794012F1ABB5CB /* PlayerViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerViews.swift; sourceTree = "<group>"; };
+		40DA95C5B447EA5D4DD73683 /* RevAMPedWidgets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RevAMPedWidgets.swift; sourceTree = "<group>"; };
+		43154DC2DFBA49F93D52545E /* PlaybackIntents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaybackIntents.swift; sourceTree = "<group>"; };
+		4AC52ACDEFE51F692D541ACE /* RevAMPedUITests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = RevAMPedUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		55454BF7FFD2F9FF9C12EC8C /* MusicEntities.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MusicEntities.swift; sourceTree = "<group>"; };
+		5D39BA30CAC745F81A89650A /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		5EBF43847A270286572B4C36 /* DesignStudy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DesignStudy.swift; sourceTree = "<group>"; };
+		66F87C6C2AD175021FD4DB64 /* PlaybackKit */ = {isa = PBXFileReference; lastKnownFileType = folder; name = PlaybackKit; path = packages/PlaybackKit; sourceTree = SOURCE_ROOT; };
+		69DF931484A8376B6F450909 /* LocalPlaylistDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalPlaylistDetailView.swift; sourceTree = "<group>"; };
+		6BDCCD776419706AB2F8F66E /* HomeProfilePINView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeProfilePINView.swift; sourceTree = "<group>"; };
+		6BFAFB83D50040C206936768 /* ListeningViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ListeningViews.swift; sourceTree = "<group>"; };
+		6C1D64B6997C8CBEF7CE34D9 /* CarPlaySceneDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CarPlaySceneDelegate.swift; sourceTree = "<group>"; };
+		86BFE5724D16DDA98FB4F1A8 /* PlaylistViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaylistViews.swift; sourceTree = "<group>"; };
+		87C82EE66A03811DE25BAAB6 /* EqualizerProfilesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EqualizerProfilesView.swift; sourceTree = "<group>"; };
+		8F8088D5C7E194F4A8FD326C /* ConnectionViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectionViews.swift; sourceTree = "<group>"; };
+		9C67DA9DB803D8F3C2C44C3E /* SystemPlaybackAdapter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SystemPlaybackAdapter.swift; sourceTree = "<group>"; };
+		9F35647CD9980335CA5F05E9 /* RevAMPedWidgets.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = RevAMPedWidgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		AED2601C0966D312F8EE1329 /* MusicComponents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MusicComponents.swift; sourceTree = "<group>"; };
+		B590F6E7216FA3EC269E118B /* VisualizerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VisualizerView.swift; sourceTree = "<group>"; };
+		4838638AEBA5813553C9F858 /* VisualizerPaletteControls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VisualizerPaletteControls.swift; sourceTree = "<group>"; };
+		1C98B3C38CEBFC557178FC33 /* PlayerVisualizerStage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerVisualizerStage.swift; sourceTree = "<group>"; };
+		9D377D661B30B6D8D1EB7431 /* PlayerLyricsStage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerLyricsStage.swift; sourceTree = "<group>"; };
+		BBDDC7689361FD91D03221BF /* RevAMPed.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = RevAMPed.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		BF8EDF221340557F9937D324 /* SmartCollectionViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SmartCollectionViews.swift; sourceTree = "<group>"; };
+		C1AA538DAC9623E5B44D4175 /* LocalCollectionsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalCollectionsView.swift; sourceTree = "<group>"; };
+		CBDB2C52E9B1356BD1F3197A /* StudyArtwork.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StudyArtwork.swift; sourceTree = "<group>"; };
+		D715B9700BC74CCA35994DB9 /* RevAMPedApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RevAMPedApp.swift; sourceTree = "<group>"; };
+		DC057836A425FEEAF004E4B3 /* LocalCollectionModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalCollectionModel.swift; sourceTree = "<group>"; };
+		1E128C0E59E63B3F4B6EEE41 /* DeviceCollectionModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceCollectionModel.swift; sourceTree = "<group>"; };
+		DD78DAC809A4E92625E80377 /* PlexKit */ = {isa = PBXFileReference; lastKnownFileType = folder; name = PlexKit; path = packages/PlexKit; sourceTree = SOURCE_ROOT; };
+		E272DE759EEABE6223F32A3F /* LibraryViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryViews.swift; sourceTree = "<group>"; };
+		E85B7225C0991EFEABE5741A /* RevAMPedDomain */ = {isa = PBXFileReference; lastKnownFileType = folder; name = RevAMPedDomain; path = packages/RevAMPedDomain; sourceTree = SOURCE_ROOT; };
+		EE1454C9A87BE9EF65356B3C /* DESIGN_STUDY.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = DESIGN_STUDY.md; sourceTree = "<group>"; };
+		FED163403471D453EE776CF7 /* ArtworkKit */ = {isa = PBXFileReference; lastKnownFileType = folder; name = ArtworkKit; path = packages/ArtworkKit; sourceTree = SOURCE_ROOT; };
+		4084C285A7E1DCC73A943FD7 /* DevicePlaylistViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DevicePlaylistViews.swift; sourceTree = "<group>"; };
+		4E23F3BA7DE27280B04E478D /* AppIconController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppIconController.swift; sourceTree = "<group>"; };
+		29C54B98FF023D0B332C438F /* AppIconSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppIconSettingsView.swift; sourceTree = "<group>"; };
+		36F67E378629858B9D22097A /* icon-prism-pulse-preview.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "icon-prism-pulse-preview.png"; sourceTree = "<group>"; };
+		0DD3793BEC425854A420A3C3 /* icon-aurora-preview.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "icon-aurora-preview.png"; sourceTree = "<group>"; };
+		91125BBE65D71B42A8CBE3D3 /* icon-ember-preview.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "icon-ember-preview.png"; sourceTree = "<group>"; };
+		E1ECC938E2DF6B8EA08D4DEF /* icon-midnight-preview.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "icon-midnight-preview.png"; sourceTree = "<group>"; };
+		3C3561465DC48F1D2355F36A /* icon-pearl-preview.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "icon-pearl-preview.png"; sourceTree = "<group>"; };
+		B2B38B7FCB7C508C9CDF1B54 /* icon-electric-preview.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "icon-electric-preview.png"; sourceTree = "<group>"; };
+		91DA26A4BDD9FEE9C104AB45 /* DeviceLibraryHero.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceLibraryHero.swift; sourceTree = "<group>"; };
+		6FD0686A6A94232FBE4FAB4A /* MusicIntentCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MusicIntentCatalog.swift; sourceTree = "<group>"; };
+		4F0F4B38C4F02E4380F1224B /* AlbumAndEqualizerIntents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AlbumAndEqualizerIntents.swift; sourceTree = "<group>"; };
+		F5B309F7C395589C7D032E26 /* DownloadedPlaylistViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DownloadedPlaylistViews.swift; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		3CCF74F8A8DC4099872D750D /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B6303640151C15AAA61D5CEA /* RevAMPedDomain in Frameworks */,
+				1126C331E00AF9F116C27580 /* PlexKit in Frameworks */,
+				61608595D44C11B7F54B3B8B /* PlaybackKit in Frameworks */,
+				FB7E22A4BF9FD0D3C77C7356 /* LibraryStore in Frameworks */,
+				707693585CF52C9580A00C60 /* ArtworkKit in Frameworks */,
+				E8BF6BA43ED0CE6A7BA2EBEB /* DesignSystem in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		090440F8D26BDFC4C1A781E8 /* Audio */ = {
+			isa = PBXGroup;
+			children = (
+				9C67DA9DB803D8F3C2C44C3E /* SystemPlaybackAdapter.swift */,
+			);
+			path = Audio;
+			sourceTree = "<group>";
+		};
+		25EBC2FCC45C11C29392C4F9 /* Resources */ = {
+			isa = PBXGroup;
+			children = (
+				5D39BA30CAC745F81A89650A /* Assets.xcassets */,
+				FBBD53B17E10903D1F69B40E /* IconChoices */,
+			);
+			path = Resources;
+			sourceTree = "<group>";
+		};
+		27DC8AA9C3B6C72910BB1A3D /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				BBDDC7689361FD91D03221BF /* RevAMPed.app */,
+				4AC52ACDEFE51F692D541ACE /* RevAMPedUITests.xctest */,
+				9F35647CD9980335CA5F05E9 /* RevAMPedWidgets.appex */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		2C90CE69B734788F3822E99E = {
+			isa = PBXGroup;
+			children = (
+				61D9712155EEF39D58789676 /* apps */,
+				F9DBFB8439CB9E89441F46F7 /* Packages */,
+				27DC8AA9C3B6C72910BB1A3D /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		3464C28E4F51891968788BF8 /* DesignStudies */ = {
+			isa = PBXGroup;
+			children = (
+				5EBF43847A270286572B4C36 /* DesignStudy.swift */,
+			);
+			path = DesignStudies;
+			sourceTree = "<group>";
+		};
+		3898462D7193365E5AAC8A5D /* AppIntents */ = {
+			isa = PBXGroup;
+			children = (
+				55454BF7FFD2F9FF9C12EC8C /* MusicEntities.swift */,
+				43154DC2DFBA49F93D52545E /* PlaybackIntents.swift */,
+				6FD0686A6A94232FBE4FAB4A /* MusicIntentCatalog.swift */,
+				4F0F4B38C4F02E4380F1224B /* AlbumAndEqualizerIntents.swift */,
+			);
+			path = AppIntents;
+			sourceTree = "<group>";
+		};
+		40F03F8F8125BD4B6CD1AD69 /* CarPlay */ = {
+			isa = PBXGroup;
+			children = (
+				6C1D64B6997C8CBEF7CE34D9 /* CarPlaySceneDelegate.swift */,
+			);
+			path = CarPlay;
+			sourceTree = "<group>";
+		};
+		528D7C6A1FE178267D032555 /* Extensions */ = {
+			isa = PBXGroup;
+			children = (
+				AA069ABAA28A1134CBCD22C5 /* Widgets */,
+			);
+			path = Extensions;
+			sourceTree = "<group>";
+		};
+		61CCAD4A93BFD908B04E33DD /* Collection */ = {
+			isa = PBXGroup;
+			children = (
+				DC057836A425FEEAF004E4B3 /* LocalCollectionModel.swift */,
+				1E128C0E59E63B3F4B6EEE41 /* DeviceCollectionModel.swift */,
+				4084C285A7E1DCC73A943FD7 /* DevicePlaylistViews.swift */,
+				C1AA538DAC9623E5B44D4175 /* LocalCollectionsView.swift */,
+				69DF931484A8376B6F450909 /* LocalPlaylistDetailView.swift */,
+				BF8EDF221340557F9937D324 /* SmartCollectionViews.swift */,
+			);
+			path = Collection;
+			sourceTree = "<group>";
+		};
+		61D9712155EEF39D58789676 /* apps */ = {
+			isa = PBXGroup;
+			children = (
+				A3D73A870FD7B2EBC858557C /* ios */,
+			);
+			path = apps;
+			sourceTree = "<group>";
+		};
+		71BB6794B5134DC12E55C7F9 /* Composition */ = {
+			isa = PBXGroup;
+			children = (
+				313025E47AEEC64699A54573 /* AppModel.swift */,
+				D715B9700BC74CCA35994DB9 /* RevAMPedApp.swift */,
+				4E23F3BA7DE27280B04E478D /* AppIconController.swift */,
+			);
+			path = Composition;
+			sourceTree = "<group>";
+		};
+		8FD8583B9C72F4CAC34096B2 /* Features */ = {
+			isa = PBXGroup;
+			children = (
+				8F8088D5C7E194F4A8FD326C /* ConnectionViews.swift */,
+				29C54B98FF023D0B332C438F /* AppIconSettingsView.swift */,
+				91DA26A4BDD9FEE9C104AB45 /* DeviceLibraryHero.swift */,
+				EE1454C9A87BE9EF65356B3C /* DESIGN_STUDY.md */,
+				87C82EE66A03811DE25BAAB6 /* EqualizerProfilesView.swift */,
+				1EF2B1B38D34A927BE96DB4A /* EqualizerView.swift */,
+				E272DE759EEABE6223F32A3F /* LibraryViews.swift */,
+				F5B309F7C395589C7D032E26 /* DownloadedPlaylistViews.swift */,
+				6BFAFB83D50040C206936768 /* ListeningViews.swift */,
+				AED2601C0966D312F8EE1329 /* MusicComponents.swift */,
+				3BFAB67320794012F1ABB5CB /* PlayerViews.swift */,
+				86BFE5724D16DDA98FB4F1A8 /* PlaylistViews.swift */,
+				268DCAAC36F1CE45251653F8 /* RootView.swift */,
+				CBDB2C52E9B1356BD1F3197A /* StudyArtwork.swift */,
+				B590F6E7216FA3EC269E118B /* VisualizerView.swift */,
+				4838638AEBA5813553C9F858 /* VisualizerPaletteControls.swift */,
+				1C98B3C38CEBFC557178FC33 /* PlayerVisualizerStage.swift */,
+				9D377D661B30B6D8D1EB7431 /* PlayerLyricsStage.swift */,
+			);
+			path = Features;
+			sourceTree = "<group>";
+		};
+		A3D73A870FD7B2EBC858557C /* ios */ = {
+			isa = PBXGroup;
+			children = (
+				090440F8D26BDFC4C1A781E8 /* Audio */,
+				D5E0485B7A3A82677797170E /* Authentication */,
+				61CCAD4A93BFD908B04E33DD /* Collection */,
+				71BB6794B5134DC12E55C7F9 /* Composition */,
+				3464C28E4F51891968788BF8 /* DesignStudies */,
+				C4E27E62EFDD9FCD380EEA37 /* Downloads */,
+				528D7C6A1FE178267D032555 /* Extensions */,
+				8FD8583B9C72F4CAC34096B2 /* Features */,
+				E2502AC5B3E5F3DB38569B50 /* Integrations */,
+				25EBC2FCC45C11C29392C4F9 /* Resources */,
+				D30FCC50CF605743DC842B93 /* Tests */,
+			);
+			path = ios;
+			sourceTree = "<group>";
+		};
+		AA069ABAA28A1134CBCD22C5 /* Widgets */ = {
+			isa = PBXGroup;
+			children = (
+				40DA95C5B447EA5D4DD73683 /* RevAMPedWidgets.swift */,
+			);
+			path = Widgets;
+			sourceTree = "<group>";
+		};
+		C4E27E62EFDD9FCD380EEA37 /* Downloads */ = {
+			isa = PBXGroup;
+			children = (
+				1CA181EB9DAE40DCB81CA9C0 /* DownloadController.swift */,
+			);
+			path = Downloads;
+			sourceTree = "<group>";
+		};
+		D30FCC50CF605743DC842B93 /* Tests */ = {
+			isa = PBXGroup;
+			children = (
+				2FAD9952746918F797314AF6 /* NavigationTests.swift */,
+			);
+			path = Tests;
+			sourceTree = "<group>";
+		};
+		D5E0485B7A3A82677797170E /* Authentication */ = {
+			isa = PBXGroup;
+			children = (
+				29955779743194F049E16D25 /* HomePINValidation.swift */,
+				6BDCCD776419706AB2F8F66E /* HomeProfilePINView.swift */,
+				17A096B13775C9B36591B004 /* HomeProfileView.swift */,
+			);
+			path = Authentication;
+			sourceTree = "<group>";
+		};
+		E2502AC5B3E5F3DB38569B50 /* Integrations */ = {
+			isa = PBXGroup;
+			children = (
+				2173F96FA6CCE031EBFDF35F /* IntegrationBridge.swift */,
+				3898462D7193365E5AAC8A5D /* AppIntents */,
+				40F03F8F8125BD4B6CD1AD69 /* CarPlay */,
+			);
+			path = Integrations;
+			sourceTree = "<group>";
+		};
+		F9DBFB8439CB9E89441F46F7 /* Packages */ = {
+			isa = PBXGroup;
+			children = (
+				FED163403471D453EE776CF7 /* ArtworkKit */,
+				0FBB6695795D4679E3E87629 /* DesignSystem */,
+				145A59A638FFE988E7C95F41 /* LibraryStore */,
+				66F87C6C2AD175021FD4DB64 /* PlaybackKit */,
+				DD78DAC809A4E92625E80377 /* PlexKit */,
+				E85B7225C0991EFEABE5741A /* RevAMPedDomain */,
+			);
+			path = Packages;
+			sourceTree = "<group>";
+		};
+		FBBD53B17E10903D1F69B40E /* IconChoices */ = {isa = PBXGroup; children = (36F67E378629858B9D22097A /* icon-prism-pulse-preview.png */, 0DD3793BEC425854A420A3C3 /* icon-aurora-preview.png */, 91125BBE65D71B42A8CBE3D3 /* icon-ember-preview.png */, E1ECC938E2DF6B8EA08D4DEF /* icon-midnight-preview.png */, 3C3561465DC48F1D2355F36A /* icon-pearl-preview.png */, B2B38B7FCB7C508C9CDF1B54 /* icon-electric-preview.png */); path = IconChoices; sourceTree = "<group>"; };
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		4223BF64ED40A5665FB4F62E /* RevAMPed */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 9502693DD9750491E5C7B1A7 /* Build configuration list for PBXNativeTarget "RevAMPed" */;
+			buildPhases = (
+				FE1737410C03B44306D682D5 /* Sources */,
+				78A8E4BBD8403F5DA505D07D /* Resources */,
+				3CCF74F8A8DC4099872D750D /* Frameworks */,
+				07196D4C182271DFFF3A2B58 /* Embed Foundation Extensions */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				0CC521F5161F8DD1B33214C5 /* PBXTargetDependency */,
+			);
+			name = RevAMPed;
+			packageProductDependencies = (
+				9D1C635F8EA6E962F8E0F116 /* RevAMPedDomain */,
+				3113501B61BFFFFCA33903C9 /* PlexKit */,
+				DA28203065C4C7839FDCBE67 /* PlaybackKit */,
+				D57C5557AC08BF29090B3B8A /* LibraryStore */,
+				55EFDF78FB06058058E16022 /* ArtworkKit */,
+				1C4AF034FD1566C17B474C70 /* DesignSystem */,
+			);
+			productName = RevAMPed;
+			productReference = BBDDC7689361FD91D03221BF /* RevAMPed.app */;
+			productType = "com.apple.product-type.application";
+		};
+		7CEB687F4FBE2D49F944DA6B /* RevAMPedUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 77CB9330080F8FE742B73872 /* Build configuration list for PBXNativeTarget "RevAMPedUITests" */;
+			buildPhases = (
+				4BB85B602F0E6EF979C8B877 /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				FFF08A97939C374883E36D03 /* PBXTargetDependency */,
+			);
+			name = RevAMPedUITests;
+			packageProductDependencies = (
+			);
+			productName = RevAMPedUITests;
+			productReference = 4AC52ACDEFE51F692D541ACE /* RevAMPedUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
+		AA49A56E15DE1F9F2DCE589B /* RevAMPedWidgets */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 4A53FF57F65A1B1620A892A4 /* Build configuration list for PBXNativeTarget "RevAMPedWidgets" */;
+			buildPhases = (
+				501412E816380EE75DE197C1 /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = RevAMPedWidgets;
+			packageProductDependencies = (
+			);
+			productName = RevAMPedWidgets;
+			productReference = 9F35647CD9980335CA5F05E9 /* RevAMPedWidgets.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		88969F86DCFF80D62D7A0DBB /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 2700;
+				TargetAttributes = {
+					4223BF64ED40A5665FB4F62E = {
+						DevelopmentTeam = "";
+						ProvisioningStyle = Automatic;
+					};
+					7CEB687F4FBE2D49F944DA6B = {
+						DevelopmentTeam = "";
+						ProvisioningStyle = Automatic;
+						TestTargetID = 4223BF64ED40A5665FB4F62E;
+					};
+					AA49A56E15DE1F9F2DCE589B = {
+						DevelopmentTeam = "";
+						ProvisioningStyle = Automatic;
+					};
+				};
+			};
+			buildConfigurationList = 06035A9136B75DD924BB38DC /* Build configuration list for PBXProject "RevAMPed" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				en,
+			);
+			mainGroup = 2C90CE69B734788F3822E99E;
+			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				E1C6283082C6EDC4D7A0CEC5 /* XCLocalSwiftPackageReference "packages/ArtworkKit" */,
+				1863DA4858B5A6054BB77676 /* XCLocalSwiftPackageReference "packages/DesignSystem" */,
+				426CCAEAFDB070479315485B /* XCLocalSwiftPackageReference "packages/LibraryStore" */,
+				90DA326D86D8C56310751830 /* XCLocalSwiftPackageReference "packages/PlaybackKit" */,
+				3271EC62C0F14383AD320452 /* XCLocalSwiftPackageReference "packages/PlexKit" */,
+				984896CDB6FA8D6CA2F3B40E /* XCLocalSwiftPackageReference "packages/RevAMPedDomain" */,
+			);
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 27DC8AA9C3B6C72910BB1A3D /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				4223BF64ED40A5665FB4F62E /* RevAMPed */,
+				AA49A56E15DE1F9F2DCE589B /* RevAMPedWidgets */,
+				7CEB687F4FBE2D49F944DA6B /* RevAMPedUITests */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		78A8E4BBD8403F5DA505D07D /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				6347AF28D147D74F6A0F8560 /* Assets.xcassets in Resources */,
+				66100072A5D6043A17D692F3 /* icon-electric-preview.png in Resources */,
+				62F5BEBF5F0658FAA6B058BE /* icon-pearl-preview.png in Resources */,
+				62DAE8819D8A7666698D5318 /* icon-midnight-preview.png in Resources */,
+				1C266D8574C92A6182E89F77 /* icon-ember-preview.png in Resources */,
+				0DFFE39EC20D2DD67777ACE4 /* icon-aurora-preview.png in Resources */,
+				0C26EC3C8B7B68AB2EB58E1E /* icon-prism-pulse-preview.png in Resources */,
+				0068DD1BF14F51DD04F46E6D /* DESIGN_STUDY.md in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		4BB85B602F0E6EF979C8B877 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				7FB0D47E7E8F38B0FF379DD9 /* NavigationTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		501412E816380EE75DE197C1 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B596A72F18AB1A8EF2D07AF7 /* RevAMPedWidgets.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		FE1737410C03B44306D682D5 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				684AE9B77434465580BF7D7B /* AppModel.swift in Sources */,
+				8C2E1C446B4D0C11046EFC95 /* CarPlaySceneDelegate.swift in Sources */,
+				7EE3148619F8BD9ABE82D523 /* ConnectionViews.swift in Sources */,
+				B23E83757D8C712FE4C771A2 /* DesignStudy.swift in Sources */,
+				FB946BCC88822E8C070FBA5E /* DownloadController.swift in Sources */,
+				C1732D29F9CA122744228AC7 /* EqualizerProfilesView.swift in Sources */,
+				0CA59D09C55D7B0108A32917 /* EqualizerView.swift in Sources */,
+				8A49F3BEF7F72B3372CCA5F1 /* HomePINValidation.swift in Sources */,
+				9DCBFC87F62346DBB811F830 /* HomeProfilePINView.swift in Sources */,
+				B2FE4A858E9B9012FFF8AF63 /* HomeProfileView.swift in Sources */,
+				CDDFA4AC45EBD62DFFE1F5A1 /* IntegrationBridge.swift in Sources */,
+				74FD3191D17245EA37EA2E77 /* LibraryViews.swift in Sources */,
+				A4E7F9406CAB530DD1DE3F18 /* DownloadedPlaylistViews.swift in Sources */,
+				B64277D2D4618775E543B595 /* ListeningViews.swift in Sources */,
+				2E60FAFC1212385D82D31E2F /* LocalCollectionModel.swift in Sources */,
+				099F97E0F5B9DB2618938A64 /* DeviceCollectionModel.swift in Sources */,
+				60048AF1C3206B2ED107B661 /* DevicePlaylistViews.swift in Sources */,
+				3D853AE3B50BFD729C47D5FA /* LocalCollectionsView.swift in Sources */,
+				D1374BCD02B4118A7FBEAB53 /* LocalPlaylistDetailView.swift in Sources */,
+				9B458F19EB09EC3356B6D171 /* MusicComponents.swift in Sources */,
+				5B220839E10DF8F68E337411 /* MusicEntities.swift in Sources */,
+				6AA99BD81B10199E30951A26 /* PlaybackIntents.swift in Sources */,
+				EFF59FE073E2CD8A37CB7734 /* MusicIntentCatalog.swift in Sources */,
+				E6C255C768182D9BC099687E /* AlbumAndEqualizerIntents.swift in Sources */,
+				A6D10CCF5DE82CD038844481 /* PlayerViews.swift in Sources */,
+				86D7A833805075DCB84CD025 /* PlaylistViews.swift in Sources */,
+				E42F816C34172A6EC46E0EA8 /* RevAMPedApp.swift in Sources */,
+				D0F88D4B3D95C5004DC18BE7 /* AppIconSettingsView.swift in Sources */,
+				F1E552A1C1AC1F325E99B702 /* DeviceLibraryHero.swift in Sources */,
+				3E90A949BA89A8E8541BAF99 /* AppIconController.swift in Sources */,
+				82CA048402CDA8E54298DEC8 /* RootView.swift in Sources */,
+				D2DB8E69A1B4123499F623E9 /* SmartCollectionViews.swift in Sources */,
+				907BF6AFD9A37917DBB89622 /* StudyArtwork.swift in Sources */,
+				B8BB66DE7C78788910A52418 /* SystemPlaybackAdapter.swift in Sources */,
+				79B7DC46B81325EA56B5C5D0 /* VisualizerView.swift in Sources */,
+				EBB5FF6C60D9F654D6FE4EC5 /* VisualizerPaletteControls.swift in Sources */,
+				001856CF703A92EDDF265972 /* PlayerVisualizerStage.swift in Sources */,
+				9389582F92261BA86B7C310D /* PlayerLyricsStage.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		0CC521F5161F8DD1B33214C5 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = AA49A56E15DE1F9F2DCE589B /* RevAMPedWidgets */;
+			targetProxy = 516EF05D57EC7BE3915B0C73 /* PBXContainerItemProxy */;
+		};
+		FFF08A97939C374883E36D03 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 4223BF64ED40A5665FB4F62E /* RevAMPed */;
+			targetProxy = 2B7DE4A3602AB122E99F2131 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		35D44D57385C63B47E70F8AE /* Provisional27 */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES = "PrismAurora PrismEmber PrismMidnight PrismPearl PrismElectric";
+				"CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]" = apps/ios/Resources/Simulator.entitlements;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				INFOPLIST_FILE = apps/ios/Resources/Info.plist;
+				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = dev.revamped.ios;
+				PRODUCT_NAME = RevAMPed;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Provisional27;
+		};
+		3EF4C65EE818D2268CA85984 /* Provisional27 */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				INFOPLIST_FILE = "apps/ios/Resources/Widgets-Info.plist";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = dev.revamped.ios.widgets;
+				PRODUCT_NAME = RevAMPedWidgets;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Provisional27;
+		};
+		451E84D9FA825AB198226C05 /* Provisional27 */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = dev.revamped.ios.uitests;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = RevAMPed;
+			};
+			name = Provisional27;
+		};
+		6F4938335A8C6259AA94BE22 /* Release27_2 */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = dev.revamped.ios.uitests;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = RevAMPed;
+			};
+			name = Release27_2;
+		};
+		980F4774E662F49E4ECB678C /* Provisional27 */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				CODE_SIGN_STYLE = Automatic;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				DEVELOPMENT_TEAM = "";
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 27.0;
+				MARKETING_VERSION = 0.1.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG PROVISIONAL_27";
+				SWIFT_DEFAULT_ACTOR_ISOLATION = nonisolated;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_STRICT_CONCURRENCY = complete;
+				SWIFT_VERSION = 6.0;
+			};
+			name = Provisional27;
+		};
+		A260BFBD7A7E7313E290C2E2 /* Release27_2 */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				CODE_SIGN_STYLE = Automatic;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				DEVELOPMENT_TEAM = "";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 27.2;
+				MARKETING_VERSION = 0.1.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = nonisolated;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_STRICT_CONCURRENCY = complete;
+				SWIFT_VERSION = 6.0;
+			};
+			name = Release27_2;
+		};
+		B7AA797EB5CCBA0ECF11E644 /* Release27_2 */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES = "PrismAurora PrismEmber PrismMidnight PrismPearl PrismElectric";
+				"CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]" = apps/ios/Resources/Simulator.entitlements;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				INFOPLIST_FILE = apps/ios/Resources/Info.plist;
+				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = dev.revamped.ios;
+				PRODUCT_NAME = RevAMPed;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release27_2;
+		};
+		FD0844E8C51C46064B3856F3 /* Release27_2 */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				INFOPLIST_FILE = "apps/ios/Resources/Widgets-Info.plist";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = dev.revamped.ios.widgets;
+				PRODUCT_NAME = RevAMPedWidgets;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release27_2;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		06035A9136B75DD924BB38DC /* Build configuration list for PBXProject "RevAMPed" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				980F4774E662F49E4ECB678C /* Provisional27 */,
+				A260BFBD7A7E7313E290C2E2 /* Release27_2 */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Provisional27;
+		};
+		4A53FF57F65A1B1620A892A4 /* Build configuration list for PBXNativeTarget "RevAMPedWidgets" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				3EF4C65EE818D2268CA85984 /* Provisional27 */,
+				FD0844E8C51C46064B3856F3 /* Release27_2 */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Provisional27;
+		};
+		77CB9330080F8FE742B73872 /* Build configuration list for PBXNativeTarget "RevAMPedUITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				451E84D9FA825AB198226C05 /* Provisional27 */,
+				6F4938335A8C6259AA94BE22 /* Release27_2 */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Provisional27;
+		};
+		9502693DD9750491E5C7B1A7 /* Build configuration list for PBXNativeTarget "RevAMPed" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				35D44D57385C63B47E70F8AE /* Provisional27 */,
+				B7AA797EB5CCBA0ECF11E644 /* Release27_2 */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Provisional27;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		1863DA4858B5A6054BB77676 /* XCLocalSwiftPackageReference "packages/DesignSystem" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = packages/DesignSystem;
+		};
+		3271EC62C0F14383AD320452 /* XCLocalSwiftPackageReference "packages/PlexKit" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = packages/PlexKit;
+		};
+		426CCAEAFDB070479315485B /* XCLocalSwiftPackageReference "packages/LibraryStore" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = packages/LibraryStore;
+		};
+		90DA326D86D8C56310751830 /* XCLocalSwiftPackageReference "packages/PlaybackKit" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = packages/PlaybackKit;
+		};
+		984896CDB6FA8D6CA2F3B40E /* XCLocalSwiftPackageReference "packages/RevAMPedDomain" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = packages/RevAMPedDomain;
+		};
+		E1C6283082C6EDC4D7A0CEC5 /* XCLocalSwiftPackageReference "packages/ArtworkKit" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = packages/ArtworkKit;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		1C4AF034FD1566C17B474C70 /* DesignSystem */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = DesignSystem;
+		};
+		3113501B61BFFFFCA33903C9 /* PlexKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = PlexKit;
+		};
+		55EFDF78FB06058058E16022 /* ArtworkKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = ArtworkKit;
+		};
+		9D1C635F8EA6E962F8E0F116 /* RevAMPedDomain */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = RevAMPedDomain;
+		};
+		D57C5557AC08BF29090B3B8A /* LibraryStore */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = LibraryStore;
+		};
+		DA28203065C4C7839FDCBE67 /* PlaybackKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = PlaybackKit;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = 88969F86DCFF80D62D7A0DBB /* Project object */;
+}

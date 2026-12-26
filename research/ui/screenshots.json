@@ -1,0 +1,32 @@
+[
+  {
+    "path": "artifacts/screenshots/study-listen-light.png",
+    "sha256": "cf25d936090eb9c0bca39def8dd96dd8ca03fde7136db8b50e562666e7cd0b60",
+    "classification": "Simulator composition evidence, DEBUG synthetic music; not physical glass acceptance"
+  },
+  {
+    "path": "artifacts/screenshots/study-library-dark.png",
+    "sha256": "712d14cfb8c63ff2d78ab8ca14b8403152f5d18c4afa0007ff4f924a68a4d1cd",
+    "classification": "Simulator composition evidence, DEBUG synthetic music; not physical glass acceptance"
+  },
+  {
+    "path": "artifacts/screenshots/study-ipad-listen-light.png",
+    "sha256": "bccb39a5213d336c2df6bc8d6e1e9aa5181acfc23789c02138d0cea0cfefd2ca",
+    "classification": "Simulator composition evidence, DEBUG synthetic music; not physical glass acceptance"
+  },
+  {
+    "path": "artifacts/screenshots/ui-tests-01/981A870D-E498-4261-955B-30A2D8FCBEDD.png",
+    "sha256": "05a55bfd8e429280abc705861cffa9efa7dc37baeed916cedb8722f56ba8322b",
+    "classification": "Simulator composition evidence, DEBUG synthetic music; not physical glass acceptance"
+  },
+  {
+    "path": "artifacts/screenshots/ui-tests-01/0580B9D7-B4EC-40DC-A5A9-08FB9AED9098.png",
+    "sha256": "2606fda5ad6f4cc9dd3756a0f421e5aa37c57f17b3da7800abba6387f4c853d3",
+    "classification": "Simulator composition evidence, DEBUG synthetic music; not physical glass acceptance"
+  },
+  {
+    "path": "artifacts/screenshots/ui-tests-01/C614E334-18FB-48E4-AD0F-20DC4300045B.png",
+    "sha256": "c74e23f6508558afe3dfb0f6232d587c9e395ef45387466215a5f6d5af41ecc8",
+    "classification": "Simulator composition evidence, DEBUG synthetic music; not physical glass acceptance"
+  }
+]

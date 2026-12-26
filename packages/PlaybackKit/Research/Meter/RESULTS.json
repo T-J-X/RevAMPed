@@ -1,0 +1,23 @@
+{
+  "date": "2026-09-27",
+  "host": "arm64 macOS 27.2 26B5091g",
+  "toolchain": "Xcode 27.0 27A5252f",
+  "optimized": {
+    "command": "bash packages/PlaybackKit/Research/Meter/run_probe.sh",
+    "exitCode": 0,
+    "stages": [
+      {"toggles": false, "publications": 250000, "readers": 2, "availableSnapshots": 506594, "unavailableSnapshots": 15789924, "failures": 0},
+      {"toggles": true, "publications": 250000, "readers": 2, "availableSnapshots": 209030, "unavailableSnapshots": 4940737, "failures": 0}
+    ]
+  },
+  "threadSanitizer": {
+    "command": "REVAMPED_METER_TSAN=1 bash packages/PlaybackKit/Research/Meter/run_probe.sh",
+    "exitCode": 0,
+    "diagnostics": [],
+    "stages": [
+      {"toggles": false, "publications": 250000, "readers": 2, "availableSnapshots": 2384044, "unavailableSnapshots": 8073706, "failures": 0},
+      {"toggles": true, "publications": 250000, "readers": 2, "availableSnapshots": 1985477, "unavailableSnapshots": 7447423, "failures": 0}
+    ]
+  },
+  "limits": "Single serialized producer. Stress and Thread Sanitizer supplement the release/acquire fence ordering proof; they do not establish physical playback or universal memory-model correctness."
+}

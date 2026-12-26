@@ -1,0 +1,496 @@
+{
+  "schema_version": 1,
+  "hash_algorithm": "sha256-file-and-path-v1",
+  "generated_at_utc": "2026-09-30T12:58:57.825110+00:00",
+  "description": "Complete project-local skill trees; source provenance records download vs installed-local reuse truthfully. Project-authored skills are added by bootstrap_skills.py --refresh-lock.",
+  "skills": [
+    {
+      "directory": "app-intents-specialist",
+      "source_type": "local-installed",
+      "origin": "/Users/terry/.agents/skills/app-intents-specialist",
+      "skill_name": "app-intents-specialist",
+      "tree_sha256": "568cb9ea0e07bfd1afbf3889fd4a1ee85b10fee736c7eae316ebc12cd83d18f1",
+      "files": {
+        "SKILL.md": "2fc4d82086fa888bca4a71e2d1b23374c1778f58817b163f4176906d8102627e",
+        "references/app-enum.md": "94d4d22004ba02cd84f7fac790c0168e09547bee37899ade777d6896d6da9655",
+        "references/app-shortcut-phrases.md": "5a3622e78c2759bbc936a6ab59239651d2d60f7828a9af681be57bcf2569c473",
+        "references/configuration-intents.md": "8cd46e70642db140253b4acf5004add3afed07caff3d6e5541b305005bc69193",
+        "references/dependencies.md": "e812022283240d180d879a1430b0a668a1000f4bb0d33081051a52da1824aee5",
+        "references/donation.md": "3645ae137a436e290790119aa76e17796c688f4745ac28a6335f60672e7b6e0a",
+        "references/entities-and-queries.md": "ec647b7cb91ef6d37b778ff62bb095df17f03679daada8ed2ee539e6e29ce7d8",
+        "references/entity-property-queries.md": "73b065986c5929c7f54abbdb658efb4e35506661acc3a54004603fee484d39cf",
+        "references/execution-model.md": "0ccc1c07608f0eb234510760c3f66c18b3d1be86a77a303ee19fdf55b8295cdf",
+        "references/factoring.md": "1f96bbd36a8fdfb993e42e096efe64e6df553af9b9bb36b36b3daefb24f71732",
+        "references/localization.md": "3f8b5c22a2343d5cb095a618e4f561f2732e72884f8ee9063f98f2dc50db5961",
+        "references/parameter-summaries.md": "9cbf50f73e75899b4c95540b1a536e843a6efffd87f9e7ae112c8dd70659e79c",
+        "references/parameters.md": "ac06e240cb4fa0404de1bedcaf774ed139912666a3a9214a310022bc71f933e9",
+        "references/results-and-errors.md": "87ad36960d0544fe62f50d6607a235daf4b6be1fe8751734178013974b47e008",
+        "references/url-representation.md": "b7aaaff604d5ce724921d39253a9cb047ac7149b9058e577328003fbc813a17a"
+      }
+    },
+    {
+      "directory": "app-intents-whats-new-27",
+      "source_type": "local-installed",
+      "origin": "/Users/terry/.agents/skills/app-intents-whats-new-27",
+      "skill_name": "app-intents-whats-new-27",
+      "tree_sha256": "bdab1f112572dd9c24391f20266af7e5fea4c6c9e0737077d685f359d4fd22e7",
+      "files": {
+        "SKILL.md": "afb6b74d5ce53f3328fd7e6b67b6c0b83d171995935e7fbce7e873687963cad8",
+        "references/convenience-properties.md": "d15cc0e6b8e1b953477cda223a3e053d784df294afe65baa712c2640d44d46e6",
+        "references/cross-device-and-ownership.md": "212f00db60aad1853ac921a071b730f5e3ec169261542b99d59e183b834a8b8a",
+        "references/entity-collection.md": "2d37bf5b0668a9334a7b630882f2e444035f1295e678feafa341d0118ea7fdae",
+        "references/execution-modes.md": "8a21a6d9454cc77dc32e45655422ca8edd2fe7b0940cdba2035a146bcf5703b8",
+        "references/interactive-snippets.md": "7419209a21003e3c10a9b210de2022f7963ba46995acfc225bd21029d6713a5a",
+        "references/onscreen-entities.md": "5e07d8201f5008a4b83e1bfe8746be1d639c32e24e8af0cf71212723d93acfbc",
+        "references/relevance-and-context.md": "add4d0b718d5f15e3e92782971bb7558e49f601ae107f07076a4257cedf05fb3",
+        "references/requestchoice.md": "714d2b26bb46fb791bffd80f1ced79bd19eaca5d053f4ba56b161915e60ecac0",
+        "references/schema-adoption.md": "c9c930c2a0dcc7e9c25e20fc4dde0d60f122680c157f79fce30eb0c14d028443",
+        "references/spotlight-indexing.md": "ad2b6e04aa70a3f4b3dbac58b946ef4380db5b9ed5ebf2394f7c059e9f85e424",
+        "references/system-shortcuts.md": "e5929c0e968c1942a70d26ccb284876c8959ebd6e56e443863ca6b6564d80270",
+        "references/testing.md": "a3ebb7610e6792f7a825657fddff2720cf2464447af0a0a8ec7d272f62c3f0e0",
+        "references/union-values.md": "3105989d42271419866ee2b4c105c391d36039ea6080b2f51bf6824ea14fdd50",
+        "references/visual-intelligence.md": "21c8bd00a22556d50c0ebdc35ad96227a8b5d261f0204bb8e29edbc13d777840"
+      }
+    },
+    {
+      "directory": "apple-motion-feel",
+      "source_type": "local-installed",
+      "origin": "/Users/terry/.codex/skills/apple-motion-feel",
+      "skill_name": "apple-motion-feel",
+      "tree_sha256": "496207acb97fa912c05be6a98747e9ed7c9e5045e79bf8ce445c905b272e437c",
+      "files": {
+        "SKILL.md": "88d984e59f3114f2e0b73e1ab0ac334c1a77fbe09b00de3049c94f78be2f34b3"
+      }
+    },
+    {
+      "directory": "apple-swiftui-custom-liquid-glass",
+      "source_type": "local-installed",
+      "origin": "/Users/terry/.codex/skills/apple-swiftui-custom-liquid-glass",
+      "skill_name": "apple-swiftui-custom-liquid-glass",
+      "tree_sha256": "de829747a459aaa008351869998a6d4f10dcdb2bf3ee18914f2d41768c47124b",
+      "files": {
+        "SKILL.md": "31699001e84627277514790e6b34e7f28afbdbcb60b31f29422b69378c0d948d",
+        "references/official-article.md": "e9b29ad4e566c1814680c167a7a7daee46fafd3bad4b6e03f288c4767278f10c"
+      }
+    },
+    {
+      "directory": "audit-xcode-security-settings",
+      "source_type": "local-installed",
+      "origin": "/Users/terry/.agents/skills/audit-xcode-security-settings",
+      "skill_name": "audit-xcode-security-settings",
+      "tree_sha256": "44229751baf5b5bbea65638617db5ac8fdf6e8f485354a6118aedd5b3939cdde",
+      "files": {
+        "SKILL.md": "da9423b21441e0d032ca9bdf9231d3d69254055ee33d92664c9a5376acc17e4f",
+        "references/additional-settings.md": "99085f004e639992632030cf8533eb81660c68dee1729d74f99b036d2ab5c460",
+        "references/adoption-strategy.md": "5db1e9f978da5c7a8535dc418dbcaed378c30e7f27a5de151f769f3fe5b57b27",
+        "references/cpp-hardening.md": "84e5c83e326dabf0a1c3911cb6ce8030b0bb52731aa23eed2fda80f9018f421a",
+        "references/decision-document.md": "ab9a633a7adc9a6145d898abaab167c9b6186d166c096ff944b71d683fd30e77",
+        "references/enhanced-security.md": "e50d933643eb7337fa7c1cde78ae061af6b5aedb3354d8d4fae2d9944f844f10",
+        "references/hardware-memory-tagging.md": "933a2e55d672c0aab7d5b3556865720330dfe1e40da753a79cd39b7df8318598",
+        "references/pointer-authentication.md": "241818fec7bcdb698169dc6193460608d24a9f4868e049a883b27136782e196f",
+        "references/reading-build-settings.md": "0a2b29a340d83f04eadb5c089c6109795ebb812339fa79a01b832b73dac8a35f",
+        "references/readonly-platform-memory.md": "e49e3096b911c5b47a3fc1b4078299846de9d448998ce92bf823597b8fd34f6c",
+        "references/runtime-restrictions.md": "4200abe81899b70b0935bdb782f200c7e298a1cd2c0991fb85d1d34fb04e090c",
+        "references/security-compiler-warnings.md": "4d2b8ec18fb61a592c34a53977c34f9cfb89d3238dc80c2e36a17dad803aa917",
+        "references/security-settings-reference.md": "08df3610258be1683cb5cc1fd2f2139710caf5d81f25fca386a9524490a5f21e",
+        "references/stack-zero-init.md": "d9ca331f09b1ee422a33331770ea4fdf4b714c8da62cdf15f5496723d33aada8",
+        "references/typed-allocators.md": "f56ec737a352c1b5f59e2fa38f357f71d321834589bd0ea4e5eff442d5bc4439",
+        "references/universal-binaries-for-libraries.md": "ab9d59a4e6f65c226dfa17e752c7287556a628cc57cea8d20b0b6d17035b15b1",
+        "scripts/filter_build_settings.py": "f728f9eb82ea5579a2e9748cd179e3bf97f267b812464e982982e8041ea80dfe"
+      }
+    },
+    {
+      "directory": "bug-hunt-swarm",
+      "source_type": "local-installed",
+      "origin": "/Users/terry/.codex/skills/bug-hunt-swarm",
+      "skill_name": "bug-hunt-swarm",
+      "tree_sha256": "b356a10a42bf341ed05128a68cdfee788d0d28fc2a615af91e17c20f08a7a89a",
+      "files": {
+        "SKILL.md": "eac37efd6a304de4aee75b2d0f0f7565ba32e132f2c234f39106ceeafc0a536e",
+        "agents/openai.yaml": "b9926dce1b2b6b08d0a916a852610fcddfd818b2574742f890568780c8f02628"
+      }
+    },
+    {
+      "directory": "device-interaction",
+      "source_type": "local-installed",
+      "origin": "/Users/terry/.agents/skills/device-interaction",
+      "skill_name": "device-interaction",
+      "tree_sha256": "a20efbcba65093d1d9cfe7517e59114ec5bffeb7946837fce41ec76f01a41176",
+      "files": {
+        "SKILL.md": "fa6cc5115c15f43fd5b2718c8705bec6cc0d6932309bf0df47ede28c0592b044"
+      }
+    },
+    {
+      "directory": "frontend-design",
+      "source_type": "local-installed",
+      "origin": "/Users/terry/.codex/skills/frontend-design",
+      "skill_name": "frontend-design",
+      "tree_sha256": "d2f2b4dbd5d91d5f8be15dc533b2887faee85a705d7316878db8f7fb2b8925ad",
+      "files": {
+        "LICENSE.txt": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594",
+        "SKILL.md": "1608ea77fbb6fc30d13a97d12cfa8ebf31358d40f0dd97beed24829d6b3f45dd"
+      }
+    },
+    {
+      "directory": "github",
+      "source_type": "local-installed",
+      "origin": "/Users/terry/.codex/skills/github",
+      "skill_name": "github",
+      "tree_sha256": "1ca454102a5408666463892c05ce71a60609c7254b7e1090d4a284caba8c8c74",
+      "files": {
+        "SKILL.md": "be99dc6f9fd194f18712e1342e847f4f52db81e18dee6fd049566f402cd9e75a",
+        "agents/openai.yaml": "5722ab511a223481327e55cb7a1c7b88277a55b5abbfdee689b728c92b94fb17"
+      }
+    },
+    {
+      "directory": "imagegen",
+      "source_type": "local-installed",
+      "origin": "/Users/terry/.codex/skills/.system/imagegen",
+      "skill_name": "imagegen",
+      "tree_sha256": "5603af7279d4634f491d2234b3026f8b76d4b227659487bcdbbc2fb2568d29ab",
+      "files": {
+        "LICENSE.txt": "4dd13869245e356246a5b770723247bbb80a8f07a181d1d3d873a1734297cdb9",
+        "SKILL.md": "681ddb4ad6d06a2acc78a3535b583f8d0c1ea800ecda3d56370d3310fd2cd4ba",
+        "agents/openai.yaml": "9ca574af14580dc7a2a3dc37a1796d17f93cb8850be66501f0799ef8603e9dc0",
+        "assets/imagegen-small.svg": "cff5f34f57ff60b3ee92eaedd17b15e96dd4b9e776df3e78936c9e00d42be294",
+        "assets/imagegen.png": "95952f644064eb9e890f98d8db07216347186526e4c41ad66d3420629eb86e20",
+        "references/cli.md": "ecfc2e09261a0feb3482517a5fa0ff410cb7d1958e3cbd2ac6b61586f5b81405",
+        "references/codex-network.md": "c88298ca4481f6116a16fa7987434fc977f8b311c1bbc0c3d862ffd0c5981148",
+        "references/image-api.md": "dc975d7af8a4888967251a0276014b4a71ea30455294944b762256373ce3e569",
+        "references/prompting.md": "b210b051c775860267080941eba968212bf0ac7fce581d75c5dcc217d8293f8b",
+        "references/sample-prompts.md": "70474177d151855b175c6133de2aae1d90b7f146b0dab50ec830972c47d72183",
+        "scripts/image_gen.py": "b4345cf835e5b593b97df6bb2b70bda493b8a97eee4cabbc99b2fa57dba9b448",
+        "scripts/remove_chroma_key.py": "a5893c4bd04b21abced33731ea89d2ac428e81d92a0368eb18ffbe4fda5253e2"
+      }
+    },
+    {
+      "directory": "ios-debugger-agent",
+      "source_type": "local-installed",
+      "origin": "/Users/terry/.codex/skills/ios-debugger-agent",
+      "skill_name": "ios-debugger-agent",
+      "tree_sha256": "649cb8e0770e8441b9b813c45cb156750e9f1a3b591088181e0990a5136a79fc",
+      "files": {
+        "SKILL.md": "07000b6744b8cf21bfa76db3bf76c6d158f9ef16a4a33eee9ce15508a7aa8b2e",
+        "agents/openai.yaml": "ff0c1b20fa7a4c6762eb47a34a58e3fc14b3d59583d9c328e04d7a3a7c6ffcb2"
+      }
+    },
+    {
+      "directory": "liquid-glass",
+      "source_type": "local-installed",
+      "origin": "/Users/terry/.codex/skills/liquid-glass",
+      "skill_name": "liquid-glass",
+      "tree_sha256": "175d9d6d7b9656f2f08c86d1cf2d2bfaba91aa77584921340d3dec4667368646",
+      "files": {
+        "ATTRIBUTION.md": "684aa12d2b8efc956ac8922927fd3c3e388d136c0d464adc255c65febc3a7b82",
+        "SKILL.md": "cf184b7c9f3adde2a1b684103619bfb29105c6979d7ac7a48f73743ec9105050",
+        "references/accessibility.md": "55525531e478273e89d819abdd596b23713b1aac743780b08277485b399c7113",
+        "references/appkit-and-mac-windows.md": "b663a42822bb8c192c016d0108cb0aafb7f0dadd2397b02898d819894e7a6ea1",
+        "references/availability-and-sdk27.md": "ae04c7a738fd6370f64c6c191aa048d53df08bfcd122b107dd58326dc0033ce1",
+        "references/containers-and-sampling.md": "b0a3ceff4e54a92aa250dc969837dc1b6014148fc4cabf220d82ce8cbb6370d8",
+        "references/fallback-and-migration.md": "f9c370b9d9cc1597891f60db4c8af74a49b75b3382ef1f7c3346495aaa16dced",
+        "references/known-bugs-and-testing.md": "f646fb577d7f910c0a7b8c7a641164d95c6406e04e43f3b24178f65302bc4c55",
+        "references/material-and-variants.md": "ad96eb876c3e2da875c276d34f771807ac02b72b76be34c3ba6af6894b78072b",
+        "references/review-checklist.md": "098f1cdcdeafafd42408e0dabe1e81f1cd27d6b8bfc475d0abad70d28dea19fb",
+        "references/toolbars-and-scroll-edge.md": "91940c74ef71aa39e9ba36f3c2092dedb45507b0229e2fd07d9d55e720d378e3",
+        "references/uikit-glass.md": "5bfd9aa8efbfc760a8f7368d6aad5b3c66f920543a381d2412f8cdafda419ecf"
+      }
+    },
+    {
+      "directory": "liquid-glass-motion",
+      "source_type": "local-installed",
+      "origin": "/Users/terry/.codex/skills/liquid-glass-motion",
+      "skill_name": "liquid-glass-motion",
+      "tree_sha256": "1a5e856edeb3da9e35b9d61deb0ea2256013ab3cb6e3eb2b6d6f2c5d34838b83",
+      "files": {
+        "ATTRIBUTION.md": "aba32abb05a4e351dac9d7f1149ffb9b998e601d14571c67c0d0aa97d91d2214",
+        "SKILL.md": "f2ec5a727e6390c54b1204a2210504061138bd72ef5097b00ff2aa350add5ac1",
+        "references/animation-fundamentals.md": "412c1f73496d1558eec7f85abf23df7afb03bf2ab2bc91fb71f51a5a67dfe030",
+        "references/metal-and-glass.md": "dcc3fdf13e287eadb56a8148f4b9a63c3dcdaf26fe9b4d2d05b8700fd131343f",
+        "references/morphing.md": "7025e3a49ff87467d02a57de558e8cc7da1a4502a96df04cfd9f9b6162ac94ec",
+        "references/performance-and-instrumentation.md": "9adbe230766e97c52404a90d9304892d7240406c4814aa678eb6399a120c979b",
+        "references/phase-and-keyframe.md": "41ab2d7ed248f089a3c90679667cfce0c09d8f88185c0c2e90f1d357d88f223b",
+        "references/reduce-motion.md": "398aad6f65b1a8702b7c545e4e84e33a2778a4de72d80d21ef313159e3bb83ce",
+        "references/scroll-driven.md": "9f5924b042ef41212fc5a3386fdca6cd0fd2ebced593bf2ab4a01c6409a062c4",
+        "references/transitions-and-navigation.md": "43e3d53ae3495f442dbde39475498ea8c10544fb5404f44e422a043d7f023a89",
+        "scripts/LICENSE-AvdLee-SwiftUI-Agent-Skill": "8f5fd8e5cddb015b5627e45e68b256356586144288a4a0a3db87e38bcb0c9155",
+        "scripts/analyze_trace.py": "f40d49cfd4b5afcea717560787c34dcef1574f831a55a7d846303910df539636",
+        "scripts/instruments_parser/__init__.py": "fdf7c99bed236e0fb71524b155be864a00a71af4997d6848c6c33f49fce62861",
+        "scripts/instruments_parser/causes.py": "cf6e067e5f47130562522ed27ca4f2551d0b2de669b5063db950e220e19cbd1f",
+        "scripts/instruments_parser/correlate.py": "c4bd0c6d14cc96e03cf058ae134c661ace6de5d9b95d417e742278a9c86d064b",
+        "scripts/instruments_parser/events.py": "e389fed14c398732aadb04bddeed399d4856eca24741396e3c845d4a4a95be57",
+        "scripts/instruments_parser/hangs.py": "af779727b7342186606021acad8f38dfb88778ee068a95d0a9b119f415bc5162",
+        "scripts/instruments_parser/hitches.py": "39c4a6d96fa4447709eeff98f033a2a6cac1a70b205fd543b7711e1d4759dd2f",
+        "scripts/instruments_parser/summary.py": "dc856a29008aa2218cf30fc82db133f75efc1f67580b27fb3077f17ccc365296",
+        "scripts/instruments_parser/swiftui.py": "f499b222b24c2129208284ccc61d6d0ac27bfe67831a5f7db51848f83d20fdd5",
+        "scripts/instruments_parser/time_profiler.py": "dd3ab3f6e8e41b8ad00bbbd38ac96ada12a945bd82e51c923ac912fc46bff9b6",
+        "scripts/instruments_parser/xctrace.py": "b680bddb80d7f63ff97b7ba69b1c9ddda57d4080d601e9a1a47f09e81c2870ce",
+        "scripts/instruments_parser/xml_utils.py": "f0f4476f0f1f0ce9ad5779509b59c2c77b0f7438a57d358aa76e715e7a23b4d6",
+        "scripts/record_trace.py": "7d9c33de1146a274f6ca45790a25f4421ea697893e18a0a6b2ccfb401e245891"
+      }
+    },
+    {
+      "directory": "modernize-tests",
+      "source_type": "local-installed",
+      "origin": "/Users/terry/.agents/skills/modernize-tests",
+      "skill_name": "modernize-tests",
+      "tree_sha256": "25c8cf7270bd101baf2cd06d9b1d51d00a5db5c134d21d163c25060461a66d2e",
+      "files": {
+        "SKILL.md": "b036784a0d2bca48840f07cdc8c175352664236e1ebfe6312fe0f14083feb49e"
+      }
+    },
+    {
+      "directory": "orchestrate-batch-refactor",
+      "source_type": "local-installed",
+      "origin": "/Users/terry/.codex/skills/orchestrate-batch-refactor",
+      "skill_name": "orchestrate-batch-refactor",
+      "tree_sha256": "094119a3247d4d7937571ed3e94de4321c796a318f1ab8dfca91fb0a80fa2c56",
+      "files": {
+        "SKILL.md": "b7bd20ed6cdb93a89c4c7c70c21554d838189d310904ca516144036c9cf8d506",
+        "agents/openai.yaml": "94b8d94e21c7d473d8787a28d8a98c3e37a89bfb5c5995e7ada7eb2d3ed97cf2",
+        "references/agent-prompt-templates.md": "69a717f14be63a5cae7449aebeea90f10d48053fe2afad9fa5a0f207b50d456f",
+        "references/work-packet-template.md": "7140d0cf79589c62cbfa474b726fca9011ff8639c9e270be56b7d34aeea1e1a2"
+      }
+    },
+    {
+      "directory": "revamped-audio-fidelity",
+      "skill_name": "revamped-audio-fidelity",
+      "source_type": "project-authored",
+      "origin": "RevAMPed prompt pack",
+      "tree_sha256": "2439cbc40dc2c9aa2f42cd922160b753099fd1e3f0bb7ae7fa726ce7eac8738b",
+      "files": {
+        "SKILL.md": "82f34d301c0f1ee3d0d9379a4960e255d8b46baf6e6025c4b2a8f6f67f007031"
+      }
+    },
+    {
+      "directory": "revamped-native-typography",
+      "skill_name": "revamped-native-typography",
+      "source_type": "project-authored",
+      "origin": "RevAMPed prompt pack",
+      "tree_sha256": "7f6bd8782dfaa48bc2632a03a99959531427d7136b624763ef48b9f3be2854a7",
+      "files": {
+        "SKILL.md": "8f526fa942d2b5c224615d78f5b0e2217696e7cf13e90255fcacc5c0773b7aaf",
+        "references/native-recipes.md": "7bb9e00affe81f58bd5a1a5a2d75bf7017280779a2e24c181697fe9d40459f32",
+        "references/sources-and-font-options.md": "216169cda03fc0427da893856d2b568f1551873f99f2d19dfd7391f6f6d9ecee"
+      }
+    },
+    {
+      "directory": "revamped-player-experience",
+      "skill_name": "revamped-player-experience",
+      "source_type": "project-authored",
+      "origin": "RevAMPed prompt pack",
+      "tree_sha256": "16846a42d1f3fdbffa1a01aed6ea7c6c24e8d17552d04f5557c991f3f996616a",
+      "files": {
+        "SKILL.md": "a007365fe8621ac0c27c0619a0ae01ab2e5b752550ce2a325406a5c1909dd2bb"
+      }
+    },
+    {
+      "directory": "revamped-playlist-sync",
+      "skill_name": "revamped-playlist-sync",
+      "source_type": "project-authored",
+      "origin": "RevAMPed prompt pack",
+      "tree_sha256": "155efda93d61fe0f81fe80c17f50ccb88588aed195e62de0d0522ce8fad7464a",
+      "files": {
+        "SKILL.md": "131d6c2eeffc3975ee0831f2e3552efa5a4bbceb246c888e992b3cf73322488e"
+      }
+    },
+    {
+      "directory": "revamped-plex-integration",
+      "skill_name": "revamped-plex-integration",
+      "source_type": "project-authored",
+      "origin": "RevAMPed prompt pack",
+      "tree_sha256": "8d740efd4046fb7ba21794494c3bd35e01ae6ef5e6c85566e11ba481c3b89790",
+      "files": {
+        "SKILL.md": "641446655a326030de2c146c40e11c89270fd0eb845bf9b029f39f7f0b8c6a75"
+      }
+    },
+    {
+      "directory": "review-and-simplify-changes",
+      "source_type": "local-installed",
+      "origin": "/Users/terry/.codex/skills/review-and-simplify-changes",
+      "skill_name": "review-and-simplify-changes",
+      "tree_sha256": "9ad8f38b80d65018a044b40811e19b991e76e562b4513d5c7d453f63a891750d",
+      "files": {
+        "SKILL.md": "4e90a5d3a70fbd3b8fea1d755e8090de6abb13c0fc7c7640e932b7233ccd7cce"
+      }
+    },
+    {
+      "directory": "review-swarm",
+      "source_type": "local-installed",
+      "origin": "/Users/terry/.codex/skills/review-swarm",
+      "skill_name": "review-swarm",
+      "tree_sha256": "fcb23aa0cd48d3a613554c092bb4d21301811684fdbc55368030c2accb31b11f",
+      "files": {
+        "SKILL.md": "da643e5339396e007e37ec2d793b24bcec55f200cbb0d097c99be9f41c7399c8",
+        "agents/openai.yaml": "4221ebcc950ab8037f39d64bd2ee5e360f5603d9bf9c63926b3f5d56699c0caa"
+      }
+    },
+    {
+      "directory": "screenshot",
+      "source_type": "upstream-download",
+      "repository": "https://github.com/openai/skills",
+      "commit": "49f948faa9258a0c61caceaf225e179651397431",
+      "upstream_path": "skills/.curated/screenshot",
+      "installed_with": "official skill-installer/scripts/install-skill-from-github.py --method download",
+      "skill_name": "screenshot",
+      "tree_sha256": "1598bacd744021fec2a80b186ecf4f58c4c821ebee9a494f70bf9456b6b502a7",
+      "files": {
+        "LICENSE.txt": "4dd13869245e356246a5b770723247bbb80a8f07a181d1d3d873a1734297cdb9",
+        "SKILL.md": "081935a6a163277537d46365f49d6b4a3cb40b4748347e7e88759c5927fa8cf5",
+        "agents/openai.yaml": "f29638eb930e27d44846474620b0d817b4b77fb5d09caf27db269463ae45cfa8",
+        "assets/screenshot-small.svg": "b0ff24097dfcd889504fab312a0e20d1d79dde0745268647a8cc2471b4baf794",
+        "assets/screenshot.png": "4ff96a476f2a2ac4ca7b626f9d4b78a7aa8cce0219e0688c5f15355513b61b5b",
+        "scripts/ensure_macos_permissions.sh": "9aa750f1e9592519d6c18b966fd65c1d4108c25bd3471ce625dfafd784856d7f",
+        "scripts/macos_display_info.swift": "0969cfef9c9890c82cae5ad75a6cd40fd56d33b28f27347642ef5e837f18b042",
+        "scripts/macos_permissions.swift": "cf110651350e50d600268f0a1a892ac8d662505474b4455cdfde2ac5b5f4aca6",
+        "scripts/macos_window_info.swift": "c7faff7913d6072284b7ef1e5d26c524ab861ad32afc0c066f24ba95ae3f3597",
+        "scripts/take_screenshot.ps1": "a31a2242e41fd1c5471651afbcced660f98fbc884f11e531218348f700a3f826",
+        "scripts/take_screenshot.py": "56eeabe2dac5d23915b9a0fb57a07431fad2d310c5444f60f71f09299899232b"
+      }
+    },
+    {
+      "directory": "swift-best-practices",
+      "source_type": "local-installed",
+      "origin": "/Users/terry/.codex/skills/swift-best-practices",
+      "skill_name": "swift-development",
+      "tree_sha256": "dc344f011e11ef3b1ab678bddbc1682f36d89d016587376222b644884704c5b1",
+      "files": {
+        "SKILL.md": "8287054a0174f66bec96317f65b7c4346d419a2f2477095b874a19372224e0b7",
+        "references/api-design.md": "d26a6569e81e3038796c90c5e2a5337f85d547481012388a8c3074bef99276c1",
+        "references/availability-patterns.md": "1216b546e8dbb1debd684351b6254ac965f3e3ace0977ef6ea57e71784756d6d",
+        "references/concurrency.md": "5835a1a1bd60e2768b4fa93be7b4ede80e34e242d8f286f12cc92bf903fca1b4",
+        "references/swift6-features.md": "62182fa9b7240ae31443dc8fd0f6ffca700ab3c8241236b9ffef13ef70cd265e"
+      }
+    },
+    {
+      "directory": "swift-concurrency-expert",
+      "source_type": "local-installed",
+      "origin": "/Users/terry/.codex/skills/swift-concurrency-expert",
+      "skill_name": "swift-concurrency-expert",
+      "tree_sha256": "c5965dde4da91383dea9bc0f3361f5a7dadfa743a17588542b6dad5ab7f4b441",
+      "files": {
+        "SKILL.md": "6444fa364371e70cc52d9810457e132bba8d258c54b2a6464751e294433171bd",
+        "agents/openai.yaml": "c322b433e7bbc379eef39cb435c1bb66f36ca90bbafd9c0a0e4b1502e1b63652",
+        "references/approachable-concurrency.md": "1df28b4b69481281adcbb40729939433a222d741de2c51c55156277e8d3c8737",
+        "references/swift-6-2-concurrency.md": "0c6582198ab5e4c6d4a2b1d5fb20b25807b505da0d927b71454df5f69ba04c9d",
+        "references/swiftui-concurrency-tour-wwdc.md": "5740721467d22d4ed566c59e56061a1da7a01c1f49989c423a46144ec645cb28"
+      }
+    },
+    {
+      "directory": "swiftui-performance-audit",
+      "source_type": "local-installed",
+      "origin": "/Users/terry/.codex/skills/swiftui-performance-audit",
+      "skill_name": "swiftui-performance-audit",
+      "tree_sha256": "3b31f1e4f5aaf4bb89c469d45c9a3add07b54de661094c7e87172c5fbde643f5",
+      "files": {
+        "SKILL.md": "6cfb3f9f3e1938aca3eb1cf3ac9f265cca15559b0c9b3dcd3ab2e580be3cea2f",
+        "agents/openai.yaml": "64d8aba830402802fe9d01bdea7745ab249eae0e734e248c3c348c899a79ab9a",
+        "references/code-smells.md": "c9834da9bde40952100147c7fa0dab12c21bcd762878da7c07b6cd260093ebb8",
+        "references/demystify-swiftui-performance-wwdc23.md": "7cffafe3903293479b73f71d822fe5209d307645d55f18d4fbbdf90a5f708d52",
+        "references/optimizing-swiftui-performance-instruments.md": "f3980f725406cd4158ace27e058b7b7a57478025f48d50512e99a20f9fa0fa9b",
+        "references/profiling-intake.md": "636ae046936183a7ac5412458926d0a8babe4e05396955d3608f9a7320913bcd",
+        "references/report-template.md": "c09e67323c3c0ebcacd647be9117f258d11ec58001ba0e5683c13c2bc4d21ff2",
+        "references/understanding-hangs-in-your-app.md": "3631b56751e5853fd04c1397f7cc5eb9f8d7f057a83509244fa82a4b57fc56fc",
+        "references/understanding-improving-swiftui-performance.md": "fd7a624c10af787c5673b748dee95d789ead1329e69f6471a9495682d0775643"
+      }
+    },
+    {
+      "directory": "swiftui-specialist",
+      "source_type": "local-installed",
+      "origin": "/Users/terry/.agents/skills/swiftui-specialist",
+      "skill_name": "swiftui-specialist",
+      "tree_sha256": "bc7c556660cf64eafef0da757f8ef31fec7d9e37f13bfed77cfef082efadb199",
+      "files": {
+        "SKILL.md": "0ef5b3a2a95f43714b4e5e7a07a987341c966911cd9da01bcfbca8041277715f",
+        "references/animations.md": "300aa684ffcd871404962f0f9f2c15ac6d33e82ec6e55b02af43e1117be6bb34",
+        "references/dataflow.md": "ad531e41fd99cb8ec77ef891be413b2f0267a14345cc305849896238b8e875ac",
+        "references/environment.md": "4333ffacae6e8b9cda8eba5360cf774ab8d34bb1d987bd198c819a76afc8a05e",
+        "references/foreach.md": "8ee7aeada9f5f8c2bd0587e7a9e25144664ba3f659020189a18a81fc53718c84",
+        "references/localization.md": "204d7d6a101690c9f6f2de4fb2202680f7a78c6828263f60ff50ccbaada03a6a",
+        "references/modifiers.md": "59b85e86c508c7bd088716deae0123a3c301f6e17cc42ee729d499edec309016",
+        "references/soft-deprecated-apis.md": "4a23846c9e421e8da5e8864d9180679c833d82a56a807b5bfda81060fdf9f55b",
+        "references/soft-deprecation.md": "be3950512a6f33f767f033806b29b811afbbc996c7afaeb339813207ba1acb0e",
+        "references/structure.md": "0a0f9f96e1b5265fef5d8116d9de96e91eab0870d272676d07ee356b5fac8980"
+      }
+    },
+    {
+      "directory": "swiftui-ui-patterns",
+      "source_type": "local-installed",
+      "origin": "/Users/terry/.codex/skills/swiftui-ui-patterns",
+      "skill_name": "swiftui-ui-patterns",
+      "tree_sha256": "e2143907bb2dc2d338935e0955ebb0b5893ab96754b2ad072aab205eeaee11c5",
+      "files": {
+        "SKILL.md": "adbc12e85a56643b41ee3649d24db37f00fd8163c70727f5947b38f3cb5760f2",
+        "agents/openai.yaml": "25a1a4c8a8843cb959c18ef651f41a9665e6dfa15985722b077fced55f7ed247",
+        "references/app-wiring.md": "1bc324647990b52b79cf577820b78a92193c533e7c7d5b0aec9143b507899804",
+        "references/async-state.md": "32fda340cf74042c14b41ea06edd0df6bb595c0a61a3061615bd9c5f7220fcb2",
+        "references/components-index.md": "a2808ff1c2a038a29e71efb56fce214da15b9352cc2cfc136105c60cf769cea5",
+        "references/controls.md": "7cf464a6ebc7ed2fbccd6dda4e0580ec737be1e0125ab7373b95470018371950",
+        "references/deeplinks.md": "eb9317a02c38b941d51c0e724537942ea26af1f6a1b65f55e0aad0bbf5b4fe63",
+        "references/focus.md": "918c9b5d66c096c790f713f94682f0516e41ebf6f1ea8cfbe3a1691c160641d7",
+        "references/form.md": "d340d0df5b785570154f508aa116ea1b1a6de3555a8cc813fe2ef72a5b7c10c5",
+        "references/grids.md": "6156536603c0e1d47123941a7dabcd146558094d3481153c475b075ff2afb9fc",
+        "references/haptics.md": "b24eb42d469be2547471417923b211a2567c1b10fcf1936fda08d05bfe33d89e",
+        "references/input-toolbar.md": "4704b09633f24fa0b8f5f1be31f887ca5d03d32f7a885d17c11010631b406c1d",
+        "references/lightweight-clients.md": "8ab515d516c1ee6ba34a72b377127c189bfd48095ac698c281679d97e914709c",
+        "references/list.md": "08252610bb7379da7151e54ad6248bcdc39244db85ff08fdb7c0e841ffd324d8",
+        "references/loading-placeholders.md": "d8e181e3e59c4e6b440be7615c1384f6a18eff7942680add7c548edbbb6ab391",
+        "references/macos-settings.md": "f86a86bfbf2aa6aee99fca111b4a62cbc37949cea558f40bbdeb795a0f5212b3",
+        "references/matched-transitions.md": "06e45d1c4143900b81882c8ba6c0e53e59ea8efee8dbe50c92b22ded2cc60899",
+        "references/media.md": "055b26c2ae925c16de71cdbc46ef9466185eb9004398cd065318e574d85eda83",
+        "references/menu-bar.md": "969083aafd71220edbae2152b1e1a46cb9e2f2d9225afb5a618ab23f8ecafca6",
+        "references/navigationstack.md": "b49ae75c66b22116947447f1ed66e6467d65b38be6db31cfe8a413ff95f24440",
+        "references/overlay.md": "74863d81b7ef60abd13a65b621b2199358adfc49b07e769b8b796a430c995fe2",
+        "references/performance.md": "616ec9e7e475fdef34089e87e0abae2765d79e3edd99cb101b1e0f618fd12ac0",
+        "references/previews.md": "ef4684e27b0e398b7b3d0a50ea17509db499d749041448975aa661ca00711b14",
+        "references/scroll-reveal.md": "fb00545a6297043ff00f156dac86ee7ca039cec167392e671abb1d7f103be505",
+        "references/scrollview.md": "fe30a174fd58408523b9321a25dd155389e1d0fbb45c0d4c2834fcd6f69d6040",
+        "references/searchable.md": "9265654c1b4651aeb89fa73735c94fcf6e8923d89053dbb309c3fb65a11ce716",
+        "references/sheets.md": "ceb2d48f917e2f8ecaf3a3d7b4ba283188fe8f10ddf15c480f172a248d8477ac",
+        "references/split-views.md": "b2076e1094f8c4ed54e4e5b0fb9b5029daf39bfc72c61dc478721d0e6b5872f0",
+        "references/tabview.md": "0e1d8143b3481e9b862cc2b2a6f0ac388cea97cb3eda9252f33349b5dd16879d",
+        "references/theming.md": "cbf2bac6a2e115fe0d2ef55e943736e74d5652baef620ac10cd6cbc689e07981",
+        "references/title-menus.md": "64dc98d720d848b49423adc8960116e225a28a0a527bc9c3b16b10a1268d2765",
+        "references/top-bar.md": "3b98471adcb3f5b13dff4a35bf2cebcd5c36b1f0cafa9f12ad149178998ce1d7"
+      }
+    },
+    {
+      "directory": "swiftui-view-refactor",
+      "source_type": "local-installed",
+      "origin": "/Users/terry/.codex/skills/swiftui-view-refactor",
+      "skill_name": "swiftui-view-refactor",
+      "tree_sha256": "4d63679653d95048c6112eddd2595e8f0c368c5461749bc605cc7e5923a8b241",
+      "files": {
+        "SKILL.md": "5a9bac2cc642e97253891285a553b8cc3ffa31b46d6573c4c9d37eb7735d0083",
+        "agents/openai.yaml": "31e4415b55e1f04b29fb4a2c3c8267adaa3c7089ec21e5072900f38a5c95142e",
+        "references/mv-patterns.md": "8140a642ad16f33d416b987ddcb04755727d2409f535bd1c83ebc7ecfd438515"
+      }
+    },
+    {
+      "directory": "swiftui-whats-new-27",
+      "source_type": "local-installed",
+      "origin": "/Users/terry/.agents/skills/swiftui-whats-new-27",
+      "skill_name": "swiftui-whats-new-27",
+      "tree_sha256": "189d46096b926d4272b39de6d521de039ca782e5d5e329071b6850553cd0f851",
+      "files": {
+        "SKILL.md": "92f352f8a1570bc3252e0144525a284c4795425265bec720f0a22e5791f58ed7",
+        "references/async-image.md": "32d0d65f7b87987db11d9bc43696f04b19814661005d1499adb663562bfa865b",
+        "references/content-builder.md": "cfac29c44babab62575451e83e34011d5dda90d980271ffe4797558a2017cd53",
+        "references/item-binding.md": "f7c403dec3cb50267ecb6ba4c38e2f2a059ae4b8c216d8327d65c718dc9a0a46",
+        "references/reorderable.md": "7db958d8b0f2386ce46599b7d4aa6a664feee6fbea9182e592e86e59fce1e65d",
+        "references/state-macro.md": "2ce869280087101d22c35934a9cae4bf337e66c42c7ccefc992ce4744787c815",
+        "references/swipe-actions.md": "62c7efa8bad6501e8ee894e850d6c4975bd9393c8a36192d3171e4668f5eb33e",
+        "references/toolbar.md": "52a35566fe42bfa8ffc5d4fb453d2174de49c08688752bb450b8fcc4827a51eb"
+      }
+    },
+    {
+      "directory": "xcode-mcp-research",
+      "source_type": "local-installed",
+      "origin": "/Users/terry/.agents/skills/xcode-mcp-research",
+      "skill_name": "xcode-mcp-research",
+      "tree_sha256": "8738510002a07e3ee6a04de1ee029412a584bc990695650b052289d10fc59e6a",
+      "files": {
+        "SKILL.md": "4ad6cbb513100171a49349a68861720b3bd430b69eeb4dddee9ae8e9b1b6c695"
+      }
+    }
+  ]
+}

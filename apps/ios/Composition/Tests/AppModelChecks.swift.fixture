@@ -1,0 +1,267 @@
+import Foundation
+import Synchronization
+import RevAMPedDomain
+import LibraryStore
+@testable import PlexKit
+
+/// Fictional credentials and denied transport are mandatory; no default PlexClient is created.
+private final class FixtureCredentials: CredentialStore {
+    private struct State { var data: Data?; var reads = 0; var removals = 0 }
+    private let state: Mutex<State>
+    private let failRemoval: Bool
+
+    init(failRemoval: Bool) throws {
+        let device = DeviceCredentials(clientID: "fixture-client", keyID: "fixture-key",
+                                       privateKey: Data(repeating: 0, count: 32),
+                                       accountID: "fixture-bootstrap", accountToken: "fictional-fixture-token",
+                                       tokenExpiresAt: .distantFuture)
+        state = Mutex(State(data: try JSONEncoder().encode(device)))
+        self.failRemoval = failRemoval
+    }
+    func read() throws -> Data? { state.withLock { $0.reads += 1; return $0.data } }
+    func write(_ data: Data) throws { state.withLock { $0.data = data } }
+    func remove() throws {
+        try state.withLock {
+            $0.removals += 1
+            if failRemoval { throw PlexError.credentialStorage }
+            $0.data = nil
+        }
+    }
+    var reads: Int { state.withLock { $0.reads } }
+    var removals: Int { state.withLock { $0.removals } }
+}
+
+private actor DeniedTransport: PlexTransport {
+    private(set) var requests = 0
+    func send(_ request: URLRequest, maximumBytes: Int) async throws -> HTTPResult {
+        requests += 1
+        throw MusicError.serverUnavailable
+    }
+}
+
+@MainActor
+private final class Fixture {
+    let root: URL
+    let suite: String
+    let defaults: UserDefaults
+    let store: LibraryStore
+    let credentials: FixtureCredentials
+    let transport = DeniedTransport()
+    let client: PlexClient
+    var audioAdmissions = 0
+
+    init(failRemoval: Bool = false) throws {
+        root = FileManager.default.temporaryDirectory.appending(path: "revamped-ios-model-\(UUID().uuidString)", directoryHint: .isDirectory)
+        suite = "dev.revamped.fixture.\(UUID().uuidString)"
+        defaults = UserDefaults(suiteName: suite)!
+        credentials = try FixtureCredentials(failRemoval: failRemoval)
+        client = PlexClient(transport: transport, credentialStore: credentials)
+        store = try LibraryStore(root: root.appending(path: "Library", directoryHint: .isDirectory))
+    }
+
+    func makeModel() -> AppModel {
+        AppModel(preferences: defaults, plex: client, storageRoot: root, libraryStore: store,
+                 audioSessionAdmission: { [weak self] in self?.audioAdmissions += 1; return false })
+    }
+
+    func cleanUp() {
+        defaults.removePersistentDomain(forName: suite)
+        try? FileManager.default.removeItem(at: root)
+    }
+
+    func importOriginal(into model: AppModel, silent: Bool = false) async throws -> LocalMusicRecord {
+        await model.selectDeviceLibrary()
+        let input = root.appending(path: "synthetic.wav")
+        var data = Data()
+        func bytes(_ text: String) { data.append(contentsOf: text.utf8) }
+        func little<T: FixedWidthInteger>(_ number: T) {
+            var value = number.littleEndian
+            withUnsafeBytes(of: &value) { data.append(contentsOf: $0) }
+        }
+        let frames = silent ? 480_000 : 4_800
+        bytes("RIFF"); little(UInt32(36 + frames * 2)); bytes("WAVEfmt ")
+        little(UInt32(16)); little(UInt16(1)); little(UInt16(1)); little(UInt32(48_000))
+        little(UInt32(96_000)); little(UInt16(2)); little(UInt16(16)); bytes("data"); little(UInt32(frames * 2))
+        for frame in 0..<frames { little(silent ? Int16(0) : Int16(sin(Double(frame) * 0.07) * 8_000)) }
+        try data.write(to: input)
+        await model.importMusic([input])
+        guard let record = model.localMusicRecords.first else { throw MusicError.unsupportedMedia }
+        precondition(record.isPlayable && model.canPlay(record.track))
+        return record
+    }
+
+    func retainPausedQueue(_ model: AppModel, track: Track) -> QueueSnapshot {
+        let first = QueueEntry(track: track), duplicate = QueueEntry(track: track)
+        let snapshot = QueueSnapshot(entries: [first, duplicate], currentID: duplicate.id, position: 0.04)
+        model.playback.restore(snapshot) { _ in throw MusicError.unsupportedMedia }
+        precondition(model.playback.error == nil && model.playback.phase == .paused)
+        return snapshot
+    }
+}
+
+@main
+struct AppModelChecks {
+    @MainActor static func main() async throws {
+        // Compiling never runs this. Native execution belongs to the sole runtime driver.
+        guard ProcessInfo.processInfo.environment["REVAMPED_APP_MODEL_FIXTURE_EXECUTION"] == "1" else {
+            print("NOT RUN: explicit fixture execution marker is required")
+            return
+        }
+        try await pendingRemoval(fails: true)
+        try await pendingRemoval(fails: false)
+        try await pendingRemovalBlocksBootstrapReuse()
+        try await rejectedSystemPlayback(missingOriginal: true)
+        try await rejectedSystemPlayback(missingOriginal: false)
+        try await cancelledSystemPlayback()
+        try await deniedResume(missingOriginal: false)
+        try await deniedResume(missingOriginal: true)
+        print("PASS: eight actual-model negative fixtures; mock credentials, denied transport, temporary originals, no audio admission")
+        if ProcessInfo.processInfo.environment["REVAMPED_APP_MODEL_PAUSE_MEDIA_FIXTURE_EXECUTION"] == "1" {
+            try await pauseAttachedSilentOriginal(removesRecording: false)
+            try await pauseAttachedSilentOriginal(removesRecording: true)
+            print("PASS: two explicit native silent-item Pause fixtures; same controller and temporary retained originals")
+        } else {
+            print("NOT RUN: native silent-item Pause bodies require separate explicit opt-in by the sole native driver")
+        }
+    }
+
+    @MainActor private static func pendingRemoval(fails: Bool) async throws {
+        let fixture = try Fixture(failRemoval: fails)
+        defer { fixture.cleanUp() }
+        let library = try await fixture.store.deviceLibrary()
+        fixture.defaults.set(library.rawValue.uuidString, forKey: "selectedDeviceLibraryID")
+        fixture.defaults.set(true, forKey: "logoutPending")
+        let model = fixture.makeModel()
+        await model.restore()
+        precondition(model.canUseSelectedLibrary && model.canImportMusic && model.deviceLibraryID == library)
+        precondition(model.accountID == nil && model.authorizationAccountID == nil)
+        precondition(fixture.credentials.removals == 1 && fixture.credentials.reads == 0)
+        precondition(fixture.defaults.bool(forKey: "logoutPending") == fails)
+        if fails { precondition(model.error != nil) }
+        let requests = await fixture.transport.requests
+        precondition(requests == 0 && fixture.audioAdmissions == 0)
+    }
+
+    @MainActor private static func pendingRemovalBlocksBootstrapReuse() async throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanUp() }
+        let library = try await fixture.store.deviceLibrary()
+        fixture.defaults.set(library.rawValue.uuidString, forKey: "selectedDeviceLibraryID")
+        let model = fixture.makeModel()
+        await model.restore()
+        precondition(model.authorizationAccountID == "fixture-bootstrap")
+        let record = try await fixture.importOriginal(into: model)
+        let queue = fixture.retainPausedQueue(model, track: record.track)
+        let context = model.libraryPresentationID
+        fixture.defaults.set(true, forKey: "logoutPending")
+        await model.signIn()
+        await model.beginHomeProfileSelection()
+        precondition(model.libraryPresentationID == context && model.deviceLibraryID == library)
+        precondition(model.authorizationAccountID == nil && model.accountID == nil && !model.requiresProfileSelection)
+        precondition(model.queue == queue.entries && model.playback.snapshot == queue && model.playback.phase == .paused)
+        precondition(model.canImportMusic && model.pinCode == nil && fixture.audioAdmissions == 0)
+        let requests = await fixture.transport.requests
+        precondition(requests == 0)
+    }
+
+    @MainActor private static func rejectedSystemPlayback(missingOriginal: Bool) async throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanUp() }
+        let model = fixture.makeModel()
+        let record = try await fixture.importOriginal(into: model)
+        if missingOriginal {
+            let lease = try await fixture.store.acquireLocalMusicPlaybackLease(for: record.id, in: record.id.libraryID)!
+            precondition(lease.url.path.hasPrefix(fixture.root.path + "/"))
+            try await fixture.store.releasePlaybackLease(lease.id)
+            try FileManager.default.removeItem(at: lease.url) // Only this generated temporary original.
+            await model.refresh()
+            precondition(!model.canPlay(record.track) && model.tracks.contains(where: { $0.id == record.track.id }))
+        }
+        let queue = fixture.retainPausedQueue(model, track: record.track)
+        model.configureSystemIntegrations()
+        let bridge = IntegrationBridge.shared
+        guard let id = bridge.tracks.first?.id else { throw IntegrationError.contentUnavailable }
+        do { try await bridge.playTrack(id: id); preconditionFailure("Rejected playback was acknowledged") }
+        catch IntegrationError.playbackUnavailable {}
+        precondition(model.playback.snapshot == queue && model.playback.error == nil)
+        precondition(fixture.audioAdmissions == (missingOriginal ? 0 : 1))
+        let requests = await fixture.transport.requests
+        precondition(requests == 0)
+        await model.persistQueue()
+    }
+
+    @MainActor private static func cancelledSystemPlayback() async throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanUp() }
+        let model = fixture.makeModel()
+        let record = try await fixture.importOriginal(into: model)
+        let queue = fixture.retainPausedQueue(model, track: record.track)
+        model.configureSystemIntegrations()
+        guard let id = IntegrationBridge.shared.tracks.first?.id else { throw IntegrationError.contentUnavailable }
+        let task = Task { @MainActor in try await IntegrationBridge.shared.playTrack(id: id) }
+        task.cancel()
+        do { try await task.value; preconditionFailure("Cancelled playback was acknowledged") }
+        catch is CancellationError {}
+        precondition(model.playback.snapshot == queue && fixture.audioAdmissions == 0)
+        let requests = await fixture.transport.requests
+        precondition(requests == 0)
+        await model.persistQueue()
+    }
+
+    @MainActor private static func deniedResume(missingOriginal: Bool) async throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanUp() }
+        let model = fixture.makeModel()
+        let record = try await fixture.importOriginal(into: model)
+        if missingOriginal {
+            let lease = try await fixture.store.acquireLocalMusicPlaybackLease(for: record.id, in: record.id.libraryID)!
+            precondition(lease.url.path.hasPrefix(fixture.root.path + "/"))
+            try await fixture.store.releasePlaybackLease(lease.id)
+            try FileManager.default.removeItem(at: lease.url)
+            await model.refresh()
+            precondition(!model.canPlay(record.track))
+        }
+        let queue = fixture.retainPausedQueue(model, track: record.track)
+        let context = model.libraryPresentationID, history = model.playback.history
+        model.togglePlayback()
+        precondition(model.playback.phase == .paused && model.playback.snapshot == queue && model.playback.history == history)
+        precondition(model.libraryPresentationID == context && fixture.audioAdmissions == (missingOriginal ? 0 : 1))
+        let requests = await fixture.transport.requests
+        precondition(requests == 0)
+        print(missingOriginal ? "PASS paused missing-original Resume rejected without new admission" : "PASS paused denied-session Resume retains queue and position")
+    }
+
+    /// Compiled by default; native item/output work requires its separate runtime opt-in.
+    @MainActor private static func pauseAttachedSilentOriginal(removesRecording: Bool) async throws {
+        let fixture = try Fixture()
+        let model = fixture.makeModel()
+        defer { model.playback.clear(); fixture.cleanUp() }
+        let record = try await fixture.importOriginal(into: model, silent: true)
+        let lease = try await fixture.store.acquireLocalMusicPlaybackLease(for: record.id, in: record.id.libraryID)!
+        precondition(lease.url.path.hasPrefix(fixture.root.path + "/"))
+        let originalURL = lease.url
+        // This is the model's sole real controller, with a genuine retained temporary silent WAV.
+        await model.playback.play(tracks: [record.track, record.track]) { _ in .local(originalURL) }
+        for _ in 0..<100 {
+            if model.playback.isPlaying { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        precondition(model.playback.isPlaying, "The explicit native fixture must actually attach a playing/buffering item")
+        if removesRecording {
+            try await fixture.store.removeLocalMusic(record.id, in: record.id.libraryID)
+            await model.refresh()
+            precondition(model.localRecord(for: record.track) == nil && !model.canPlay(record.track))
+            precondition(FileManager.default.fileExists(atPath: originalURL.path), "Retained original lease survives registry removal")
+        }
+        let queue = model.playback.snapshot, history = model.playback.history
+        let admissions = fixture.audioAdmissions, context = model.libraryPresentationID
+        model.togglePlayback()
+        precondition(model.playback.phase == .paused && model.playback.snapshot == queue && model.playback.history == history)
+        precondition(fixture.audioAdmissions == admissions && model.libraryPresentationID == context)
+        model.playback.clear()
+        try await fixture.store.releasePlaybackLease(lease.id)
+        let requests = await fixture.transport.requests
+        precondition(requests == 0)
+        print(removesRecording ? "PASS actual leased silent item Pause after registry removal" : "PASS actual silent item Pause bypasses denied new-session preparation")
+    }
+}

@@ -1,0 +1,188 @@
+@testable import DesignSystem
+import Foundation
+import RevAMPedDomain
+import Testing
+@testable import MacLibraryUICheck
+
+// Pure native projection/preferences contracts. Typed records below are labelled
+// fictional fixtures; no Store, MacAppModel, view body, NSApplication or media is created.
+private func paletteRecord(_ library: DeviceLibraryID) -> LocalMusicRecord {
+    .init(id: .init(libraryID: library, rawValue: UUID()), artifactID: UUID(),
+          originalSHA256: String(repeating: "a", count: 64), bytes: 64, displayFilename: "projection-fixture.audio",
+          metadata: .init(title: "Projection fixture"), sourceFormat: .init(codec: "fictional-projection"),
+          decoder: .init(decodedFrames: 32, sampleRate: 44_100, channels: 1))
+}
+
+@MainActor
+struct MacVisualizerDevicePaletteChecks {
+    @Test func actualTypedPlaylistProjectionPreservesOrderAndStableScopedUUIDKeys() throws {
+        let library = DeviceLibraryID(rawValue: UUID()), record = paletteRecord(library)
+        let a = DevicePlaylist(id: .init(libraryID: library, rawValue: UUID()), title: "Repeated selections",
+                               entries: [.init(recordingID: record.id), .init(recordingID: record.id)])
+        let b = DevicePlaylist(id: .init(libraryID: library, rawValue: UUID()), title: "Empty playlist")
+        let choices = MacVisualizerPlaylistChoice.deviceChoices([b, a, b], records: [record], libraryID: library,
+            collectionLibraryID: library, scopeID: PrismVisualizerPreferences.deviceScopeID(libraryID: library.rawValue))
+        #expect(choices.map(\.key) == [.local(b.id.rawValue), .local(a.id.rawValue)])
+        #expect(choices.map(\.title) == [b.title, a.title])
+        #expect(choices.allSatisfy { $0.origin == .device })
+        #expect(a.entries.count == 2 && a.entries[0].id != a.entries[1].id)
+    }
+
+    @Test func wrongScopeForeignRegistryAndUnregisteredOccurrencesFailClosed() {
+        let library = DeviceLibraryID(rawValue: UUID()), foreign = DeviceLibraryID(rawValue: UUID())
+        let record = paletteRecord(library), other = paletteRecord(foreign)
+        let playlist = DevicePlaylist(id: .init(libraryID: library, rawValue: UUID()), title: "Current",
+                                      entries: [.init(recordingID: record.id)])
+        let scope = PrismVisualizerPreferences.deviceScopeID(libraryID: library.rawValue)
+        let person = PrismVisualizerPreferences.scopeID(authorizationAccountID: "fixture-person", profileID: "fixture-profile")
+        #expect(MacVisualizerPlaylistChoice.deviceChoices([playlist], records: [record], libraryID: library,
+            collectionLibraryID: library, scopeID: person).isEmpty)
+        #expect(MacVisualizerPlaylistChoice.deviceChoices([playlist], records: [record], libraryID: library,
+            collectionLibraryID: foreign, scopeID: scope).isEmpty)
+        #expect(MacVisualizerPlaylistChoice.deviceChoices([playlist], records: [record, other], libraryID: library,
+            collectionLibraryID: library, scopeID: scope).isEmpty)
+        #expect(MacVisualizerPlaylistChoice.deviceChoices([playlist], records: [], libraryID: library,
+            collectionLibraryID: library, scopeID: scope).isEmpty)
+        #expect(MacVisualizerPlaylistChoice.deviceChoices([playlist], records: [record, record], libraryID: library,
+            collectionLibraryID: library, scopeID: scope).isEmpty)
+        let invalid = DevicePlaylist(id: playlist.id, title: "Invalid", entries: [playlist.entries[0], playlist.entries[0]])
+        #expect(MacVisualizerPlaylistChoice.deviceChoices([invalid], records: [record], libraryID: library,
+            collectionLibraryID: library, scopeID: scope).isEmpty)
+    }
+
+    @Test func tombstonesRetainGenuinePlaylistPaletteIdentity() throws {
+        let library = DeviceLibraryID(rawValue: UUID())
+        var record = paletteRecord(library); record.availability = .removed
+        let playlist = DevicePlaylist(id: .init(libraryID: library, rawValue: UUID()), title: "Retained metadata",
+                                      entries: [.init(recordingID: record.id)])
+        let choices = MacVisualizerPlaylistChoice.deviceChoices([playlist], records: [record], libraryID: library,
+            collectionLibraryID: library, scopeID: PrismVisualizerPreferences.deviceScopeID(libraryID: library.rawValue))
+        #expect(choices.map(\.key) == [.local(playlist.id.rawValue)])
+        #expect(!record.isPlayable)
+        let suite = "RevAMPed-palette-tombstone-\(UUID())", defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let preferences = PrismVisualizerPreferences(defaults: defaults)
+        preferences.switchScope(PrismVisualizerPreferences.deviceScopeID(libraryID: library.rawValue))
+        let colors = PrismVisualizerColors(primary: .init(red: 1, green: 0.3, blue: 0.1),
+            secondary: .init(red: 0.2, green: 0.1, blue: 0.05), accent: .init(red: 1, green: 1, blue: 1))
+        let target = MacVisualizerPlaylistEditTarget(key: .local(playlist.id.rawValue), title: playlist.title)
+        #expect(target.current(in: choices)?.title == playlist.title)
+        #expect(target.save(colors, preferences: preferences, context: preferences.contextID,
+                            choices: choices, sourceIsCurrent: true))
+        #expect(preferences.colors(forPlaylist: target.key) == colors)
+    }
+
+    @Test func sameUUIDDeviceAndPersonPalettesRemainSeparateAcrossMissingPlaylistAndReopen() throws {
+        let suite = "RevAMPed-Mac-device-palette-unit-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let library = DeviceLibraryID(rawValue: UUID()), key = PrismVisualizerPlaylistKey.local(UUID())
+        let deviceScope = PrismVisualizerPreferences.deviceScopeID(libraryID: library.rawValue)
+        let personScope = PrismVisualizerPreferences.scopeID(authorizationAccountID: "fixture-person", profileID: "fixture-profile")
+        let deviceColors = PrismVisualizerColors(primary: .init(red: 1, green: 0.4, blue: 0.1),
+            secondary: .init(red: 0.2, green: 0.1, blue: 0.05), accent: .init(red: 1, green: 1, blue: 1))
+        let personColors = PrismVisualizerColors(primary: .init(red: 0.1, green: 0.3, blue: 1),
+            secondary: .init(red: 1, green: 0.1, blue: 0.5), accent: .init(red: 1, green: 0.8, blue: 0.1))
+        let preferences = PrismVisualizerPreferences(defaults: defaults)
+        preferences.switchScope(deviceScope); let old = preferences.contextID
+        #expect(preferences.setPlaylistColors(deviceColors, for: key, context: old))
+        #expect(preferences.selectPlaylist(key, context: old))
+        #expect(preferences.setColorSource(.playlist, context: old))
+        #expect(MacVisualizerPlaylistChoice.deviceChoices([], records: [], libraryID: library,
+            collectionLibraryID: library, scopeID: deviceScope).isEmpty)
+        #expect(preferences.selectedPlaylistKey == key && preferences.colorSource == .playlist && preferences.overrideColors == deviceColors)
+        preferences.switchScope(personScope); let person = preferences.contextID
+        #expect(preferences.colors(forPlaylist: key) == nil)
+        #expect(preferences.setPlaylistColors(personColors, for: key, context: person))
+        #expect(preferences.setPlaylistColors(personColors, for: key, context: old) == false)
+        preferences.switchScope(deviceScope)
+        #expect(preferences.selectedPlaylistKey == key && preferences.overrideColors == deviceColors)
+        let reopened = PrismVisualizerPreferences(defaults: defaults); reopened.switchScope(deviceScope)
+        #expect(reopened.selectedPlaylistKey == key && reopened.overrideColors == deviceColors)
+        reopened.switchScope(personScope)
+        #expect(reopened.colors(forPlaylist: key) == personColors)
+    }
+
+    @Test func capturedDeviceSessionRejectsSameScopeABAAndForeignScope() {
+        let library = DeviceLibraryID(rawValue: UUID()), session = UUID()
+        let context = MacVisualizerDevicePaletteContext(libraryID: library, sessionID: session)
+        let scope = PrismVisualizerPreferences.deviceScopeID(libraryID: library.rawValue)
+        #expect(context.matches(libraryID: library, collectionLibraryID: library, sessionID: session, scopeID: scope))
+        #expect(!context.matches(libraryID: library, collectionLibraryID: library, sessionID: UUID(), scopeID: scope))
+        #expect(!context.matches(libraryID: nil, collectionLibraryID: library, sessionID: session, scopeID: scope))
+        #expect(!context.matches(libraryID: library, collectionLibraryID: nil, sessionID: session, scopeID: scope))
+        #expect(!context.matches(libraryID: library, collectionLibraryID: library, sessionID: session,
+            scopeID: PrismVisualizerPreferences.scopeID(authorizationAccountID: "fixture", profileID: "fixture")))
+    }
+
+    @Test func openTargetRenameDeletionAndRestoreRevalidateActualCommitWithoutErasingPaletteIntent() throws {
+        let suite = "RevAMPed-palette-target-unit-\(UUID())", defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let library = DeviceLibraryID(rawValue: UUID()), record = paletteRecord(library)
+        let scope = PrismVisualizerPreferences.deviceScopeID(libraryID: library.rawValue)
+        let preferences = PrismVisualizerPreferences(defaults: defaults); preferences.switchScope(scope)
+        let context = preferences.contextID
+        let playlist = DevicePlaylist(id: .init(libraryID: library, rawValue: UUID()), title: "Original title",
+                                      entries: [.init(recordingID: record.id), .init(recordingID: record.id)])
+        let target = MacVisualizerPlaylistEditTarget(key: .local(playlist.id.rawValue), title: playlist.title)
+        let first = PrismVisualizerColors(primary: .init(red: 1, green: 0.3, blue: 0.1),
+                                         secondary: .init(red: 0.2, green: 0.1, blue: 0.05), accent: .init(red: 1, green: 1, blue: 1))
+        let draft = PrismVisualizerColors(primary: .init(red: 0.1, green: 0.4, blue: 1),
+                                         secondary: first.secondary, accent: first.accent)
+        func choices(_ playlists: [DevicePlaylist]) -> [MacVisualizerPlaylistChoice] {
+            MacVisualizerPlaylistChoice.deviceChoices(playlists, records: [record], libraryID: library,
+                collectionLibraryID: library, scopeID: scope)
+        }
+        #expect(target.save(first, preferences: preferences, context: context, choices: choices([playlist]), sourceIsCurrent: true))
+        #expect(preferences.selectPlaylist(target.key, context: context))
+        #expect(preferences.setColorSource(.playlist, context: context))
+        var renamed = playlist; renamed.title = "Actual current title"
+        #expect(target.current(in: choices([renamed]))?.title == renamed.title)
+        #expect(target.title == "Original title")
+        #expect(target.save(draft, preferences: preferences, context: context, choices: choices([renamed]), sourceIsCurrent: true))
+        let savedBytes = defaults.data(forKey: PrismVisualizerPreferences.storagePrefix + scope)
+        #expect(target.current(in: choices([])) == nil)
+        #expect(target.save(first, preferences: preferences, context: context, choices: choices([]), sourceIsCurrent: true) == false)
+        #expect(defaults.data(forKey: PrismVisualizerPreferences.storagePrefix + scope) == savedBytes)
+        #expect(preferences.selectedPlaylistKey == target.key && preferences.colorSource == .playlist && preferences.overrideColors == draft)
+        #expect(target.save(first, preferences: preferences, context: context, choices: choices([renamed]), sourceIsCurrent: true))
+        #expect(preferences.overrideColors == first)
+    }
+
+    @Test func openTargetForeignInvalidMembershipAndCapturedSessionCannotOverwriteRetainedPalette() throws {
+        let suite = "RevAMPed-palette-target-fence-\(UUID())", defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let library = DeviceLibraryID(rawValue: UUID()), other = DeviceLibraryID(rawValue: UUID())
+        let record = paletteRecord(library), unknown = paletteRecord(library), foreign = paletteRecord(other)
+        let scope = PrismVisualizerPreferences.deviceScopeID(libraryID: library.rawValue)
+        let preferences = PrismVisualizerPreferences(defaults: defaults); preferences.switchScope(scope)
+        let context = preferences.contextID, session = UUID()
+        let displayedSource = MacVisualizerDevicePaletteContext(libraryID: library, sessionID: session)
+        let playlist = DevicePlaylist(id: .init(libraryID: library, rawValue: UUID()), title: "Retained",
+                                      entries: [.init(recordingID: record.id)])
+        let target = MacVisualizerPlaylistEditTarget(key: .local(playlist.id.rawValue), title: playlist.title)
+        let colors = PrismVisualizerColors(primary: .init(red: 1, green: 0.3, blue: 0.1),
+                                          secondary: .init(red: 0.2, green: 0.1, blue: 0.05), accent: .init(red: 1, green: 1, blue: 1))
+        func choices(_ playlists: [DevicePlaylist]) -> [MacVisualizerPlaylistChoice] {
+            MacVisualizerPlaylistChoice.deviceChoices(playlists, records: [record], libraryID: library,
+                collectionLibraryID: library, scopeID: scope)
+        }
+        #expect(target.save(colors, preferences: preferences, context: context, choices: choices([playlist]), sourceIsCurrent: true))
+        let before = defaults.data(forKey: PrismVisualizerPreferences.storagePrefix + scope)
+        let foreignPlaylist = DevicePlaylist(id: .init(libraryID: other, rawValue: playlist.id.rawValue), title: "Foreign",
+                                            entries: [.init(recordingID: foreign.id)])
+        let invalidMembership = DevicePlaylist(id: playlist.id, title: playlist.title, entries: [.init(recordingID: unknown.id)])
+        for unavailable in [foreignPlaylist, invalidMembership] {
+            #expect(target.current(in: choices([unavailable])) == nil)
+            #expect(target.save(colors, preferences: preferences, context: context, choices: choices([unavailable]), sourceIsCurrent: true) == false)
+        }
+        let currentChoices = choices([playlist])
+        let rotatedSession = UUID()
+        #expect(target.save(colors, preferences: preferences, context: context, choices: currentChoices,
+            sourceIsCurrent: displayedSource.matches(libraryID: library, collectionLibraryID: library,
+                                                     sessionID: rotatedSession, scopeID: scope)) == false)
+        #expect(preferences.contextID == context)
+        #expect(defaults.data(forKey: PrismVisualizerPreferences.storagePrefix + scope) == before)
+        #expect(preferences.colors(forPlaylist: target.key) == colors)
+    }
+}

@@ -1,0 +1,399 @@
+import Foundation
+@testable import LibraryStore
+import RevAMPedDomain
+
+@main
+struct LocalCollectionChecks {
+    @MainActor static func main() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try LibraryStore(root: root.appendingPathComponent("main"))
+        let a = track("A")
+        let b = track("B")
+        try await store.saveCatalog([a, b], account: "account-a", server: "server", library: "music")
+        let model = LocalCollectionModel(store: store)
+        await model.activate(account: "account-a", tracks: [a, b])
+
+        let created = await model.create(title: "  My mix  ", tracks: [a, b, a])
+        guard let created else { fatalError("Creation failed") }
+        precondition(created.title == "My mix")
+        let occurrenceIDs = created.entries.map(\.id)
+        precondition(Set(occurrenceIDs).count == 3)
+        precondition(created.entries.map(\.track.id) == [a.id, b.id, a.id])
+
+        let removed = await model.remove([occurrenceIDs[2]], from: created.id)
+        precondition(removed)
+        precondition(model.playlist(created.id)?.entries.map(\.id) == Array(occurrenceIDs.prefix(2)))
+        await model.undo(created.id)
+        precondition(model.playlist(created.id)?.entries.map(\.id) == occurrenceIDs)
+
+        let moved = await model.move([occurrenceIDs[2]], in: created.id, after: nil)
+        precondition(moved)
+        precondition(model.playlist(created.id)?.entries.map(\.id) == [occurrenceIDs[2], occurrenceIDs[0], occurrenceIDs[1]])
+        await model.undo(created.id)
+        let appended = await model.append([b, b], to: created.id)
+        precondition(appended)
+        precondition(model.playlist(created.id)?.entries.map(\.track.id) == [a.id, b.id, a.id, b.id, b.id])
+        await model.undo(created.id)
+        precondition(model.playlist(created.id)?.entries.map(\.id) == occurrenceIDs)
+
+        let badRename = await model.rename(created.id, title: "   ")
+        precondition(!badRename)
+        precondition(model.playlist(created.id)?.title == "My mix")
+        let renamed = await model.rename(created.id, title: "Night music")
+        precondition(renamed)
+        let savedQueue = await model.createFromQueue([b, a, b], title: "Session")
+        precondition(savedQueue?.entries.map(\.track.id) == [b.id, a.id, b.id])
+
+        guard let data = await model.export(created.id), let json = String(data: data, encoding: .utf8) else { fatalError("Export failed") }
+        precondition(!json.contains("/library/parts/") && !json.contains("/library/art/"))
+        guard let preview = await model.previewImport(data) else { fatalError("Preview failed") }
+        precondition(preview.unresolved.isEmpty && preview.totalCount == 3)
+        let imported = await model.importPlaylist(data, title: "Imported mix")
+        precondition(imported?.entries.map(\.track.id) == [a.id, b.id, a.id])
+        precondition(imported?.id != created.id)
+
+        let source = try LibraryStore(root: root.appendingPathComponent("source"))
+        let missing = track("Unavailable")
+        let incomplete = try await source.createLocalPlaylist(title: "Unresolved", account: "account-a", tracks: [a, missing, a])
+        let incompleteData = try await source.exportLocalPlaylist(incomplete.id, account: "account-a")
+        let incompletePreview = await model.previewImport(incompleteData)
+        precondition(incompletePreview?.matched.count == 2 && incompletePreview?.unresolved.count == 1)
+        let beforeImport = model.playlists.count
+        let blocked = await model.importPlaylist(incompleteData, title: "Must not truncate")
+        precondition(blocked == nil && model.playlists.count == beforeImport)
+
+        let matches = await model.evaluate([.years(2000...2020), .minimumRating(8)])
+        precondition(matches.map(\.id) == [a.id])
+        let bookmarkSaved = await model.bookmark(track: a, sourcePartID: "A", position: 23, title: "Favourite passage")
+        precondition(bookmarkSaved && model.bookmarks.last?.sourcePartID == "A" && model.bookmarks.last?.position == 23)
+        let wrongEdition = await model.bookmark(track: a, sourcePartID: "different-edition", position: 23, title: "Wrong edition")
+        precondition(!wrongEdition && model.bookmarks.count == 1)
+        let restored = LocalCollectionModel(store: try LibraryStore(root: root.appendingPathComponent("main")))
+        await restored.activate(account: "account-a", tracks: [])
+        precondition(restored.playlist(created.id)?.entries.map(\.id) == occurrenceIDs)
+
+        await model.activate(account: "account-b", tracks: [])
+        precondition(model.playlists.isEmpty && model.tracks.isEmpty && model.smartCollections.isEmpty)
+        let crossAccountSave = await model.createFromQueue([a], title: "Wrong account")
+        precondition(crossAccountSave == nil && model.playlists.isEmpty)
+        let oldActivation = Task { await model.activate(account: "account-a", tracks: [a, b]) }
+        while model.account != "account-a" { await Task.yield() }
+        await model.activate(account: "account-b", tracks: [])
+        await oldActivation.value
+        precondition(model.account == "account-b" && model.playlists.isEmpty && model.tracks.isEmpty)
+        await model.activate(account: nil, tracks: [])
+        precondition(!model.canEdit && model.lastEditedPlaylistID == nil && model.error == nil)
+
+        try await checkDurableAddition(root: root.appendingPathComponent("addition"))
+        try await checkSuspendedAccountChanges(root: root.appendingPathComponent("session"))
+        try await checkSynchronousDeactivation(root: root.appendingPathComponent("deactivation"))
+
+        print("PASS: existing local collection checks; exact durable addition/journal/reopen/undo; scoped duplicate policy; atomic foreign-account failure; suspended append ABA completion; stale-session create/append admission; same-account refresh preserves valid append; synchronous deactivation clears visible state and fences suspended append completion while preserving durable curation")
+    }
+
+    @MainActor private static func checkDurableAddition(root: URL) async throws {
+        let store = try LibraryStore(root: root)
+        let a = track("A"), b = track("B"), c = track("C")
+        let model = LocalCollectionModel(store: store)
+        await model.activate(account: "account-a", tracks: [a, b, c])
+        guard let empty = await model.create(title: "Empty"), let base = await model.create(title: "Exact order", tracks: [a, b, a]) else {
+            throw AdditionCheckFailure(message: "Empty/populated creation failed")
+        }
+        try require(empty.entries.isEmpty, "Create-empty inserted music")
+        let beforeIDs = base.entries.map(\.id)
+        let journalBefore = await store.playlistJournal(account: "account-a")
+        try require(await model.append([b, c, b], to: base.id), "Ordered append failed")
+        guard let changed = model.playlist(base.id) else { throw AdditionCheckFailure(message: "Appended destination disappeared") }
+        try require(changed.entries.map(\.track.id) == [a.id, b.id, a.id, b.id, c.id, b.id], "Addition changed order or multiplicity")
+        try require(Array(changed.entries.prefix(3)).map(\.id) == beforeIDs, "Addition replaced existing occurrence identities")
+        try require(Set(changed.entries.map(\.id)).count == 6, "New occurrences reused IDs")
+        let journal = await store.playlistJournal(account: "account-a")
+        try require(journal.count == journalBefore.count + 1, "Append did not create exactly one journal record")
+        guard let operation = journal.last, case .append(let added) = operation.intent else { throw AdditionCheckFailure(message: "No append journal payload") }
+        try require(operation.base?.entries.map(\.id) == beforeIDs && added.map(\.track.id) == [b.id, c.id, b.id], "Append journal lost its base or exact incoming order")
+
+        let reopened = try LibraryStore(root: root)
+        try require(await reopened.localPlaylists(account: "account-a").first(where: { $0.id == base.id })?.entries.map(\.id) == changed.entries.map(\.id), "Reopen changed appended occurrences")
+        try require(await reopened.playlistJournal(account: "account-a").map(\.id) == journal.map(\.id), "Reopen lost the append journal")
+        let reopenedModel = LocalCollectionModel(store: reopened)
+        await reopenedModel.activate(account: "account-a", tracks: [])
+        await reopenedModel.undo(base.id)
+        let afterUndo = try LibraryStore(root: root)
+        try require(await afterUndo.localPlaylists(account: "account-a").first(where: { $0.id == base.id })?.entries.map(\.id) == beforeIDs, "Undo after reopening changed canonical base IDs")
+
+        let foreign = Track(id: .init(account: "account-b", server: "server", library: "music", key: "B"), title: "B", artist: "Artist", album: "Album")
+        let stable = reopenedModel.playlist(base.id)
+        let stableJournal = await reopened.playlistJournal(account: "account-a")
+        try require(!(await reopenedModel.append([b, foreign, c], to: base.id)), "Mixed-account append was accepted")
+        try require(reopenedModel.playlist(base.id) == stable, "Mixed-account append changed saved entries")
+        try require(await reopened.playlistJournal(account: "account-a").map(\.id) == stableJournal.map(\.id), "Rejected append changed journal")
+        try require(await reopenedModel.create(title: "   ", tracks: [a]) == nil, "Blank name was accepted")
+        try require(await reopenedModel.create(title: "Wrong profile", tracks: [foreign]) == nil, "Foreign-account create was accepted")
+        try require(await reopened.playlistJournal(account: "account-a").map(\.id) == stableJournal.map(\.id), "Rejected create changed journal")
+        let preserved = try LibraryStore(root: root)
+        try require(await preserved.localPlaylists(account: "account-a").first(where: { $0.id == base.id }) == stable, "Rejected additions damaged disk state")
+
+        let incoming = [a, c, c, b]
+        let membership = Set([a.id])
+        try require(LocalPlaylistAdditionDuplicatePolicy.addAgain.tracksToAdd(incoming, existing: membership).map(\.id)
+                    == [a.id, c.id, c.id, b.id], "Add again changed incoming order or multiplicity")
+        let skipped = LocalPlaylistAdditionDuplicatePolicy.skipExisting.tracksToAdd(incoming, existing: membership)
+        try require(skipped.map(\.id) == [c.id, c.id, b.id], "Skip existing collapsed incoming repetitions or changed order")
+        let anotherServer = Track(id: .init(account: "account-a", server: "other-server", library: "music", key: "A"), title: "A", artist: "Artist", album: "Album")
+        let anotherLibrary = Track(id: .init(account: "account-a", server: "server", library: "other-library", key: "A"), title: "A", artist: "Artist", album: "Album")
+        try require(LocalPlaylistAdditionDuplicatePolicy.skipExisting.tracksToAdd([a, anotherServer, anotherLibrary], existing: membership).map(\.id)
+                    == [anotherServer.id, anotherLibrary.id], "Skip existing compared a bare key/title instead of full scoped identity")
+        try require(LocalPlaylistAdditionDuplicatePolicy.skipExisting.tracksToAdd([a, a], existing: membership).isEmpty, "All-existing plan unexpectedly adds tracks")
+    }
+
+    @MainActor private static func checkSuspendedAccountChanges(root: URL) async throws {
+        let writer = ControlledAdditionWriter()
+        defer { writer.release() }
+        let store = try LibraryStore(root: root, manifestWriter: { try writer.write($0, to: $1) })
+        let a = track("A"), b = track("B")
+        try await store.saveCatalog([a, b], account: "account-a", server: "server", library: "music")
+        let model = LocalCollectionModel(store: store)
+        await model.activate(account: "account-a", tracks: [a, b])
+        guard let playlist = await model.create(title: "Session mix", tracks: [a]) else { throw AdditionCheckFailure(message: "Session setup failed") }
+        let initialJournal = await store.playlistJournal(account: "account-a")
+        let initialSession = model.accountSessionID
+        writer.arm()
+        let previousSave = Task { @MainActor in
+            return await model.append([b, b], to: playlist.id, expectedAccountSessionID: initialSession)
+        }
+        try await waitFor("suspended A1 commit") { writer.hasEntered }
+        let activateB = Task { await model.activate(account: "account-b", tracks: []) }
+        try await waitFor("B activation") { model.account == "account-b" }
+        let intermediateSession = model.accountSessionID
+        try require(intermediateSession != initialSession, "A→B kept the opening session")
+        try require(model.cachedTrackCount == 0 && model.playlists.isEmpty && model.tracks.isEmpty && model.bookmarks.isEmpty
+                    && model.smartCollections.isEmpty && model.playlistPositions.isEmpty && model.undoablePlaylistIDs.isEmpty
+                    && model.lastEditedPlaylistID == nil && !model.isWorking, "Account switch retained private collection state before reload")
+        let activateA = Task { await model.activate(account: "account-a", tracks: [a, b]) }
+        try await waitFor("A2 activation") { model.account == "account-a" }
+        let currentSession = model.accountSessionID
+        try require(currentSession != initialSession && currentSession != intermediateSession && model.cachedTrackCount == 0, "A2 reused an old session/private count")
+        writer.release()
+        let oldSucceeded = await previousSave.value
+        await activateB.value; await activateA.value
+        try require(!oldSucceeded, "FAILED ABA fence: A1 append returned current success after A→B→A2")
+        try require(model.error == nil && model.playlist(playlist.id)?.entries.map(\.track.id) == [a.id, b.id, b.id], "Valid prior-account durable write was lost or reported as current failure")
+        let journal = await store.playlistJournal(account: "account-a")
+        try require(journal.count == initialJournal.count + 1, "Suspended append replayed or lost its journal")
+        let bPlaylists = await store.localPlaylists(account: "account-b")
+        let bJournal = await store.playlistJournal(account: "account-b")
+        try require(bPlaylists.isEmpty && bJournal.isEmpty, "A write escaped into B")
+        let reopened = try LibraryStore(root: root)
+        try require(await reopened.localPlaylists(account: "account-a").first(where: { $0.id == playlist.id })?.entries.map(\.id)
+                    == model.playlist(playlist.id)?.entries.map(\.id), "Suspended append identities did not survive reopen")
+
+        let stateBeforeStaleRequest = model.playlists
+        try require(!(await model.append([b], to: playlist.id, expectedAccountSessionID: initialSession)), "Old sheet append admitted into A2")
+        try require(await model.create(title: "Old sheet", tracks: [b], expectedAccountSessionID: initialSession) == nil, "Old sheet create admitted into A2")
+        let journalAfterStaleRequest = await store.playlistJournal(account: "account-a")
+        try require(model.playlists == stateBeforeStaleRequest && model.error == nil
+                    && journalAfterStaleRequest.map(\.id) == journal.map(\.id), "Rejected old request changed collection or journal")
+
+        writer.arm()
+        let currentSave = Task { await model.append([b], to: playlist.id, expectedAccountSessionID: currentSession) }
+        try await waitFor("same-account suspended commit") { writer.hasEntered }
+        let refresh = Task { await model.activate(account: "account-a", tracks: [a, b]) }
+        try await waitFor("same-account refresh") { model.isLoading }
+        try require(model.accountSessionID == currentSession, "Ordinary refresh changed authorization session")
+        writer.release()
+        try require(await currentSave.value, "Ordinary same-account refresh invalidated a valid save")
+        await refresh.value
+        try require(model.accountSessionID == currentSession && model.playlist(playlist.id)?.entries.map(\.track.id) == [a.id, b.id, b.id, b.id], "Same-account refresh lost exact saved order")
+        try require(await store.playlistJournal(account: "account-a").count == journal.count + 1, "Same-account save replayed")
+    }
+
+    @MainActor private static func checkSynchronousDeactivation(root: URL) async throws {
+        let writer = ControlledAdditionWriter()
+        defer { writer.release() }
+        let store = try LibraryStore(root: root, manifestWriter: { try writer.write($0, to: $1) })
+        let a = track("A"), b = track("B")
+        try await store.saveCatalog([a, b], account: "account-a", server: "server", library: "music")
+        let model = LocalCollectionModel(store: store)
+        await model.activate(account: "account-a", tracks: [a, b])
+        guard let playlist = await model.create(title: "Deactivation mix", tracks: [a]) else {
+            throw AdditionCheckFailure(message: "Deactivation playlist setup failed")
+        }
+        try require(await model.saveSmartCollection(title: "Rated music", rules: [.minimumRating(8)]), "Deactivation smart collection setup failed")
+        try require(await model.bookmark(track: a, sourcePartID: "A", position: 23, title: "Saved passage"), "Deactivation bookmark setup failed")
+        try require(model.playlists.count == 1 && model.smartCollections.count == 1 && model.bookmarks.count == 1
+                    && model.tracks.map(\.id) == [a.id, b.id] && model.cachedTrackCount == 2
+                    && model.playlistPositions[playlist.id]?[playlist.entries[0].id] == 0
+                    && model.undoablePlaylistIDs.contains(playlist.id) && model.lastEditedPlaylistID == playlist.id
+                    && model.canEdit && !model.isLoading && !model.isWorking, "Deactivation fixture did not populate every visible collection field")
+        let savedSmart = model.smartCollections
+        let savedBookmarks = model.bookmarks
+        let savedCatalog = await store.catalog(account: "account-a", server: "server", library: "music")
+        let initialJournal = await store.playlistJournal(account: "account-a")
+        let initialSession = model.accountSessionID
+        let initialIDs = playlist.entries.map(\.id)
+
+        writer.arm()
+        let previousSave = Task { @MainActor in
+            await model.append([b, b], to: playlist.id, expectedAccountSessionID: initialSession)
+        }
+        try await waitFor("suspended pre-deactivation append") { writer.hasEntered }
+        try require(model.isWorking && !model.canEdit, "Suspended append did not own the working state")
+        model.error = "Fixture private error"
+
+        model.deactivate()
+        let deactivatedSession = model.accountSessionID
+        // These assertions precede the next await: deactivation must clear state synchronously.
+        try require(model.account == nil && deactivatedSession != initialSession
+                    && model.playlists.isEmpty && model.smartCollections.isEmpty && model.bookmarks.isEmpty
+                    && model.tracks.isEmpty && model.playlistPositions.isEmpty && model.undoablePlaylistIDs.isEmpty
+                    && model.cachedTrackCount == 0 && model.lastEditedPlaylistID == nil && model.error == nil
+                    && !model.isLoading && !model.isWorking && !model.canEdit, "Synchronous deactivation left private collection state or edit authority visible")
+
+        let reactivation = Task { await model.activate(account: "account-a", tracks: []) }
+        try await waitFor("reactivation after synchronous deactivation") { model.account == "account-a" }
+        let reactivatedSession = model.accountSessionID
+        try require(reactivatedSession != initialSession && reactivatedSession != deactivatedSession
+                    && model.isLoading && !model.canEdit && model.cachedTrackCount == 0
+                    && model.playlists.isEmpty && model.smartCollections.isEmpty && model.bookmarks.isEmpty
+                    && model.tracks.isEmpty && model.playlistPositions.isEmpty && model.undoablePlaylistIDs.isEmpty
+                    && model.lastEditedPlaylistID == nil && model.error == nil, "Reactivation reused a deactivated session or republished private state before reload")
+        writer.release()
+        let oldSucceeded = await previousSave.value
+        await reactivation.value
+        try require(!oldSucceeded, "Pre-deactivation append returned current success after reactivation")
+        guard let changed = model.playlist(playlist.id) else {
+            throw AdditionCheckFailure(message: "Deactivation lost the durable playlist")
+        }
+        try require(changed.entries.map(\.track.id) == [a.id, b.id, b.id]
+                    && Array(changed.entries.prefix(initialIDs.count)).map(\.id) == initialIDs
+                    && Set(changed.entries.map(\.id)).count == 3, "Deactivation lost, replayed or reidentified the exact prior append")
+        try require(model.account == "account-a" && model.accountSessionID == reactivatedSession
+                    && model.smartCollections == savedSmart && model.bookmarks == savedBookmarks
+                    && model.tracks == savedCatalog && model.cachedTrackCount == savedCatalog.count
+                    && model.error == nil && !model.isLoading && !model.isWorking && model.canEdit, "Reactivation did not recover prior curation and catalog from the retained store")
+        let journal = await store.playlistJournal(account: "account-a")
+        try require(journal.count == initialJournal.count + 1
+                    && Array(journal.prefix(initialJournal.count)).map(\.id) == initialJournal.map(\.id), "Deactivation changed prior recovery intent or replayed the append")
+        guard let operation = journal.last, case .append(let added) = operation.intent else {
+            throw AdditionCheckFailure(message: "Deactivation append journal is missing")
+        }
+        try require(operation.base == playlist && added.map(\.track.id) == [b.id, b.id]
+                    && added.map(\.id) == Array(changed.entries.suffix(2)).map(\.id), "Deactivation journal lost the exact append base or occurrence payload")
+        try require(await store.catalog(account: "account-a", server: "server", library: "music") == savedCatalog, "Deactivation altered the saved catalog")
+
+        let reopened = try LibraryStore(root: root)
+        try require(await reopened.localPlaylists(account: "account-a").first(where: { $0.id == playlist.id }) == changed, "Reopen lost deactivation append state or occurrence IDs")
+        let reopenedJournal = await reopened.playlistJournal(account: "account-a")
+        try require(reopenedJournal.map(\.id) == journal.map(\.id), "Reopen lost deactivation recovery intent")
+        guard let reopenedOperation = reopenedJournal.last, case .append(let reopenedAdded) = reopenedOperation.intent else {
+            throw AdditionCheckFailure(message: "Reopen lost the deactivation append payload")
+        }
+        try require(reopenedOperation.base == operation.base && reopenedAdded == added, "Reopen changed the deactivation append recovery base or payload")
+        try require(await reopened.smartCollections(account: "account-a") == savedSmart, "Reopen lost prior smart collections")
+        try require(await reopened.bookmarks(account: "account-a") == savedBookmarks, "Reopen lost prior bookmarks")
+        try require(await reopened.catalog(account: "account-a", server: "server", library: "music") == savedCatalog, "Reopen lost the retained catalog")
+
+        // Hold the store independently of a model mutation so only deactivation invalidates
+        // this activation's generation before its late reload can publish.
+        writer.arm()
+        let heldCatalogSave = Task {
+            try await store.saveCatalog(savedCatalog, account: "account-a", server: "server", library: "music")
+        }
+        try await waitFor("catalog write holding the deactivation reload") { writer.hasEntered }
+        let previousActivation = Task { await model.activate(account: "account-a", tracks: []) }
+        try await waitFor("pre-deactivation reload") { model.isLoading }
+        try require(model.account == "account-a" && model.accountSessionID == reactivatedSession
+                    && !model.isWorking && !model.canEdit, "Reload fixture did not suspend an ordinary same-account activation")
+        model.error = "Fixture reload error"
+
+        model.deactivate()
+        let reloadDeactivatedSession = model.accountSessionID
+        try require(model.account == nil && reloadDeactivatedSession != reactivatedSession
+                    && model.playlists.isEmpty && model.smartCollections.isEmpty && model.bookmarks.isEmpty
+                    && model.tracks.isEmpty && model.playlistPositions.isEmpty && model.undoablePlaylistIDs.isEmpty
+                    && model.cachedTrackCount == 0 && model.lastEditedPlaylistID == nil && model.error == nil
+                    && !model.isLoading && !model.isWorking && !model.canEdit, "Deactivation did not synchronously clear a suspended reload")
+        writer.release()
+        try await heldCatalogSave.value
+        await previousActivation.value
+        // No reactivation occurs before this assertion; a new generation cannot mask a bug.
+        try require(model.account == nil && model.accountSessionID == reloadDeactivatedSession
+                    && model.playlists.isEmpty && model.smartCollections.isEmpty && model.bookmarks.isEmpty
+                    && model.tracks.isEmpty && model.playlistPositions.isEmpty && model.undoablePlaylistIDs.isEmpty
+                    && model.cachedTrackCount == 0 && model.lastEditedPlaylistID == nil && model.error == nil
+                    && !model.isLoading && !model.isWorking && !model.canEdit, "Late pre-deactivation reload republished private state or loading authority")
+
+        await model.activate(account: "account-a", tracks: [])
+        try require(model.account == "account-a" && model.accountSessionID != reloadDeactivatedSession
+                    && model.playlist(playlist.id) == changed && model.smartCollections == savedSmart
+                    && model.bookmarks == savedBookmarks && model.tracks == savedCatalog
+                    && model.cachedTrackCount == savedCatalog.count && model.error == nil
+                    && !model.isLoading && !model.isWorking && model.canEdit, "Reactivation after a rejected late reload lost retained curation or catalog")
+        try require(await store.playlistJournal(account: "account-a").map(\.id) == journal.map(\.id), "Rejected late reload changed recovery intent")
+    }
+
+    @MainActor private static func waitFor(_ name: String, predicate: () -> Bool) async throws {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while !predicate() {
+            guard ContinuousClock.now < deadline else { throw AdditionCheckFailure(message: "Timed out waiting for \(name)") }
+            try await Task.sleep(for: .milliseconds(1))
+        }
+    }
+
+    private static func require(_ condition: Bool, _ message: String) throws {
+        guard condition else { throw AdditionCheckFailure(message: message) }
+    }
+
+    private static func track(_ key: String) -> Track {
+        Track(
+            id: .init(account: "account-a", server: "server", library: "music", key: key),
+            title: key, artist: "Artist", album: "Album", year: key == "A" ? 2010 : nil,
+            artworkPath: "/library/art/\(key)",
+            parts: [.init(id: key, path: "/library/parts/\(key)")],
+            rating: key == "A" ? Rating(halfStars: 8) : nil
+        )
+    }
+}
+
+private struct AdditionCheckFailure: Error { let message: String }
+
+/// The condition protects every field. Only the store's synchronous test writer waits;
+/// MainActor uses bounded async polling, and the writer always has a ten-second deadline.
+private final class ControlledAdditionWriter: @unchecked Sendable {
+    private let condition = NSCondition()
+    private var armed = false
+    private var entered = false
+    private var released = true
+
+    var hasEntered: Bool {
+        condition.lock(); defer { condition.unlock() }
+        return entered
+    }
+
+    func arm() {
+        condition.lock(); defer { condition.unlock() }
+        armed = true; entered = false; released = false
+    }
+
+    func release() {
+        condition.lock(); defer { condition.unlock() }
+        released = true; condition.broadcast()
+    }
+
+    func write(_ data: Data, to url: URL) throws {
+        condition.lock()
+        if armed {
+            armed = false; entered = true; condition.broadcast()
+            let deadline = Date().addingTimeInterval(10)
+            while !released {
+                guard condition.wait(until: deadline) else {
+                    condition.unlock()
+                    throw AdditionCheckFailure(message: "Controlled writer release deadline expired")
+                }
+            }
+        }
+        condition.unlock()
+        try data.write(to: url, options: .atomic)
+    }
+}

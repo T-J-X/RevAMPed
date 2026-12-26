@@ -1,0 +1,58 @@
+[
+  {
+    "id": "home",
+    "url": "https://support.plex.tv/articles/203815766-what-is-plex-home/",
+    "retrievedUTC": "2026-09-27T05:53:59.770829+00:00",
+    "sha256": "dff9674ddc3e8fc72ced74536aaaadebc6598661814fe74668e2ac81013cb27c",
+    "bytes": 107166,
+    "scope": "Public unauthenticated documentation only"
+  },
+  {
+    "id": "home-setup",
+    "url": "https://support.plex.tv/articles/204234323-creating-a-plex-home/",
+    "retrievedUTC": "2026-09-27T05:53:59.771523+00:00",
+    "sha256": "deadca8cfd5d2d01e2df4765ccfa039aec8ae55a744dee46cf5c26038c658d52",
+    "bytes": 111264,
+    "scope": "Public unauthenticated documentation only"
+  },
+  {
+    "id": "library-access",
+    "url": "https://support.plex.tv/articles/201105738-creating-and-managing-server-shares/",
+    "retrievedUTC": "2026-09-27T05:53:59.771806+00:00",
+    "sha256": "463d369f40e05f1ecc352c83f8b3c3b65faf8797642ca6bb7725bef419e8a174",
+    "bytes": 127238,
+    "scope": "Public unauthenticated documentation only"
+  },
+  {
+    "id": "account-api",
+    "url": "https://developer.plex.tv/pms/",
+    "retrievedUTC": "2026-09-27T05:53:59.773015+00:00",
+    "sha256": "1933167eecb2595d0031b2436209c2f48232ef327b03529b87fd26b0b883a16d",
+    "bytes": 5199092,
+    "scope": "Public unauthenticated documentation only"
+  },
+  {
+    "id": "switching",
+    "url": "https://support.plex.tv/articles/204232453-fast-user-switching/",
+    "retrievedUTC": "2026-09-27T05:53:59.775096+00:00",
+    "sha256": "6d8ab3c33750e7e65f193f949594b2e104b5017c251563adfe667717322ad56b",
+    "bytes": 113106,
+    "scope": "Public unauthenticated documentation only"
+  },
+  {
+    "id": "home-security",
+    "url": "https://support.plex.tv/articles/203948786-plex-home-security-changes/",
+    "retrievedUTC": "2026-09-27T05:53:59.775414+00:00",
+    "sha256": "f2e6b3df1598d2f860a3481939863d564c5e08c56944a5b4b9a20112433c185c",
+    "bytes": 104129,
+    "scope": "Public unauthenticated documentation only"
+  },
+  {
+    "id": "home-consequences",
+    "url": "https://support.plex.tv/articles/203960236-consequences-of-being-in-a-plex-home/",
+    "retrievedUTC": "2026-09-27T05:53:59.775714+00:00",
+    "sha256": "60c2a75c89d71226f8becd579a0a3d0eb9ac912fb3041c9a3b6610aa175189df",
+    "bytes": 106318,
+    "scope": "Public unauthenticated documentation only"
+  }
+]

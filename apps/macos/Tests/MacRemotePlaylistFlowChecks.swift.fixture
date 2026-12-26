@@ -1,0 +1,668 @@
+import Darwin
+import Foundation
+import CoreFoundation
+import Synchronization
+import Testing
+import RevAMPedDomain
+@testable import LibraryStore
+@testable import PlexKit
+@testable import MacNative
+
+// ROOT ONLY: this suite constructs the actual model and its original player. It never plays
+// media, constructs the default Client, opens a browser, or falls through to real HTTP.
+private enum RemoteFlowFailure: Error { case rootAdmission, unexpectedRequest, timeout, diskFailure }
+
+private final class RemoteFlowCredentials: CredentialStore {
+    private let value: Mutex<Data?>
+    init(account: String) throws {
+        var credentials = DeviceCredentials.make()
+        credentials.accountID = account; credentials.accountToken = "synthetic-bootstrap-grant"
+        credentials.tokenExpiresAt = .distantFuture; credentials.requiresHomeSelection = true
+        value = Mutex(try JSONEncoder().encode(credentials))
+    }
+    func read() throws -> Data? { value.withLock { $0 } }
+    func write(_ data: Data) throws { value.withLock { $0 = data } }
+    func remove() throws { value.withLock { $0 = nil } }
+}
+
+private actor RemoteFlowGate {
+    private var continuation: CheckedContinuation<Void, Never>?
+    private(set) var entered = false
+    private var released = false
+    private var expired = false
+    func hold() async throws {
+        entered = true
+        if released { return }
+        let timeout = Task { try? await Task.sleep(for: .seconds(5)); if !Task.isCancelled { self.expire() } }
+        await withCheckedContinuation { continuation = $0 }
+        timeout.cancel()
+        await timeout.value
+        guard !expired else { throw RemoteFlowFailure.timeout }
+    }
+    private func expire() { expired = true; release() }
+    func release() { released = true; continuation?.resume(); continuation = nil }
+}
+
+/// A bounded rendezvous in the genuine Store manifest writer; no Store state is injected.
+private final class RemoteFlowWriter: Sendable {
+    private struct State: Sendable { var holdNext = false; var holding = false; var failNext = false; var calls = 0 }
+    private let state = Mutex(State())
+    private let releaseSignal = DispatchSemaphore(value: 0)
+    var isHolding: Bool { state.withLock { $0.holding } }
+    var calls: Int { state.withLock { $0.calls } }
+    func holdNextWrite() { state.withLock { $0.holdNext = true } }
+    func failNextWrite() { state.withLock { $0.failNext = true } }
+    func release() { releaseSignal.signal() }
+    func write(_ data: Data, to url: URL) throws {
+        let action = state.withLock { value -> (Bool, Bool) in
+            value.calls += 1
+            let result = (value.holdNext, value.failNext)
+            value.holdNext = false; value.failNext = false; value.holding = result.0
+            return result
+        }
+        if action.0 {
+            defer { state.withLock { $0.holding = false } }
+            guard releaseSignal.wait(timeout: .now() + 5) == .success else { throw RemoteFlowFailure.timeout }
+        }
+        if action.1 { throw RemoteFlowFailure.diskFailure }
+        try data.write(to: url, options: .atomic)
+    }
+}
+
+/// Synthetic protocol peer. It records actual invocation, applies individual HTTP operations,
+/// and can lose a reply after applying it. It does not reproduce coordinator decisions.
+private actor RemoteFlowTransport: PlexTransport {
+    struct Event: Codable, Sendable { let sequence: Int; let method: String; let path: String }
+    struct Row: Sendable { let occurrence: String; let key: String; let section: String }
+    struct Playlist: Sendable { var title: String; var rows: [Row]; var readOnly = false; var malformed = false }
+    private let account: String
+    private var lists: [String: Playlist] = ["9": .init(title: "Fixture", rows: [
+        .init(occurrence: "11", key: "101", section: "7"), .init(occurrence: "12", key: "101", section: "7")])]
+    private var events: [Event] = []
+    private var occurrence = 20
+    private var nextPlaylist = 30
+    private var lostNextAppend = false
+    private var held: (method: String, path: String, gate: RemoteFlowGate)?
+    private var closed = false
+    init(account: String) { self.account = account }
+    func ledger() -> [Event] { events }
+    func mutationCount() -> Int { events.filter { $0.method != "GET" && $0.path.hasPrefix("/playlists") }.count }
+    func holdNext(_ method: String, path: String, gate: RemoteFlowGate) { held = (method, path, gate) }
+    func loseAppendReply() { lostNextAppend = true }
+    func setReadOnly(_ value: Bool) { lists["9"]?.readOnly = value }
+    func setMalformed(_ value: Bool) { lists["9"]?.malformed = value }
+    func changeRemoteTitle(_ value: String) { lists["9"]?.title = value }
+    func close() async { closed = true; await held?.gate.release(); held = nil }
+    private func encode(_ value: [String: Any], status: Int = 200) throws -> HTTPResult {
+        .init(data: try JSONSerialization.data(withJSONObject: value, options: [.sortedKeys]), status: status, headers: [:])
+    }
+    private func metadata(_ key: String, _ list: Playlist) -> [String: Any] {
+        ["type": "playlist", "ratingKey": key, "title": list.title, "playlistType": "audio",
+         "smart": false, "readOnly": list.readOnly, "leafCount": list.rows.count, "updatedAt": 1_700_000_000]
+    }
+    private func track(_ key: String, section: String, occurrence: String? = nil) -> [String: Any] {
+        var row: [String: Any] = ["type": "track", "ratingKey": key, "librarySectionID": section,
+            "title": "Fixture recording \(key)", "grandparentTitle": "Fixture artist", "parentTitle": "Fixture album",
+            "duration": 180_000]
+        if let occurrence { row["playlistItemID"] = occurrence }
+        return row
+    }
+    private func page(_ rows: [[String: Any]], element: String = "Metadata") throws -> HTTPResult {
+        try encode(["MediaContainer": ["size": rows.count, "offset": 0, "totalSize": rows.count, element: rows]])
+    }
+    func send(_ request: URLRequest, maximumBytes: Int) async throws -> HTTPResult {
+        guard !closed, events.count < 400, maximumBytes > 0, let url = request.url,
+              url.scheme == "https", ["plex.tv", "clients.plex.tv", "music.example.test"].contains(url.host ?? "") else {
+            throw RemoteFlowFailure.unexpectedRequest
+        }
+        let method = request.httpMethod ?? "GET", path = url.path
+        events.append(.init(sequence: events.count + 1, method: method, path: path))
+        if let value = held, value.method == method, value.path == path {
+            held = nil; try await value.gate.hold()
+        }
+        let query = Dictionary((URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []).map {
+            ($0.name, $0.value ?? "") }, uniquingKeysWith: { first, _ in first })
+        if path == "/api/home/users", method == "GET" {
+            return .init(data: Data("<MediaContainer size=\"1\"><User id=\"\(account)\" title=\"Fixture person\" protected=\"0\" admin=\"1\" restricted=\"0\"/></MediaContainer>".utf8), status: 200, headers: [:])
+        }
+        if path == "/api/home/users/\(account)/switch", method == "POST" {
+            return .init(data: Data("<user id=\"\(account)\" authenticationToken=\"synthetic-selected-grant\"/>".utf8), status: 200, headers: [:])
+        }
+        if path == "/api/v2/user", method == "GET" { return try encode(["id": Int64(account)!, "username": "Fixture person"]) }
+        if path == "/api/v2/resources", method == "GET" {
+            let data = try JSONSerialization.data(withJSONObject: [["clientIdentifier": "fixture-server", "name": "Fixture server",
+                "provides": "server", "accessToken": "synthetic-server-grant", "connections": [["uri": "https://music.example.test:32400", "local": true, "relay": false]]]])
+            return .init(data: data, status: 200, headers: [:])
+        }
+        if path == "/identity", method == "GET" { return try encode(["MediaContainer": ["machineIdentifier": "fixture-server", "version": "fixture"]]) }
+        if path == "/library/sections", method == "GET" { return try page(["7", "8"].map { ["key": $0, "title": "Fixture \($0)", "type": "artist"] }, element: "Directory") }
+        if ["/library/sections/7/all", "/library/sections/8/all"].contains(path), method == "GET" {
+            let section = path.contains("/7/") ? "7" : "8"
+            return try page([track("101", section: section), track("102", section: section)])
+        }
+        if path == "/playlists", method == "GET" { return try page(lists.keys.sorted().map { metadata($0, lists[$0]!) }) }
+        if path == "/playlists", method == "POST", query["type"] == "audio", query["smart"] == "0", let title = query["title"] {
+            let key = String(nextPlaylist); nextPlaylist += 1
+            let list = Playlist(title: title, rows: []); lists[key] = list
+            return try page([metadata(key, list)])
+        }
+        let components = path.split(separator: "/").map(String.init)
+        guard components.count >= 2, components[0] == "playlists" else { throw RemoteFlowFailure.unexpectedRequest }
+        let key = components[1]
+        guard var list = lists[key] else { return .init(data: Data(), status: 404, headers: [:]) }
+        if components.count == 2 {
+            if method == "GET" { return list.malformed ? try encode([:]) : try page([metadata(key, list)]) }
+            if method == "PUT", let title = query["title.value"], query["title.locked"] == "1" {
+                list.title = title; lists[key] = list; return .init(data: Data(), status: 204, headers: [:])
+            }
+            if method == "DELETE" { lists[key] = nil; return .init(data: Data(), status: 204, headers: [:]) }
+        }
+        if components.count == 3, components[2] == "items" {
+            if method == "GET" { return try page(list.rows.map { track($0.key, section: $0.section, occurrence: $0.occurrence) }) }
+            if method == "PUT", let uri = query["uri"], let trackKey = uri.split(separator: "/").last,
+               ["101", "102"].contains(String(trackKey)) {
+                occurrence += 1; list.rows.append(.init(occurrence: String(occurrence), key: String(trackKey), section: "7")); lists[key] = list
+                if lostNextAppend { lostNextAppend = false; throw URLError(.networkConnectionLost) }
+                return try page([metadata(key, list)])
+            }
+        }
+        if components.count == 4, components[2] == "items", method == "DELETE" {
+            guard list.rows.contains(where: { $0.occurrence == components[3] }) else { throw RemoteFlowFailure.unexpectedRequest }
+            list.rows.removeAll { $0.occurrence == components[3] }; lists[key] = list
+            return try page([metadata(key, list)])
+        }
+        if components.count == 5, components[2] == "items", components[4] == "move", method == "PUT",
+           let index = list.rows.firstIndex(where: { $0.occurrence == components[3] }) {
+            let row = list.rows.remove(at: index)
+            if let after = query["after"], let anchor = list.rows.firstIndex(where: { $0.occurrence == after }) { list.rows.insert(row, at: anchor + 1) }
+            else { list.rows.insert(row, at: 0) }
+            lists[key] = list; return try page([metadata(key, list)])
+        }
+        throw RemoteFlowFailure.unexpectedRequest
+    }
+}
+
+@Suite(.serialized) @MainActor
+struct MacRemotePlaylistFlowChecks {
+    @MainActor
+    private final class Fixture {
+        let root: URL; let suite: String; let account: String; let writer: RemoteFlowWriter
+        let transport: RemoteFlowTransport; let client: PlexClient; let store: LibraryStore; let model: MacAppModel
+        let standardKeys: [(String, Any?)]
+        var tasks: [Task<Void, Never>] = []
+        var cancellations: [@MainActor () -> Void] = []
+        var gates: [RemoteFlowGate] = []
+        init(root: URL, suite: String, account: String, writer: RemoteFlowWriter, transport: RemoteFlowTransport,
+             client: PlexClient, store: LibraryStore, model: MacAppModel, keys: [(String, Any?)]) {
+            self.root = root; self.suite = suite; self.account = account; self.writer = writer
+            self.transport = transport; self.client = client; self.store = store; self.model = model; standardKeys = keys
+        }
+        var scope: PlaylistMutationScope { .init(account: account, server: "fixture-server", target: .playlist("9")) }
+        func context() throws -> MacRemotePlaylistContext { try #require(model.remotePlaylistContext) }
+        func document(_ scope: PlaylistMutationScope) async throws -> PlaylistMutationDocument { try #require(await store.playlistMutationDocument(scope)) }
+        func track<Value: Sendable>(_ task: Task<Value, any Error>) -> Task<Value, any Error> {
+            cancellations.append { task.cancel() }
+            tasks.append(Task { _ = try? await task.value })
+            return task
+        }
+        func clean() async {
+            model.remotePlaylistInventoryPublicationGate = nil
+            model.cancelConnection()
+            for gate in gates { await gate.release() }; writer.release()
+            for cancel in cancellations { cancel() }; for task in tasks { await task.value }
+            // This genuine public path clears Plex, creates only an empty device registry in
+            // the injected fixture Store, and actually awaits queueSaveTask before restoring it.
+            // A Store actor barrier alone would not prove the private queue task was joined.
+            await model.selectDeviceLibrary()
+            #expect(model.isUsingDeviceLibrary && model.canUseSelectedLibrary && !model.isLoadingDeviceLibrary)
+            await model.settleRemotePlaylistFlowChecks()
+            model.loadDemo(); await model.settleRemotePlaylistFlowChecks(); await transport.close()
+            do { try await client.signOut() } catch { Issue.record("Injected Client cleanup failed") }
+            for (key, value) in standardKeys {
+                if let value { UserDefaults.standard.set(value, forKey: key) } else { UserDefaults.standard.removeObject(forKey: key) }
+                #expect(NSDictionary(dictionary: ["value": UserDefaults.standard.object(forKey: key) ?? NSNull()]).isEqual(to: ["value": value ?? NSNull()]))
+            }
+            UserDefaults.standard.removePersistentDomain(forName: suite)
+            do {
+                let ledger = await transport.ledger()
+                let bytes = try JSONEncoder().encode(ledger)
+                try bytes.write(to: root.appending(path: "transport-ledger.json"), options: .withoutOverwriting)
+                try Data("explicit fixture tasks/gate timeout/activation joined; genuine device restore awaited queue-save task and created an empty injected registry; synthetic standard keys restored; residual profile-cancellation task not directly joined; player existed but media never played\n".utf8)
+                    .write(to: root.appending(path: "teardown.txt"), options: .withoutOverwriting)
+            } catch { Issue.record("Fixture teardown receipt failed") }
+        }
+    }
+    private func waitUntil(_ condition: @MainActor () async -> Bool) async throws {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while ContinuousClock.now < deadline {
+            if await condition() { return }; try await Task.sleep(for: .milliseconds(5))
+        }
+        throw RemoteFlowFailure.timeout
+    }
+    private func persistDefaultsRollback(root: URL, suite: String, keys: [(String, Any?)]) throws {
+        guard let domain = Bundle.main.bundleIdentifier, !domain.isEmpty,
+              let executable = Bundle.main.executableURL else { throw RemoteFlowFailure.rootAdmission }
+        func value(_ value: Any?) -> [String: Any] {
+            var entry: [String: Any] = ["present": value != nil]
+            if let value { entry["value"] = value }
+            return entry
+        }
+        func equal(_ lhs: Any?, _ rhs: Any?) -> Bool {
+            NSDictionary(dictionary: value(lhs)).isEqual(to: value(rhs))
+        }
+        var rows: [[String: Any]] = []
+        for (key, effective) in keys {
+            guard !CFPreferencesAppValueIsForced(key as CFString, kCFPreferencesCurrentApplication) else {
+                throw RemoteFlowFailure.rootAdmission
+            }
+            let anyHost = CFPreferencesCopyValue(key as CFString, kCFPreferencesCurrentApplication,
+                kCFPreferencesCurrentUser, kCFPreferencesAnyHost)
+            let namedAnyHost = CFPreferencesCopyValue(key as CFString, domain as CFString,
+                kCFPreferencesCurrentUser, kCFPreferencesAnyHost)
+            let currentHost = CFPreferencesCopyValue(key as CFString, kCFPreferencesCurrentApplication,
+                kCFPreferencesCurrentUser, kCFPreferencesCurrentHost)
+            let namedCurrentHost = CFPreferencesCopyValue(key as CFString, domain as CFString,
+                kCFPreferencesCurrentUser, kCFPreferencesCurrentHost)
+            guard equal(anyHost, namedAnyHost), equal(currentHost, namedCurrentHost),
+                  equal(effective, UserDefaults.standard.object(forKey: key)) else {
+                throw RemoteFlowFailure.rootAdmission
+            }
+            rows.append(["key": key, "effective": value(effective),
+                "currentUserAnyHost": value(anyHost), "currentUserCurrentHost": value(currentHost)])
+        }
+        let receipt: [String: Any] = ["schemaVersion": 1, "applicationDomain": domain,
+            "bundleIdentifier": domain, "processName": ProcessInfo.processInfo.processName,
+            "bundleExecutablePath": executable.path, "argumentZero": CommandLine.arguments.first ?? "",
+            "domainValidation": "Foundation current-application bundle identifier; exact two current-application and explicit-domain stored-value reads agree at both host scopes",
+            "injectedPreferenceSuite": suite, "keys": rows]
+        let bytes = try PropertyListSerialization.data(fromPropertyList: receipt, format: .binary, options: 0)
+        guard bytes.count <= 1_048_576 else { throw RemoteFlowFailure.rootAdmission }
+        let file = root.appending(path: "defaults-rollback.plist")
+        let descriptor = open(file.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, mode_t(0o600))
+        guard descriptor >= 0 else { throw RemoteFlowFailure.rootAdmission }
+        defer { _ = close(descriptor) }
+        try bytes.withUnsafeBytes { buffer in
+            guard let base = buffer.baseAddress else { throw RemoteFlowFailure.rootAdmission }
+            var offset = 0
+            while offset < buffer.count {
+                let count = Darwin.write(descriptor, base.advanced(by: offset), buffer.count - offset)
+                if count < 0 && errno == EINTR { continue }
+                guard count > 0 else { throw RemoteFlowFailure.rootAdmission }
+                offset += count
+            }
+        }
+        guard fsync(descriptor) == 0 else { throw RemoteFlowFailure.rootAdmission }
+        let directory = open(root.path, O_RDONLY | O_NOFOLLOW)
+        guard directory >= 0 else { throw RemoteFlowFailure.rootAdmission }
+        defer { _ = close(directory) }
+        guard fsync(directory) == 0, try Data(contentsOf: file) == bytes,
+              let decoded = try PropertyListSerialization.propertyList(from: bytes, options: [], format: nil) as? [String: Any],
+              NSDictionary(dictionary: receipt).isEqual(to: decoded) else { throw RemoteFlowFailure.rootAdmission }
+    }
+    private func withFixture(_ body: (Fixture) async throws -> Void) async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard env["REVAMPED_REMOTE_PLAYLIST_ROOT_ONLY"] == "AUTHORIZED", let run = env["REVAMPED_REMOTE_PLAYLIST_RUN_ID"],
+              UUID(uuidString: run) != nil, let path = env["REVAMPED_REMOTE_PLAYLIST_RUNTIME_ROOT"], path.hasPrefix("/"),
+              !path.contains(".."), path.contains("/artifacts/polish/") else { throw RemoteFlowFailure.rootAdmission }
+        let parent = URL(fileURLWithPath: path, isDirectory: true).standardizedFileURL
+        let marker = parent.appending(path: "root-admission.txt")
+        let markerValues = try marker.resourceValues(forKeys: [.isSymbolicLinkKey, .isRegularFileKey])
+        guard parent.resolvingSymlinksInPath().path == parent.path,
+              parent.lastPathComponent.lowercased() == run.lowercased(),
+              markerValues.isSymbolicLink != true, markerValues.isRegularFile == true,
+              try String(contentsOf: marker, encoding: .utf8) == run else { throw RemoteFlowFailure.rootAdmission }
+        let id = UUID().uuidString.lowercased(), root = parent.appending(path: id, directoryHint: .isDirectory)
+        guard mkdir(root.path, 0o700) == 0 else { throw RemoteFlowFailure.rootAdmission }
+        let suite = "com.terry.RevAMPed.mac.remoteplaylist.fixture." + id
+        let account = String(UInt32.random(in: 600_000_000...699_999_999))
+        let prefix = "revamped.mac.selection." + Data(account.utf8).base64EncodedString() + "."
+        let keys = [prefix + "server", prefix + "library:fixture-server"].map { ($0, UserDefaults.standard.object(forKey: $0)) }
+        try persistDefaultsRollback(root: root, suite: suite, keys: keys)
+        // Capture exact old values before genuine protected model code can write these keys.
+        let writer = RemoteFlowWriter(), transport = RemoteFlowTransport(account: account)
+        let credentials = try RemoteFlowCredentials(account: account)
+        let client = PlexClient(transport: transport, credentialStore: credentials)
+        let store = try LibraryStore(root: root, manifestWriter: { try writer.write($0, to: $1) })
+        let track = Track(id: .init(account: account, server: "fixture-server", library: "7", key: "101"),
+            title: "Fixture recording 101", artist: "Fixture artist", album: "Fixture album", duration: 180)
+        let entries = [QueueEntry(track: track), QueueEntry(track: track)]
+        try await store.saveQueue(.init(entries: entries, currentID: entries[1].id, position: 12), account: account)
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defaults.set(false, forKey: "revamped.mac.lyrics.automatic.v1")
+        let model = MacAppModel(visualizerDefaults: defaults, store: store, observesAudioOutput: false, plexClient: client)
+        let fixture = Fixture(root: root, suite: suite, account: account, writer: writer, transport: transport,
+            client: client, store: store, model: model, keys: keys)
+        var activationRecorded = false
+        func recordActivationState(_ outcome: String) throws {
+            let context = model.remotePlaylistContext
+            let state: [String: Any] = ["outcome": outcome, "stage": String(describing: model.connectionStage),
+                "isBusy": model.isBusy, "hasMessage": model.message != nil,
+                "pickerVisible": model.showProfilePicker, "linkedBootstrap": model.hasLinkedPlexAccount,
+                "homeMemberPresent": model.homeProfiles.contains { $0.id == account },
+                "profileMatches": model.currentProfileID == account, "signedIn": model.signedIn,
+                "profileLocked": model.isHomeProfileLocked, "contextPresent": context != nil,
+                "contextBootstrapMatches": context?.authorizationAccountID == account,
+                "contextPersonMatches": context?.profileID == account && context?.accountID == account,
+                "selectedServer": model.selectedServerID ?? "", "selectedLibrary": model.selectedLibraryID ?? ""]
+            try JSONSerialization.data(withJSONObject: state, options: [.sortedKeys])
+                .write(to: root.appending(path: "activation-state.json"), options: .withoutOverwriting)
+            activationRecorded = true
+        }
+        do {
+            await model.presentProfilePicker()
+            let bootstrap = try await client.restoredAuthorizationAccountID()
+            _ = try #require(model.showProfilePicker && model.hasLinkedPlexAccount && bootstrap == account)
+            _ = try #require(model.homeProfiles.first { $0.id == account })
+            try await model.selectHomeProfile(id: account)
+            let profile = try #require(await client.activeProfileSession())
+            #expect(profile.authorizationAccountID == account && profile.profileID == account)
+            try await waitUntil { model.connectionStage == .failed || (!model.isBusy && model.remotePlaylistContext != nil) }
+            guard model.connectionStage != .failed else { throw RemoteFlowFailure.unexpectedRequest }
+            #expect(model.currentProfileID == account && model.remotePlaylistContext?.accountID == account && model.signedIn)
+            #expect(model.outputRouting == nil && !model.transport.isPlaying)
+            try recordActivationState("ready")
+            try await body(fixture); await fixture.clean()
+        } catch {
+            if !activationRecorded {
+                do { try recordActivationState("failed") }
+                catch { Issue.record("Fixture activation-state receipt failed") }
+            }
+            await fixture.clean(); throw error
+        }
+    }
+
+    @Test func verifiedPersonCapturesWholeQueueAndLibraryABARejectsOldRequest() async throws {
+        try await withFixture { f in
+            let context = try f.context(), first = try #require(f.model.tracks.first)
+            let addition = try #require(f.model.captureRemotePlaylistAddition(tracks: [first, first]))
+            #expect(addition.tracks == [first, first])
+            // Genuine account restoration loaded the pre-seeded paused queue, without resolving media.
+            let entries = f.model.transport.queueEntries
+            let savedQueue = try #require(f.model.captureRemotePlaylistQueue())
+            f.model.removeQueueEntries([try #require(entries.first?.id)])
+            try await waitUntil { f.model.transport.queueEntries.count == 1 }
+            #expect(savedQueue.tracks == [first, first] && savedQueue.queueEntryIDs == entries.map(\.id))
+            let other = try #require(f.model.libraries.first { $0.id == "8" })
+            f.model.selectLibrary(other); try await waitUntil { !f.model.isBusy && f.model.remotePlaylistContext != nil }
+            let original = try #require(f.model.libraries.first { $0.id == "7" })
+            f.model.selectLibrary(original); try await waitUntil { !f.model.isBusy && f.model.remotePlaylistContext != nil }
+            #expect(!f.model.matchesRemotePlaylistContext(context))
+            await #expect(throws: MacRemotePlaylistError.self) {
+                _ = try await f.model.createRemotePlaylist(title: "Stale", addition: addition, context: context)
+            }
+            #expect(try await f.store.remotePlaylistState(account: f.account, server: "fixture-server").documents.isEmpty)
+        }
+    }
+
+    @Test func repeatedOccurrencesEditUndoCreateAliasDeleteAndPersistedReadback() async throws {
+        try await withFixture { f in
+            let context = try f.context()
+            _ = try await f.model.openRemotePlaylist(f.scope, context: context)
+            let initial = try await f.document(f.scope)
+            #expect(initial.projection.entries.count == 2 && Set(initial.projection.entries.map(\.id)).count == 2)
+            let second = initial.projection.entries[1].id
+            _ = try await f.model.editRemotePlaylist(f.scope, intent: .remove([second]), expectedRevision: initial.revision, context: context)
+            try await f.model.synchronizeRemotePlaylist(f.scope, context: context)
+            let removed = try await f.document(f.scope)
+            #expect(removed.projection.entries.map(\.id) == [initial.projection.entries[0].id])
+            let track = try #require(f.model.tracks.first), addition = try #require(f.model.captureRemotePlaylistAddition(tracks: [track, track]))
+            let appended = try await f.model.appendRemotePlaylist(f.scope, addition: addition, expectedRevision: removed.revision)
+            let optimistic = try await f.document(f.scope)
+            #expect(optimistic.projection.entries.count == 3)
+            _ = try await f.model.undoRemotePlaylistChange(f.scope, operationID: try #require(appended.operationIDs.first), expectedRevision: optimistic.revision, context: context)
+            let undone = try await f.document(f.scope)
+            #expect(undone.projection.entries.count == 1)
+            _ = try await f.model.appendRemotePlaylist(f.scope, addition: addition, expectedRevision: undone.revision)
+            try await f.model.synchronizeRemotePlaylist(f.scope, context: context)
+            var document = try await f.document(f.scope)
+            #expect(document.projection.entries.count == 3 && Set(document.projection.entries.map(\.serverID)).count == 3)
+            let selected = Array(document.projection.entries.suffix(2).map(\.id).reversed())
+            let expected = Array(document.projection.entries.suffix(2).map(\.id)) + [document.projection.entries[0].id]
+            _ = try await f.model.editRemotePlaylist(f.scope, intent: .move(selected, after: nil), expectedRevision: document.revision, context: context)
+            try await f.model.synchronizeRemotePlaylist(f.scope, context: context)
+            document = try await f.document(f.scope); #expect(document.projection.entries.map(\.id) == expected)
+            _ = try await f.model.editRemotePlaylist(f.scope, intent: .rename("Renamed"), expectedRevision: document.revision, context: context)
+            try await f.model.synchronizeRemotePlaylist(f.scope, context: context)
+            let created = try await f.model.createRemotePlaylist(title: "New draft", addition: addition, context: context)
+            try await f.model.synchronizeRemotePlaylist(created.scope, context: context)
+            let draft = try await f.document(created.scope), alias = try #require(draft.acknowledged?.scope)
+            _ = try await f.model.openRemotePlaylist(alias, context: context)
+            #expect(f.model.remotePlaylistPresentations.filter { $0.scope == created.scope || $0.scope == alias }.count == 1)
+            document = try await f.document(f.scope)
+            _ = try await f.model.editRemotePlaylist(f.scope, intent: .delete, expectedRevision: document.revision, context: context)
+            try await f.model.synchronizeRemotePlaylist(f.scope, context: context)
+            #expect(try await f.document(f.scope).projection.isDeleted)
+            // Reconstruct the actual produced bytes in a separate exclusive authority. This
+            // is persisted-state readback, not a process restart or a second same-root writer.
+            let reconstructedRoot = f.root.deletingLastPathComponent().appending(path: UUID().uuidString.lowercased(), directoryHint: .isDirectory)
+            guard mkdir(reconstructedRoot.path, 0o700) == 0 else { throw RemoteFlowFailure.rootAdmission }
+            let originalBytes = try Data(contentsOf: f.root.appending(path: "library-v1.json"))
+            let originalMedia = try FileManager.default.contentsOfDirectory(at: f.root.appending(path: "Media"), includingPropertiesForKeys: nil)
+            #expect(originalMedia.isEmpty) // This fixture does not fabricate retained original files.
+            guard originalMedia.isEmpty else { throw RemoteFlowFailure.rootAdmission }
+            try originalBytes.write(to: reconstructedRoot.appending(path: "library-v1.json"), options: .withoutOverwriting)
+            let reconstructed = try LibraryStore(root: reconstructedRoot)
+            let originalDeleted = await f.store.playlistMutationDocument(f.scope)
+            #expect(await reconstructed.playlistMutationDocument(alias) == draft)
+            #expect(await reconstructed.playlistMutationDocument(f.scope) == originalDeleted)
+            #expect(try Data(contentsOf: f.root.appending(path: "library-v1.json")) == originalBytes)
+        }
+    }
+
+    @Test(arguments: ["create", "edit", "undo", "cancel"])
+    func retirementBeforeRealStoreEntryMakesNoWrite(kind: String) async throws {
+        try await withFixture { f in
+            let context = try f.context()
+            _ = try await f.model.openRemotePlaylist(f.scope, context: context)
+            var document = try await f.document(f.scope)
+            let pending = try await f.model.editRemotePlaylist(f.scope, intent: .rename("Pending"), expectedRevision: document.revision, context: context)
+            document = try await f.document(f.scope)
+            let beforeState = try await f.store.remotePlaylistState(account: f.account, server: "fixture-server")
+            f.writer.holdNextWrite()
+            let blocker = f.track(Task { try await f.store.saveCatalog(f.model.tracks, account: f.account, server: "fixture-server", library: "7") })
+            try await waitUntil { f.writer.isHolding }
+            let revision = document.revision
+            let command = f.track(Task { @MainActor in
+                switch kind {
+                case "create", "cancel": return try await f.model.createRemotePlaylist(title: "Never admitted", context: context)
+                case "edit": return try await f.model.editRemotePlaylist(f.scope, intent: .rename("Never admitted"), expectedRevision: revision, context: context)
+                default: return try await f.model.undoRemotePlaylistChange(f.scope, operationID: try #require(pending.operationIDs.first), expectedRevision: revision, context: context)
+                }
+            })
+            try await waitUntil { f.model.remotePlaylistFlowCommandCount > 0 }
+            if kind == "cancel" { command.cancel() } else { f.model.loadDemo() }
+            f.writer.release(); try await blocker.value
+            do { _ = try await command.value; Issue.record("Retired/cancelled command unexpectedly committed") } catch { }
+            // loadDemo may legitimately save the old paused queue; the remote transaction is
+            // witnessed by its complete public state, not a misleading global writer count.
+            #expect(try await f.store.remotePlaylistState(account: f.account, server: "fixture-server") == beforeState)
+        }
+    }
+
+    @Test func acceptedCommitSurvivesLaterRetirementWithoutStalePresentation() async throws {
+        try await withFixture { f in
+            let context = try f.context(); f.writer.holdNextWrite()
+            let command = f.track(Task { try await f.model.createRemotePlaylist(title: "Accepted durable draft", context: context) })
+            try await waitUntil { f.writer.isHolding }
+            f.model.loadDemo(); f.writer.release()
+            let receipt = try await command.value, document = try await f.document(receipt.scope)
+            #expect(document.projection.title == "Accepted durable draft" && !receipt.operationIDs.isEmpty)
+            #expect(f.model.remotePlaylistContext == nil && f.model.remotePlaylistPresentations.isEmpty)
+            #expect(await f.transport.mutationCount() == 0)
+        }
+    }
+
+    @Test func oldReadCannotReplaceNewReadOnlyOrPartialObservation() async throws {
+        try await withFixture { f in
+            let context = try f.context()
+            let original = try await f.model.openRemotePlaylist(f.scope, context: context)
+            let gate = RemoteFlowGate(); f.gates.append(gate)
+            await f.transport.holdNext("GET", path: "/playlists/9", gate: gate)
+            let old = f.track(Task { try await f.model.openRemotePlaylist(f.scope, context: context) })
+            try await waitUntil { await gate.entered }
+            await f.transport.setReadOnly(true)
+            let current = try await f.model.openRemotePlaylist(f.scope, context: context)
+            await gate.release(); _ = try? await old.value
+            #expect(current.readState == .unavailable(.readOnly) && !current.canEdit)
+            #expect(f.model.remotePlaylistPresentations.first?.document == original.document)
+            await f.transport.setReadOnly(false); await f.transport.setMalformed(true)
+            let partial = try await f.model.openRemotePlaylist(f.scope, context: context)
+            #expect(!partial.canEdit && partial.document == original.document)
+        }
+    }
+
+    @Test func heldOldReadCannotUseNewSameLibraryLease() async throws {
+        try await withFixture { f in
+            let oldContext = try f.context(), gate = RemoteFlowGate(); f.gates.append(gate)
+            await f.transport.holdNext("GET", path: "/playlists/9", gate: gate)
+            let old = f.track(Task { try await f.model.openRemotePlaylist(f.scope, context: oldContext) })
+            try await waitUntil { await gate.entered }
+            f.model.refresh()
+            try await waitUntil { !f.model.isBusy && f.model.remotePlaylistContext != nil }
+            let newContext = try f.context()
+            #expect(newContext.libraryID == oldContext.libraryID && newContext.id != oldContext.id)
+            await gate.release(); _ = try? await old.value
+            let current = try await f.model.openRemotePlaylist(f.scope, context: newContext)
+            #expect(current.context == newContext && current.canEdit)
+            #expect(!f.model.matchesRemotePlaylistContext(oldContext))
+        }
+    }
+
+    @Test func recoveryRechecksRevisionAndQueuesExplicitRebaseWithoutSending() async throws {
+        try await withFixture { f in
+            let context = try f.context()
+            _ = try await f.model.openRemotePlaylist(f.scope, context: context)
+            var document = try await f.document(f.scope)
+            let stale = try await f.model.prepareRemotePlaylistRecovery(f.scope, expectedRevision: document.revision, context: context)
+            // A genuine concurrent Store mutator changes the durable revision, without private injection.
+            _ = try await f.store.enqueuePlaylistMutation(f.scope, intent: .rename("Concurrent pending edit"))
+            await #expect(throws: PlaylistRecoveryError.self) { _ = try await f.model.resolveRemotePlaylistRecovery(stale, choice: .usePlex) }
+            document = try await f.document(f.scope)
+            let review = try await f.model.prepareRemotePlaylistRecovery(f.scope, expectedRevision: document.revision, context: context)
+            let before = await f.transport.mutationCount()
+            let resolution = try await f.model.resolveRemotePlaylistRecovery(review, choice: .rebase([.rename("Reviewed new edit")]))
+            let afterResolution = await f.transport.mutationCount()
+            #expect(!resolution.newOperationIDs.isEmpty && afterResolution == before)
+            #expect(try await f.document(f.scope).projection.title == "Reviewed new edit")
+            try await f.model.synchronizeRemotePlaylist(f.scope, context: context)
+            #expect(await f.transport.mutationCount() == before + 1)
+            document = try await f.document(f.scope)
+            let retired = try await f.model.prepareRemotePlaylistRecovery(f.scope, expectedRevision: document.revision, context: context)
+            f.model.loadDemo()
+            await #expect(throws: MacRemotePlaylistError.self) { _ = try await f.model.resolveRemotePlaylistRecovery(retired, choice: .usePlex) }
+        }
+    }
+
+    @Test func olderWholeInventoryCannotRegressConcurrentPlaylistCommit() async throws {
+        try await withFixture { f in
+            let context = try f.context()
+            _ = try await f.model.openRemotePlaylist(f.scope, context: context)
+            let draft = try await f.model.createRemotePlaylist(title: "Concurrent A", context: context)
+            let remote = try await f.document(f.scope)
+            let gate = RemoteFlowGate(); f.gates.append(gate)
+            f.model.remotePlaylistInventoryPublicationGate = {
+                // One finite await at the actual callback after real Store state was captured.
+                f.model.remotePlaylistInventoryPublicationGate = nil
+                try? await gate.hold()
+            }
+            let first = f.track(Task {
+                try await f.model.editRemotePlaylist(draft.scope, intent: .rename("A committed"),
+                    expectedRevision: draft.revision, context: context)
+            })
+            try await waitUntil { await gate.entered }
+            let second = try await f.model.editRemotePlaylist(f.scope, intent: .rename("B committed"),
+                expectedRevision: remote.revision, context: context)
+            #expect(f.model.remotePlaylistPresentations.first { $0.scope == f.scope }?.document?.revision == second.revision)
+            await gate.release()
+            let firstReceipt = try await first.value
+            #expect(f.model.remotePlaylistPresentations.first { $0.scope == f.scope }?.document?.revision == second.revision)
+            #expect(f.model.remotePlaylistPresentations.first { $0.scope == draft.scope }?.document?.revision == firstReceipt.revision)
+            let state = try await f.store.remotePlaylistState(account: f.account, server: "fixture-server")
+            #expect(state.documents.first { $0.scope == f.scope }?.revision == second.revision)
+            #expect(state.documents.first { $0.scope == draft.scope }?.revision == firstReceipt.revision)
+        }
+    }
+
+    @Test func lostAppendReplyCheckNeverReplaysAndExplicitRecoveryArchivesEvidence() async throws {
+        try await withFixture { f in
+            let context = try f.context()
+            _ = try await f.model.openRemotePlaylist(f.scope, context: context)
+            let document = try await f.document(f.scope), track = try #require(f.model.tracks.first)
+            let addition = try #require(f.model.captureRemotePlaylistAddition(tracks: [track]))
+            _ = try await f.model.appendRemotePlaylist(f.scope, addition: addition, expectedRevision: document.revision)
+            await f.transport.loseAppendReply()
+            try await f.model.synchronizeRemotePlaylist(f.scope, context: context)
+            let invoked = await f.transport.mutationCount()
+            let beforeCheck = try await f.document(f.scope)
+            let stateBeforeCheck = try await f.store.remotePlaylistState(account: f.account, server: "fixture-server")
+            let unknown = try #require(stateBeforeCheck.records.first { $0.scope == f.scope })
+            #expect(unknown.status == .conflicted && unknown.issue == .ambiguousApplication && unknown.confirmedSteps == 0)
+            let attempt = try #require(unknown.attempts.last)
+            #expect(attempt.state == .uncertain && attempt.receipt == nil && beforeCheck.conflictedCopy != nil)
+            let outcome = try await f.model.checkRemotePlaylistOutcome(f.scope, context: context)
+            #expect(outcome == .stillUnknown(operationID: unknown.id, issue: .ambiguousApplication))
+            #expect(await f.transport.mutationCount() == invoked)
+            let unresolved = try await f.document(f.scope)
+            let stateAfterCheck = try await f.store.remotePlaylistState(account: f.account, server: "fixture-server")
+            #expect(stateAfterCheck.records.first { $0.id == unknown.id } == unknown)
+            #expect(unresolved.conflictedCopy == beforeCheck.conflictedCopy)
+            #expect(unresolved.projection.entries.map(\.id) == beforeCheck.projection.entries.map(\.id))
+            // The optimistic third entry and observed third occurrence do not prove whose append applied.
+            #expect(unresolved.projection.entries.count == 3)
+            #expect(unresolved.acknowledged?.entries.map(\.id) == ["11", "12", "21"])
+            let unknownReview = try await f.model.prepareRemotePlaylistRecovery(f.scope, expectedRevision: unresolved.revision, context: context)
+            #expect(unknownReview.review.unknownOperationIDs == [unknown.id])
+            let unknownResolution = try await f.model.resolveRemotePlaylistRecovery(unknownReview, choice: .usePlex)
+            #expect(unknownResolution.newOperationIDs.isEmpty && unknownResolution.unknownArchivedOperationIDs == [unknown.id])
+            #expect(await f.transport.mutationCount() == invoked)
+            let confirmed = try await f.document(f.scope)
+            #expect(confirmed.conflictedCopy == nil && confirmed.quarantinedOperationIDs.contains(unknown.id))
+            let archive = try #require(confirmed.recoveryHistory.last)
+            #expect(archive.decision == .usePlex && archive.records.first { $0.id == unknown.id } == unknown)
+            #expect(archive.conflictedCopy == unresolved.conflictedCopy)
+            #expect(confirmed.projection.entries.count == 3)
+            #expect(confirmed.projection.entries.map(\.serverID) == ["11", "12", "21"])
+            _ = try await f.model.editRemotePlaylist(f.scope, intent: .rename("Local pending"), expectedRevision: confirmed.revision, context: context)
+            await f.transport.changeRemoteTitle("Other client")
+            try await f.model.synchronizeRemotePlaylist(f.scope, context: context)
+            let conflict = try await f.document(f.scope)
+            let review = try await f.model.prepareRemotePlaylistRecovery(f.scope, expectedRevision: conflict.revision, context: context)
+            let count = await f.transport.mutationCount()
+            let resolution = try await f.model.resolveRemotePlaylistRecovery(review, choice: .usePlex)
+            #expect(await f.transport.mutationCount() == count && resolution.newOperationIDs.isEmpty)
+            #expect(try await f.document(f.scope).projection.title == "Other client")
+            await #expect(throws: PlaylistRecoveryError.self) { _ = try await f.model.resolveRemotePlaylistRecovery(review, choice: .usePlex) }
+            let restored = try await f.document(f.scope)
+            let pending = try await f.model.editRemotePlaylist(f.scope, intent: .rename("Discard only unsent"), expectedRevision: restored.revision, context: context)
+            let unsent = try await f.document(f.scope)
+            _ = try await f.model.discardUnsentRemotePlaylistChanges(f.scope, operationIDs: pending.operationIDs, expectedRevision: unsent.revision, context: context)
+            #expect(await f.transport.mutationCount() == count)
+        }
+    }
+
+    @Test func diskFailurePreservesManifestQueueDownloadsAndLocalCuration() async throws {
+        try await withFixture { f in
+            let context = try f.context(), track = try #require(f.model.tracks.first)
+            let entries = [QueueEntry(track: track), QueueEntry(track: track)]
+            let queue = QueueSnapshot(entries: entries, currentID: entries[1].id, position: 22)
+            try await f.store.saveQueue(queue, account: f.account)
+            _ = try await f.store.createLocalPlaylist(title: "Protected local", account: f.account, tracks: [track, track])
+            try await f.store.saveDownloadCollection(.init(id: "protected-fixture", account: f.account,
+                title: "Protected download membership", kind: .playlist, tracks: [track, track]))
+            let local = await f.store.localPlaylists(account: f.account), downloads = await f.store.downloads(account: f.account)
+            let collections = await f.store.downloadCollections(account: f.account)
+            let bytes = try Data(contentsOf: f.root.appending(path: "library-v1.json"))
+            f.writer.failNextWrite()
+            await #expect(throws: MusicError.storage("The local library could not be saved. Your previous saved state remains available.")) {
+                _ = try await f.model.createRemotePlaylist(title: "Fails atomically", context: context)
+            }
+            #expect(try Data(contentsOf: f.root.appending(path: "library-v1.json")) == bytes)
+            #expect(await f.store.queue(account: f.account) == queue)
+            #expect(await f.store.localPlaylists(account: f.account) == local)
+            #expect(await f.store.downloads(account: f.account) == downloads)
+            let currentCollections = await f.store.downloadCollections(account: f.account)
+            let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
+            #expect(try encoder.encode(currentCollections) == encoder.encode(collections))
+        }
+    }
+}

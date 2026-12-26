@@ -1,0 +1,1348 @@
+[
+  {
+    "id": "A01",
+    "url": "https://developer.apple.com/design/human-interface-guidelines/tab-bars",
+    "retrieval_url": "https://developer.apple.com/tutorials/data/design/human-interface-guidelines/tab-bars.json",
+    "retrieved_at": "2026-09-27T05:41:44.895349+00:00",
+    "status": 200,
+    "final_url": "https://developer.apple.com/tutorials/data/design/human-interface-guidelines/tab-bars.json",
+    "bytes": 53333,
+    "sha256": "b2f48f79d3f8a5bd00f2e3b462a19debd0a557ea0113ed8e573907bb06513f07",
+    "document_metadata": {
+      "availableLanguages": [
+        "en-US",
+        "zh-CN",
+        "ja-JP",
+        "ko-KR"
+      ],
+      "customMetadata": {
+        "alert-date": "2026-06-08",
+        "alert-text": "Updated terminology and art.",
+        "supported-platforms": "ios,ipados,macos,tvos,visionos"
+      },
+      "images": [
+        {
+          "identifier": "components-tab-bars-thumbnail.png",
+          "type": "card"
+        }
+      ],
+      "role": "article",
+      "title": "Tab bars"
+    },
+    "title": "Tab bars",
+    "text_characters": 8753,
+    "text_path": "A01.txt",
+    "text_sha256": "9d576a8125f9a0caf86e4b547e0f97a868fb4fff9fbb8511cda42129f06107e9"
+  },
+  {
+    "id": "A02",
+    "url": "https://developer.apple.com/design/human-interface-guidelines/navigation-and-search",
+    "retrieval_url": "https://developer.apple.com/tutorials/data/design/human-interface-guidelines/navigation-and-search.json",
+    "retrieved_at": "2026-09-27T05:41:44.895672+00:00",
+    "status": 200,
+    "final_url": "https://developer.apple.com/tutorials/data/design/human-interface-guidelines/navigation-and-search.json",
+    "bytes": 10281,
+    "sha256": "21bcaf85d9490a383fb97d02fb2f42b1665382c1f0b7de2e489ef753a184a6ed",
+    "document_metadata": {
+      "availableLanguages": [
+        "en-US",
+        "zh-CN",
+        "ja-JP",
+        "ko-KR"
+      ],
+      "images": [
+        {
+          "identifier": "navigation-and-search.svg",
+          "type": "icon"
+        },
+        {
+          "identifier": "components-navigation-and-search-thumbnail.png",
+          "type": "card"
+        }
+      ],
+      "role": "collectionGroup",
+      "title": "Navigation and search"
+    },
+    "title": "Navigation and search",
+    "text_characters": 0,
+    "text_path": "A02.txt",
+    "text_sha256": "01ba4719c80b6fe911b091a7c05124b64eeece964e09c058ef8f9805daca546b"
+  },
+  {
+    "id": "A03",
+    "url": "https://developer.apple.com/design/human-interface-guidelines/search-fields",
+    "retrieval_url": "https://developer.apple.com/tutorials/data/design/human-interface-guidelines/search-fields.json",
+    "retrieved_at": "2026-09-27T05:41:44.895752+00:00",
+    "status": 200,
+    "final_url": "https://developer.apple.com/tutorials/data/design/human-interface-guidelines/search-fields.json",
+    "bytes": 46952,
+    "sha256": "57ad53c788667b8676c585a5c6ef7f6bdaa297dd0a206f9e6606351265045bbb",
+    "document_metadata": {
+      "availableLanguages": [
+        "en-US",
+        "zh-CN",
+        "ja-JP",
+        "ko-KR"
+      ],
+      "customMetadata": {
+        "alert-date": "2026-06-08",
+        "alert-text": "Updated terminology and refined guidance for search as a tab in iOS.",
+        "supported-platforms": "ios,ipados,macos,tvos,visionos,watchos"
+      },
+      "images": [
+        {
+          "identifier": "components-search-fields-thumbnail.png",
+          "type": "card"
+        }
+      ],
+      "role": "article",
+      "title": "Search fields"
+    },
+    "title": "Search fields",
+    "text_characters": 11576,
+    "text_path": "A03.txt",
+    "text_sha256": "9b75585647a570cb0b202422ff0f0f3de7de9fed3d3de1680a6c455ab05d89c3"
+  },
+  {
+    "id": "A04",
+    "url": "https://developer.apple.com/design/human-interface-guidelines/materials",
+    "retrieval_url": "https://developer.apple.com/tutorials/data/design/human-interface-guidelines/materials.json",
+    "retrieved_at": "2026-09-27T05:41:44.895802+00:00",
+    "status": 200,
+    "final_url": "https://developer.apple.com/tutorials/data/design/human-interface-guidelines/materials.json",
+    "bytes": 76600,
+    "sha256": "597da170985715de4bd8446df12e3604595e634a790b5da0ce6673d2b2327ed5",
+    "document_metadata": {
+      "availableLanguages": [
+        "en-US",
+        "zh-CN",
+        "ja-JP",
+        "ko-KR"
+      ],
+      "customMetadata": {
+        "alert-date": "2025-09-09",
+        "alert-text": "Updated guidance for Liquid Glass.",
+        "supported-platforms": "ios,ipados,macos,tvos,visionos,watchos"
+      },
+      "images": [
+        {
+          "identifier": "materials.svg",
+          "type": "icon"
+        },
+        {
+          "identifier": "foundations-materials-thumbnail.png",
+          "type": "card"
+        }
+      ],
+      "role": "article",
+      "title": "Materials"
+    },
+    "title": "Materials",
+    "text_characters": 11371,
+    "text_path": "A04.txt",
+    "text_sha256": "3764c8d07cb3ee1ec5aeff7a5c553f636d93ddd9c89ee6a302c6cb4d1831c797"
+  },
+  {
+    "id": "A05",
+    "url": "https://developer.apple.com/design/human-interface-guidelines/accessibility",
+    "retrieval_url": "https://developer.apple.com/tutorials/data/design/human-interface-guidelines/accessibility.json",
+    "retrieved_at": "2026-09-27T05:41:44.895847+00:00",
+    "status": 200,
+    "final_url": "https://developer.apple.com/tutorials/data/design/human-interface-guidelines/accessibility.json",
+    "bytes": 85010,
+    "sha256": "be49ec0b34397f356a1e3fd8c7ad323713198515523947097913cb9c57da699b",
+    "document_metadata": {
+      "availableLanguages": [
+        "en-US",
+        "zh-CN",
+        "ja-JP",
+        "ko-KR"
+      ],
+      "customMetadata": {
+        "alert-date": "2025-06-09",
+        "alert-text": "Added guidance and links for Assistive Access, Switch Control, and Accessibility Nutrition Labels.",
+        "supported-platforms": "ios,ipados,macos,tvos,visionos,watchos"
+      },
+      "images": [
+        {
+          "identifier": "accessibility.svg",
+          "type": "icon"
+        },
+        {
+          "identifier": "foundations-accessibility-thumbnail.png",
+          "type": "card"
+        }
+      ],
+      "role": "article",
+      "title": "Accessibility"
+    },
+    "title": "Accessibility",
+    "text_characters": 16270,
+    "text_path": "A05.txt",
+    "text_sha256": "2e296f0ed7ad4684c422fd2c000813fffbf6e4fd02fc5379f346a776adb5ef83"
+  },
+  {
+    "id": "A06",
+    "url": "https://developer.apple.com/design/human-interface-guidelines/typography",
+    "retrieval_url": "https://developer.apple.com/tutorials/data/design/human-interface-guidelines/typography.json",
+    "retrieved_at": "2026-09-27T05:41:45.022360+00:00",
+    "status": 200,
+    "final_url": "https://developer.apple.com/tutorials/data/design/human-interface-guidelines/typography.json",
+    "bytes": 281141,
+    "sha256": "85bf7dc78d41a6e5e16d4055f3bdadf7bac4f7d5cb2206514c8b82d5d24631ed",
+    "document_metadata": {
+      "availableLanguages": [
+        "en-US",
+        "zh-CN",
+        "ja-JP",
+        "ko-KR"
+      ],
+      "customMetadata": {
+        "alert-date": "2025-12-16",
+        "alert-text": "Added emphasized weights to the Dynamic Type style specifications for each platform.",
+        "supported-platforms": "ios,ipados,macos,tvos,visionos,watchos"
+      },
+      "images": [
+        {
+          "identifier": "typography.svg",
+          "type": "icon"
+        },
+        {
+          "identifier": "foundations-typography-thumbnail.png",
+          "type": "card"
+        }
+      ],
+      "role": "article",
+      "title": "Typography"
+    },
+    "title": "Typography",
+    "text_characters": 18353,
+    "text_path": "A06.txt",
+    "text_sha256": "51bd332f8cde47cca80f5cb0bb5d657545edbaf98ae5adef753e257f403db125"
+  },
+  {
+    "id": "A07",
+    "url": "https://developer.apple.com/design/human-interface-guidelines/motion",
+    "retrieval_url": "https://developer.apple.com/tutorials/data/design/human-interface-guidelines/motion.json",
+    "retrieved_at": "2026-09-27T05:41:45.044434+00:00",
+    "status": 200,
+    "final_url": "https://developer.apple.com/tutorials/data/design/human-interface-guidelines/motion.json",
+    "bytes": 31108,
+    "sha256": "957268c323af4617dabb6c0449d0920248c995159d54f76c691aa180ceb72a61",
+    "document_metadata": {
+      "availableLanguages": [
+        "en-US",
+        "zh-CN",
+        "ja-JP",
+        "ko-KR"
+      ],
+      "customMetadata": {
+        "alert-date": "2025-09-09",
+        "alert-text": "Added guidance for Liquid Glass.",
+        "supported-platforms": "ios,ipados,macos,tvos,visionos,watchos"
+      },
+      "images": [
+        {
+          "identifier": "motion.svg",
+          "type": "icon"
+        },
+        {
+          "identifier": "foundations-motion-thumbnail.png",
+          "type": "card"
+        }
+      ],
+      "role": "article",
+      "title": "Motion"
+    },
+    "title": "Motion",
+    "text_characters": 7465,
+    "text_path": "A07.txt",
+    "text_sha256": "c72a4a3efdd30d3714b82fdd126ef736fd53619bf4d25ba65c6a28b012fad17d"
+  },
+  {
+    "id": "A08",
+    "url": "https://developer.apple.com/design/human-interface-guidelines/playing-audio",
+    "retrieval_url": "https://developer.apple.com/tutorials/data/design/human-interface-guidelines/playing-audio.json",
+    "retrieved_at": "2026-09-27T05:41:45.055962+00:00",
+    "status": 200,
+    "final_url": "https://developer.apple.com/tutorials/data/design/human-interface-guidelines/playing-audio.json",
+    "bytes": 43777,
+    "sha256": "9c63454e50a9ddc656891e9dccef1e889bfa8b8124dd3f27d00f4b2e6610dd76",
+    "document_metadata": {
+      "availableLanguages": [
+        "en-US",
+        "zh-CN",
+        "ja-JP",
+        "ko-KR"
+      ],
+      "customMetadata": {
+        "alert-date": "2023-06-21",
+        "alert-text": "Updated to include guidance for visionOS.",
+        "supported-platforms": "ios,ipados,macos,tvos,visionos,watchos"
+      },
+      "images": [
+        {
+          "identifier": "playing-audio.svg",
+          "type": "icon"
+        },
+        {
+          "identifier": "patterns-playing-audio-thumbnail.png",
+          "type": "card"
+        }
+      ],
+      "role": "article",
+      "title": "Playing audio"
+    },
+    "title": "Playing audio",
+    "text_characters": 12450,
+    "text_path": "A08.txt",
+    "text_sha256": "66fb22f06bcaf83805b5140e95be379241d47fcb194f841210b8a9fac778b27a"
+  },
+  {
+    "id": "A09",
+    "url": "https://developer.apple.com/documentation/technologyoverviews/adopting-liquid-glass",
+    "retrieval_url": "https://developer.apple.com/tutorials/data/documentation/technologyoverviews/adopting-liquid-glass.json",
+    "retrieved_at": "2026-09-27T05:41:45.062171+00:00",
+    "status": 200,
+    "final_url": "https://developer.apple.com/tutorials/data/documentation/technologyoverviews/adopting-liquid-glass.json",
+    "bytes": 151866,
+    "sha256": "30dcd1ca1011f1626aea5f5f1c4d2ed6581258aba8afed8226a3eed9b2fba846",
+    "document_metadata": {
+      "availableLanguages": [
+        "de-DE",
+        "en-US",
+        "es-419",
+        "fr-FR",
+        "it-IT",
+        "ja-JP",
+        "ko-KR",
+        "pt-BR",
+        "zh-CN"
+      ],
+      "customMetadata": {
+        "show-on-this-page": "true"
+      },
+      "images": [
+        {
+          "identifier": "liquid-glass.png",
+          "type": "card"
+        }
+      ],
+      "modules": [
+        {
+          "name": "Technology Overviews"
+        }
+      ],
+      "role": "article",
+      "title": "Adopting Liquid Glass"
+    },
+    "title": "Adopting Liquid Glass",
+    "text_characters": 18086,
+    "text_path": "A09.txt",
+    "text_sha256": "64fe1dc36b1a61b58d054e45a528a76ed384e489b93db356133faafeeb67c223"
+  },
+  {
+    "id": "A10",
+    "url": "https://developer.apple.com/documentation/swiftui/applying-liquid-glass-to-custom-views",
+    "retrieval_url": "https://developer.apple.com/tutorials/data/documentation/swiftui/applying-liquid-glass-to-custom-views.json",
+    "retrieved_at": "2026-09-27T05:41:45.063450+00:00",
+    "status": 200,
+    "final_url": "https://developer.apple.com/tutorials/data/documentation/swiftui/applying-liquid-glass-to-custom-views.json",
+    "bytes": 39804,
+    "sha256": "935c87c8b420811e28fbe7364d43ea7a47e3c16061ff04670960008146ba50c5",
+    "document_metadata": {
+      "availableLanguages": [
+        "de-DE",
+        "en-US",
+        "es-419",
+        "fr-FR",
+        "it-IT",
+        "ja-JP",
+        "ko-KR",
+        "pt-BR",
+        "zh-CN"
+      ],
+      "modules": [
+        {
+          "name": "SwiftUI"
+        }
+      ],
+      "role": "article",
+      "roleHeading": "Article",
+      "title": "Applying Liquid Glass to custom views"
+    },
+    "title": "Applying Liquid Glass to custom views",
+    "text_characters": 7723,
+    "text_path": "A10.txt",
+    "text_sha256": "c1d079bbbe02eb9f2651b2e34a681549eec7f6c0a7fb47b99a8da028c39147b5"
+  },
+  {
+    "id": "A11",
+    "url": "https://developer.apple.com/documentation/swiftui/view/tabviewbottomaccessory(content:)",
+    "retrieval_url": "https://developer.apple.com/tutorials/data/documentation/swiftui/view/tabviewbottomaccessory(content:).json",
+    "retrieved_at": "2026-09-27T05:41:45.151461+00:00",
+    "status": 200,
+    "final_url": "https://developer.apple.com/tutorials/data/documentation/swiftui/view/tabviewbottomaccessory(content:).json",
+    "bytes": 21761,
+    "sha256": "8af1be45f29f135cc0ffe08fd057d7ee6013cb2013acae27db4d1be0482f3d71",
+    "document_metadata": {
+      "availableLanguages": [
+        "de-DE",
+        "en-US",
+        "es-419",
+        "fr-FR",
+        "it-IT",
+        "ja-JP",
+        "ko-KR",
+        "pt-BR",
+        "zh-CN"
+      ],
+      "extendedModule": "SwiftUI",
+      "externalID": "s:7SwiftUI4ViewPAAE03tabC15BottomAccessory7contentQrqd__yXE_tAaBRd__lF",
+      "fragments": [
+        {
+          "kind": "keyword",
+          "text": "func"
+        },
+        {
+          "kind": "text",
+          "text": " "
+        },
+        {
+          "kind": "identifier",
+          "text": "tabViewBottomAccessory"
+        },
+        {
+          "kind": "text",
+          "text": "<"
+        },
+        {
+          "kind": "genericParameter",
+          "text": "Content"
+        },
+        {
+          "kind": "text",
+          "text": ">("
+        },
+        {
+          "kind": "externalParam",
+          "text": "content"
+        },
+        {
+          "kind": "text",
+          "text": ": () -> "
+        },
+        {
+          "kind": "typeIdentifier",
+          "text": "Content"
+        },
+        {
+          "kind": "text",
+          "text": ") -> "
+        },
+        {
+          "kind": "keyword",
+          "text": "some"
+        },
+        {
+          "kind": "text",
+          "text": " "
+        },
+        {
+          "kind": "typeIdentifier",
+          "preciseIdentifier": "s:7SwiftUI4ViewP",
+          "text": "View"
+        }
+      ],
+      "modules": [
+        {
+          "name": "SwiftUI"
+        }
+      ],
+      "platforms": [
+        {
+          "beta": false,
+          "deprecated": false,
+          "introducedAt": "26.0",
+          "name": "iOS",
+          "unavailable": false
+        },
+        {
+          "beta": false,
+          "deprecated": false,
+          "introducedAt": "26.0",
+          "name": "iPadOS",
+          "unavailable": false
+        },
+        {
+          "beta": false,
+          "deprecated": false,
+          "introducedAt": "26.0",
+          "name": "Mac Catalyst",
+          "unavailable": false
+        }
+      ],
+      "role": "symbol",
+      "roleHeading": "Instance Method",
+      "symbolKind": "method",
+      "title": "tabViewBottomAccessory(content:)"
+    },
+    "title": "tabViewBottomAccessory(content:)",
+    "text_characters": 756,
+    "text_path": "A11.txt",
+    "text_sha256": "bf3dd6e89f6b160c3b1818eb64ef89faad7aeb9c0afc9d9b1c5da47132f88ac5"
+  },
+  {
+    "id": "A12",
+    "url": "https://developer.apple.com/documentation/swiftui/tabviewbottomaccessoryplacement",
+    "retrieval_url": "https://developer.apple.com/tutorials/data/documentation/swiftui/tabviewbottomaccessoryplacement.json",
+    "retrieved_at": "2026-09-27T05:41:45.161821+00:00",
+    "status": 200,
+    "final_url": "https://developer.apple.com/tutorials/data/documentation/swiftui/tabviewbottomaccessoryplacement.json",
+    "bytes": 22913,
+    "sha256": "54f28f40661217f27b401beeac5c07b443b2b2d174a3e403871b912455212c2f",
+    "document_metadata": {
+      "availableLanguages": [
+        "de-DE",
+        "en-US",
+        "es-419",
+        "fr-FR",
+        "it-IT",
+        "ja-JP",
+        "ko-KR",
+        "pt-BR",
+        "zh-CN"
+      ],
+      "externalID": "s:7SwiftUI31TabViewBottomAccessoryPlacementO",
+      "fragments": [
+        {
+          "kind": "keyword",
+          "text": "enum"
+        },
+        {
+          "kind": "text",
+          "text": " "
+        },
+        {
+          "kind": "identifier",
+          "text": "TabViewBottomAccessoryPlacement"
+        }
+      ],
+      "modules": [
+        {
+          "name": "SwiftUI"
+        }
+      ],
+      "navigatorTitle": [
+        {
+          "kind": "identifier",
+          "text": "TabViewBottomAccessoryPlacement"
+        }
+      ],
+      "platforms": [
+        {
+          "beta": false,
+          "deprecated": false,
+          "introducedAt": "26.0",
+          "name": "iOS",
+          "unavailable": false
+        },
+        {
+          "beta": false,
+          "deprecated": false,
+          "introducedAt": "26.0",
+          "name": "iPadOS",
+          "unavailable": false
+        },
+        {
+          "beta": false,
+          "deprecated": false,
+          "introducedAt": "26.0",
+          "name": "Mac Catalyst",
+          "unavailable": false
+        },
+        {
+          "beta": false,
+          "deprecated": false,
+          "introducedAt": "26.0",
+          "name": "macOS",
+          "unavailable": false
+        },
+        {
+          "beta": false,
+          "deprecated": false,
+          "introducedAt": "26.0",
+          "name": "tvOS",
+          "unavailable": false
+        },
+        {
+          "beta": false,
+          "deprecated": false,
+          "introducedAt": "26.0",
+          "name": "visionOS",
+          "unavailable": false
+        },
+        {
+          "beta": false,
+          "deprecated": false,
+          "introducedAt": "26.0",
+          "name": "watchOS",
+          "unavailable": false
+        }
+      ],
+      "role": "symbol",
+      "roleHeading": "Enumeration",
+      "symbolKind": "enum",
+      "title": "TabViewBottomAccessoryPlacement"
+    },
+    "title": "TabViewBottomAccessoryPlacement",
+    "text_characters": 866,
+    "text_path": "A12.txt",
+    "text_sha256": "78cae139039a905a92a454cda07723121c881bb29796c5e630698a2608f23a60"
+  },
+  {
+    "id": "A13",
+    "url": "https://developer.apple.com/design/human-interface-guidelines/buttons",
+    "retrieval_url": "https://developer.apple.com/tutorials/data/design/human-interface-guidelines/buttons.json",
+    "retrieved_at": "2026-09-27T05:41:45.164756+00:00",
+    "status": 200,
+    "final_url": "https://developer.apple.com/tutorials/data/design/human-interface-guidelines/buttons.json",
+    "bytes": 70324,
+    "sha256": "fb450f96dd7a201a0203852782252942ee6d72978e0baaec1cb4c400568fed91",
+    "document_metadata": {
+      "availableLanguages": [
+        "en-US",
+        "zh-CN",
+        "ja-JP",
+        "ko-KR"
+      ],
+      "customMetadata": {
+        "alert-date": "2025-12-16",
+        "alert-text": "Updated guidance for Liquid Glass.",
+        "supported-platforms": "ios,ipados,macos,tvos,visionos,watchos"
+      },
+      "images": [
+        {
+          "identifier": "components-buttons-thumbnail.png",
+          "type": "card"
+        }
+      ],
+      "role": "article",
+      "title": "Buttons"
+    },
+    "title": "Buttons",
+    "text_characters": 15879,
+    "text_path": "A13.txt",
+    "text_sha256": "4ede587229221e1cb04bebdb42d4077cf8313297748e9772e6b860b5c2139ef8"
+  },
+  {
+    "id": "A14",
+    "url": "https://developer.apple.com/design/human-interface-guidelines/layout",
+    "retrieval_url": "https://developer.apple.com/tutorials/data/design/human-interface-guidelines/layout.json",
+    "retrieved_at": "2026-09-27T05:41:45.176023+00:00",
+    "status": 200,
+    "final_url": "https://developer.apple.com/tutorials/data/design/human-interface-guidelines/layout.json",
+    "bytes": 84939,
+    "sha256": "d41f32ddf76c597f0edd54eac361fa294a8736cfc4ccc627d1709fe092ed7267",
+    "document_metadata": {
+      "availableLanguages": [
+        "en-US",
+        "zh-CN",
+        "ja-JP",
+        "ko-KR"
+      ],
+      "customMetadata": {
+        "alert-date": "2026-09-09",
+        "alert-text": "Updated guidance to reflect current best practices.",
+        "supported-platforms": "ios,ipados,macos,tvos,visionos,watchos"
+      },
+      "images": [
+        {
+          "identifier": "layout.svg",
+          "type": "icon"
+        },
+        {
+          "identifier": "foundations-layout-thumbnail.png",
+          "type": "card"
+        }
+      ],
+      "role": "article",
+      "title": "Layout"
+    },
+    "title": "Layout",
+    "text_characters": 16799,
+    "text_path": "A14.txt",
+    "text_sha256": "7f83239b57574973dd4f1ec2a3abf4b0723018bbf3e0969e46dab867ab57dd87"
+  },
+  {
+    "id": "A15",
+    "url": "https://developer.apple.com/documentation/swiftui/view/tabviewsearchactivation(_:)",
+    "retrieval_url": "https://developer.apple.com/tutorials/data/documentation/swiftui/view/tabviewsearchactivation(_:).json",
+    "retrieved_at": "2026-09-27T05:41:45.218288+00:00",
+    "status": 200,
+    "final_url": "https://developer.apple.com/tutorials/data/documentation/swiftui/view/tabviewsearchactivation(_:).json",
+    "bytes": 20309,
+    "sha256": "95a2cbe055a27b7a8bbba7b8d748ad166914de42442501973c2a2c4f99219028",
+    "document_metadata": {
+      "availableLanguages": [
+        "de-DE",
+        "en-US",
+        "es-419",
+        "fr-FR",
+        "it-IT",
+        "ja-JP",
+        "ko-KR",
+        "pt-BR",
+        "zh-CN"
+      ],
+      "extendedModule": "SwiftUI",
+      "externalID": "s:7SwiftUI4ViewPAAE03tabC16SearchActivationyQrAA03TabeF0VF",
+      "fragments": [
+        {
+          "kind": "keyword",
+          "text": "func"
+        },
+        {
+          "kind": "text",
+          "text": " "
+        },
+        {
+          "kind": "identifier",
+          "text": "tabViewSearchActivation"
+        },
+        {
+          "kind": "text",
+          "text": "("
+        },
+        {
+          "kind": "typeIdentifier",
+          "preciseIdentifier": "s:7SwiftUI19TabSearchActivationV",
+          "text": "TabSearchActivation"
+        },
+        {
+          "kind": "text",
+          "text": ") -> "
+        },
+        {
+          "kind": "keyword",
+          "text": "some"
+        },
+        {
+          "kind": "text",
+          "text": " "
+        },
+        {
+          "kind": "typeIdentifier",
+          "preciseIdentifier": "s:7SwiftUI4ViewP",
+          "text": "View"
+        }
+      ],
+      "modules": [
+        {
+          "name": "SwiftUI"
+        }
+      ],
+      "platforms": [
+        {
+          "beta": false,
+          "deprecated": false,
+          "introducedAt": "26.0",
+          "name": "iOS",
+          "unavailable": false
+        },
+        {
+          "beta": false,
+          "deprecated": false,
+          "introducedAt": "26.0",
+          "name": "iPadOS",
+          "unavailable": false
+        },
+        {
+          "beta": false,
+          "deprecated": false,
+          "introducedAt": "26.0",
+          "name": "Mac Catalyst",
+          "unavailable": false
+        },
+        {
+          "beta": false,
+          "deprecated": false,
+          "introducedAt": "26.0",
+          "name": "macOS",
+          "unavailable": false
+        }
+      ],
+      "role": "symbol",
+      "roleHeading": "Instance Method",
+      "symbolKind": "method",
+      "title": "tabViewSearchActivation(_:)"
+    },
+    "title": "tabViewSearchActivation(_:)",
+    "text_characters": 612,
+    "text_path": "A15.txt",
+    "text_sha256": "c38fe99f790d5671506e6060d2b6fa7cf38606b2e098db757392db44ab6a4290"
+  },
+  {
+    "id": "V01",
+    "url": "https://developer.apple.com/library/archive/documentation/Performance/Conceptual/EnergyGuide-iOS/AvoidExtraneousGraphicsAndAnimations.html",
+    "retrieval_url": "https://developer.apple.com/library/archive/documentation/Performance/Conceptual/EnergyGuide-iOS/AvoidExtraneousGraphicsAndAnimations.html",
+    "retrieved_at": "2026-09-27T05:41:45.255824+00:00",
+    "status": 200,
+    "final_url": "https://developer.apple.com/library/archive/documentation/Performance/Conceptual/EnergyGuide-iOS/AvoidExtraneousGraphicsAndAnimations.html",
+    "bytes": 24197,
+    "sha256": "36936f7b426a31d7590f74307f95613c37f0530bfdf38dbdcfc335f2be0195fb",
+    "title": "Energy Efficiency Guide for iOS Apps: Avoid Extraneous Graphics and Animations",
+    "text_characters": 4518,
+    "text_path": "V01.txt",
+    "text_sha256": "2210ec3710dfad1843e400b3dd9e2b1eafefd873a2938370d55108a0e3b7c5df"
+  },
+  {
+    "id": "V02",
+    "url": "https://developer.apple.com/documentation/metalkit/mtkview/drawablesize",
+    "retrieval_url": "https://developer.apple.com/tutorials/data/documentation/metalkit/mtkview/drawablesize.json",
+    "retrieved_at": "2026-09-27T05:41:45.266641+00:00",
+    "status": 200,
+    "final_url": "https://developer.apple.com/tutorials/data/documentation/metalkit/mtkview/drawablesize.json",
+    "bytes": 17752,
+    "sha256": "92dfd9184a08d081013d37bfba65c52e80bd42b33c1e46d2ee58d2ec021c17b2",
+    "document_metadata": {
+      "availableLanguages": [
+        "de-DE",
+        "en-US",
+        "es-419",
+        "fr-FR",
+        "it-IT",
+        "ja-JP",
+        "ko-KR",
+        "pt-BR",
+        "zh-CN"
+      ],
+      "externalID": "c:objc(cs)MTKView(py)drawableSize",
+      "fragments": [
+        {
+          "kind": "keyword",
+          "text": "var"
+        },
+        {
+          "kind": "text",
+          "text": " "
+        },
+        {
+          "kind": "identifier",
+          "text": "drawableSize"
+        },
+        {
+          "kind": "text",
+          "text": ": "
+        },
+        {
+          "kind": "typeIdentifier",
+          "preciseIdentifier": "c:@S@CGSize",
+          "text": "CGSize"
+        }
+      ],
+      "modules": [
+        {
+          "name": "MetalKit"
+        }
+      ],
+      "navigatorTitle": [
+        {
+          "kind": "identifier",
+          "text": "drawableSize"
+        }
+      ],
+      "platforms": [
+        {
+          "beta": false,
+          "deprecated": false,
+          "introducedAt": "9.0",
+          "name": "iOS",
+          "unavailable": false
+        },
+        {
+          "beta": false,
+          "deprecated": false,
+          "introducedAt": "9.0",
+          "name": "iPadOS",
+          "unavailable": false
+        },
+        {
+          "beta": false,
+          "deprecated": false,
+          "introducedAt": "13.1",
+          "name": "Mac Catalyst",
+          "unavailable": false
+        },
+        {
+          "beta": false,
+          "deprecated": false,
+          "introducedAt": "10.11",
+          "name": "macOS",
+          "unavailable": false
+        },
+        {
+          "beta": false,
+          "deprecated": false,
+          "introducedAt": "9.0",
+          "name": "tvOS",
+          "unavailable": false
+        },
+        {
+          "beta": false,
+          "deprecated": false,
+          "introducedAt": "1.0",
+          "name": "visionOS",
+          "unavailable": false
+        }
+      ],
+      "role": "symbol",
+      "roleHeading": "Instance Property",
+      "symbolKind": "property",
+      "title": "drawableSize"
+    },
+    "title": "drawableSize",
+    "text_characters": 434,
+    "text_path": "V02.txt",
+    "text_sha256": "72d3def08e60b87b50c02f3ce896528096e43a5023847bda60c666b20bfb294e"
+  },
+  {
+    "id": "V03",
+    "url": "https://developer.apple.com/documentation/metalkit/mtkview/preferredframespersecond",
+    "retrieval_url": "https://developer.apple.com/tutorials/data/documentation/metalkit/mtkview/preferredframespersecond.json",
+    "retrieved_at": "2026-09-27T05:41:45.298455+00:00",
+    "status": 200,
+    "final_url": "https://developer.apple.com/tutorials/data/documentation/metalkit/mtkview/preferredframespersecond.json",
+    "bytes": 15454,
+    "sha256": "d2ad4d388af96c2e0cbb8619a0f1cf38dddcd27dd5dd60f8a0c2ad5db7a458d8",
+    "document_metadata": {
+      "availableLanguages": [
+        "de-DE",
+        "en-US",
+        "es-419",
+        "fr-FR",
+        "it-IT",
+        "ja-JP",
+        "ko-KR",
+        "pt-BR",
+        "zh-CN"
+      ],
+      "externalID": "c:objc(cs)MTKView(py)preferredFramesPerSecond",
+      "fragments": [
+        {
+          "kind": "keyword",
+          "text": "var"
+        },
+        {
+          "kind": "text",
+          "text": " "
+        },
+        {
+          "kind": "identifier",
+          "text": "preferredFramesPerSecond"
+        },
+        {
+          "kind": "text",
+          "text": ": "
+        },
+        {
+          "kind": "typeIdentifier",
+          "preciseIdentifier": "s:Si",
+          "text": "Int"
+        }
+      ],
+      "modules": [
+        {
+          "name": "MetalKit"
+        }
+      ],
+      "navigatorTitle": [
+        {
+          "kind": "identifier",
+          "text": "preferredFramesPerSecond"
+        }
+      ],
+      "platforms": [
+        {
+          "beta": false,
+          "deprecated": false,
+          "introducedAt": "9.0",
+          "name": "iOS",
+          "unavailable": false
+        },
+        {
+          "beta": false,
+          "deprecated": false,
+          "introducedAt": "9.0",
+          "name": "iPadOS",
+          "unavailable": false
+        },
+        {
+          "beta": false,
+          "deprecated": false,
+          "introducedAt": "13.1",
+          "name": "Mac Catalyst",
+          "unavailable": false
+        },
+        {
+          "beta": false,
+          "deprecated": false,
+          "introducedAt": "10.11",
+          "name": "macOS",
+          "unavailable": false
+        },
+        {
+          "beta": false,
+          "deprecated": false,
+          "introducedAt": "9.0",
+          "name": "tvOS",
+          "unavailable": false
+        },
+        {
+          "beta": false,
+          "deprecated": false,
+          "introducedAt": "1.0",
+          "name": "visionOS",
+          "unavailable": false
+        }
+      ],
+      "role": "symbol",
+      "roleHeading": "Instance Property",
+      "symbolKind": "property",
+      "title": "preferredFramesPerSecond"
+    },
+    "title": "preferredFramesPerSecond",
+    "text_characters": 785,
+    "text_path": "V03.txt",
+    "text_sha256": "0920d608bd2e0aee30fdddd031729990235494eedce743b0e2717601da03ba57"
+  },
+  {
+    "id": "V04",
+    "url": "https://developer.apple.com/documentation/foundation/processinfo/thermalstate-swift.property",
+    "retrieval_url": "https://developer.apple.com/tutorials/data/documentation/foundation/processinfo/thermalstate-swift.property.json",
+    "retrieved_at": "2026-09-27T05:41:45.302980+00:00",
+    "status": 200,
+    "final_url": "https://developer.apple.com/tutorials/data/documentation/foundation/processinfo/thermalstate-swift.property.json",
+    "bytes": 10565,
+    "sha256": "4a85617617d5d36d3ae28474b98df6166921a2353e23de4de044d37491782b57",
+    "document_metadata": {
+      "availableLanguages": [
+        "de-DE",
+        "en-US",
+        "es-419",
+        "fr-FR",
+        "it-IT",
+        "ja-JP",
+        "ko-KR",
+        "pt-BR",
+        "zh-CN"
+      ],
+      "extendedModule": "Foundation",
+      "externalID": "c:objc(cs)NSProcessInfo(py)thermalState",
+      "fragments": [
+        {
+          "kind": "keyword",
+          "text": "var"
+        },
+        {
+          "kind": "text",
+          "text": " "
+        },
+        {
+          "kind": "identifier",
+          "text": "thermalState"
+        },
+        {
+          "kind": "text",
+          "text": ": "
+        },
+        {
+          "kind": "typeIdentifier",
+          "preciseIdentifier": "c:objc(cs)NSProcessInfo",
+          "text": "ProcessInfo"
+        },
+        {
+          "kind": "text",
+          "text": "."
+        },
+        {
+          "kind": "typeIdentifier",
+          "preciseIdentifier": "c:@E@NSProcessInfoThermalState",
+          "text": "ThermalState"
+        }
+      ],
+      "modules": [
+        {
+          "name": "Foundation"
+        }
+      ],
+      "navigatorTitle": [
+        {
+          "kind": "identifier",
+          "text": "thermalState"
+        }
+      ],
+      "platforms": [
+        {
+          "beta": false,
+          "deprecated": false,
+          "introducedAt": "11.0",
+          "name": "iOS",
+          "unavailable": false
+        },
+        {
+          "beta": false,
+          "deprecated": false,
+          "introducedAt": "11.0",
+          "name": "iPadOS",
+          "unavailable": false
+        },
+        {
+          "beta": false,
+          "deprecated": false,
+          "introducedAt": "13.1",
+          "name": "Mac Catalyst",
+          "unavailable": false
+        },
+        {
+          "beta": false,
+          "deprecated": false,
+          "introducedAt": "10.10.3",
+          "name": "macOS",
+          "unavailable": false
+        },
+        {
+          "beta": false,
+          "deprecated": false,
+          "introducedAt": "11.0",
+          "name": "tvOS",
+          "unavailable": false
+        },
+        {
+          "beta": false,
+          "deprecated": false,
+          "introducedAt": "1.0",
+          "name": "visionOS",
+          "unavailable": false
+        },
+        {
+          "beta": false,
+          "deprecated": false,
+          "introducedAt": "4.0",
+          "name": "watchOS",
+          "unavailable": false
+        }
+      ],
+      "role": "symbol",
+      "roleHeading": "Instance Property",
+      "symbolKind": "property",
+      "title": "thermalState"
+    },
+    "title": "thermalState",
+    "text_characters": 177,
+    "text_path": "V04.txt",
+    "text_sha256": "e138c6abd1f10724f0a448c5cb8139ea0655c16d7861fa6d2a2e3dd339d467fe"
+  },
+  {
+    "id": "V05",
+    "url": "https://developer.apple.com/documentation/foundation/processinfo/islowpowermodeenabled",
+    "retrieval_url": "https://developer.apple.com/tutorials/data/documentation/foundation/processinfo/islowpowermodeenabled.json",
+    "retrieved_at": "2026-09-27T05:41:45.668909+00:00",
+    "status": 200,
+    "final_url": "https://developer.apple.com/tutorials/data/documentation/foundation/processinfo/islowpowermodeenabled.json",
+    "bytes": 18856,
+    "sha256": "0652070008b40873d3bb853ccf5640ecf5ddc89691b4f61250389677a3088f44",
+    "document_metadata": {
+      "availableLanguages": [
+        "de-DE",
+        "en-US",
+        "es-419",
+        "fr-FR",
+        "it-IT",
+        "ja-JP",
+        "ko-KR",
+        "pt-BR",
+        "zh-CN"
+      ],
+      "extendedModule": "Foundation",
+      "externalID": "c:objc(cs)NSProcessInfo(py)lowPowerModeEnabled",
+      "fragments": [
+        {
+          "kind": "keyword",
+          "text": "var"
+        },
+        {
+          "kind": "text",
+          "text": " "
+        },
+        {
+          "kind": "identifier",
+          "text": "isLowPowerModeEnabled"
+        },
+        {
+          "kind": "text",
+          "text": ": "
+        },
+        {
+          "kind": "typeIdentifier",
+          "preciseIdentifier": "s:Sb",
+          "text": "Bool"
+        }
+      ],
+      "modules": [
+        {
+          "name": "Foundation"
+        }
+      ],
+      "navigatorTitle": [
+        {
+          "kind": "identifier",
+          "text": "lowPowerModeEnabled"
+        }
+      ],
+      "platforms": [
+        {
+          "beta": false,
+          "deprecated": false,
+          "introducedAt": "9.0",
+          "name": "iOS",
+          "unavailable": false
+        },
+        {
+          "beta": false,
+          "deprecated": false,
+          "introducedAt": "9.0",
+          "name": "iPadOS",
+          "unavailable": false
+        },
+        {
+          "beta": false,
+          "deprecated": false,
+          "introducedAt": "13.1",
+          "name": "Mac Catalyst",
+          "unavailable": false
+        },
+        {
+          "beta": false,
+          "deprecated": false,
+          "introducedAt": "12.0",
+          "name": "macOS",
+          "unavailable": false
+        },
+        {
+          "beta": false,
+          "deprecated": false,
+          "introducedAt": "9.0",
+          "name": "tvOS",
+          "unavailable": false
+        },
+        {
+          "beta": false,
+          "deprecated": false,
+          "introducedAt": "1.0",
+          "name": "visionOS",
+          "unavailable": false
+        },
+        {
+          "beta": false,
+          "deprecated": false,
+          "introducedAt": "2.0",
+          "name": "watchOS",
+          "unavailable": false
+        }
+      ],
+      "role": "symbol",
+      "roleHeading": "Instance Property",
+      "symbolKind": "property",
+      "title": "isLowPowerModeEnabled"
+    },
+    "title": "isLowPowerModeEnabled",
+    "text_characters": 1256,
+    "text_path": "V05.txt",
+    "text_sha256": "39f127fd7e0fb70688dc63678aa783741f4b6da858f86222b856182fd14670e0"
+  },
+  {
+    "id": "M01",
+    "url": "https://support.apple.com/guide/iphone/queue-up-your-music-ipha4521ef7d/ios",
+    "retrieval_url": "https://support.apple.com/guide/iphone/queue-up-your-music-ipha4521ef7d/ios",
+    "retrieved_at": "2026-09-27T05:41:45.701791+00:00",
+    "status": 200,
+    "final_url": "https://support.apple.com/guide/iphone/queue-up-your-music-ipha4521ef7d/ios",
+    "bytes": 1446420,
+    "sha256": "da16f37baaf4fb247ff438cbad4251757e0b400f16fc45a01ca7b9cebc8df912",
+    "title": "Queue up your music on iPhone - Apple Support",
+    "text_characters": 32802,
+    "text_path": "M01.txt",
+    "text_sha256": "988899a1704905b4a08cb3483c010dd0ed745e91c47e4f4eafa7b078aff54316"
+  },
+  {
+    "id": "M02",
+    "url": "https://support.apple.com/guide/iphone/add-and-download-music-iph0cff2d191/ios",
+    "retrieval_url": "https://support.apple.com/guide/iphone/add-and-download-music-iph0cff2d191/ios",
+    "retrieved_at": "2026-09-27T05:41:45.713759+00:00",
+    "status": 200,
+    "final_url": "https://support.apple.com/guide/iphone/add-music-and-listen-offline-iph0cff2d191/ios",
+    "bytes": 1447509,
+    "sha256": "178a6e67a647a899471c59afe6130510425206ee48a1df87c52449a76c2305c1",
+    "title": "Add music to iPhone and listen offline - Apple Support",
+    "text_characters": 34092,
+    "text_path": "M02.txt",
+    "text_sha256": "f33929962aaeff37b872cebb7adb1d05599a0e53c7988e68cbf0effcd40490a7"
+  },
+  {
+    "id": "M03",
+    "url": "https://support.spotify.com/us/article/listen-offline/",
+    "retrieval_url": "https://support.spotify.com/us/article/listen-offline/",
+    "retrieved_at": "2026-09-27T05:41:45.751553+00:00",
+    "status": 200,
+    "final_url": "https://support.spotify.com/us/article/listen-offline/",
+    "bytes": 845792,
+    "sha256": "dd28919a3308dea2c1d755f31a305d3c6594616a7a3da7f525a7b01bbf2f3d90",
+    "title": "Listen offline - SpotifySpotifyCalifornia Consumer Privacy Act (CCPA) Opt-Out Icon",
+    "text_characters": 10395,
+    "text_path": "M03.txt",
+    "text_sha256": "318f525aee58350cc309e425f8f86b3e49899948d97bcecae884a42b8f150b31"
+  },
+  {
+    "id": "M04",
+    "url": "https://support.spotify.com/us/article/play-queue/",
+    "retrieval_url": "https://support.spotify.com/us/article/play-queue/",
+    "retrieved_at": "2026-09-27T05:41:45.786417+00:00",
+    "status": 200,
+    "final_url": "https://support.spotify.com/us/article/play-queue/",
+    "bytes": 777431,
+    "sha256": "560735e0aa2fa506eb8af4c1fdf0ce77ccd06a110a606b4c7742298b407b60af",
+    "title": "Play Queue - SpotifySpotifyCalifornia Consumer Privacy Act (CCPA) Opt-Out Icon",
+    "text_characters": 8577,
+    "text_path": "M04.txt",
+    "text_sha256": "58707543432e1445a6d023d09c20315b35148b6618c554818d903752d8a5d198"
+  },
+  {
+    "id": "M05",
+    "url": "https://www.plex.tv/plexamp/",
+    "retrieval_url": "https://www.plex.tv/plexamp/",
+    "retrieved_at": "2026-09-27T05:41:45.901530+00:00",
+    "status": 200,
+    "final_url": "https://www.plex.tv/plexamp/",
+    "bytes": 154754,
+    "sha256": "93e5798f713bd472f446db7bdfccd89327e0af3bfa300fd1bc50425523d805ca",
+    "title": "Plexamp | Plex",
+    "text_characters": 10118,
+    "text_path": "M05.txt",
+    "text_sha256": "859d5e637471e1f10aaebf78f58d8fca46e91b1370ffc3c6a5f79328d530b5b8"
+  },
+  {
+    "id": "M06",
+    "url": "https://support.plex.tv/articles/downloads-overview/",
+    "retrieval_url": "https://support.plex.tv/articles/downloads-overview/",
+    "retrieved_at": "2026-09-27T05:41:45.991862+00:00",
+    "status": 200,
+    "final_url": "https://support.plex.tv/articles/downloads-overview/",
+    "bytes": 103448,
+    "sha256": "fdeb49ca8d1cef4acff29b520d981963305c3d2bc3ec14842df58b170c3aead8",
+    "title": "Downloads Overview | Plex Support",
+    "text_characters": 7184,
+    "text_path": "M06.txt",
+    "text_sha256": "bad14b45e99d35f9cca922cd2fee3a8d19d890818a752a7e480f07bb8057d45f"
+  }
+]

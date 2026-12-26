@@ -1,0 +1,306 @@
+import Foundation
+import os
+import RevAMPedDomain
+import Testing
+@testable import LibraryStore
+@testable import MacDeviceAdapter
+
+// Host-only unit fixtures: fictional inspection, real bounded copy/registry/atomic store.
+// No MacAppModel, credentials, network, NSApplication, window, audio or AV decode.
+private actor FictionalInspector: LocalMusicInspecting {
+    func inspect(_ url: URL, control: ManagedOriginalControl) async throws -> LocalMusicInspectionResult {
+        try control.check()
+        return .init(metadata: .init(title: "Fixture", artist: "Fixture artist", album: "Fixture album"),
+                     sourceFormat: .init(codec: "fictional-unit-fixture", sampleRate: 44_100, channels: 1),
+                     decoder: .init(decodedFrames: 32, sampleRate: 44_100, channels: 1), duration: 1,
+                     artwork: nil, lyrics: nil)
+    }
+    func embedded(_ url: URL, control: ManagedOriginalControl) async throws -> (artwork: Data?, lyrics: String?) {
+        try control.check(); return (nil, nil)
+    }
+}
+
+private extension LibraryStore {
+    func useFictionalInspector() { localMusicInspector = FictionalInspector() }
+}
+
+private actor Checkpoint {
+    private var reached = false
+    private var released = false
+    private var observers: [CheckedContinuation<Void, Never>] = []
+    private var blocked: CheckedContinuation<Void, Never>?
+    func hold() async {
+        reached = true; observers.forEach { $0.resume() }; observers = []
+        if !released { await withCheckedContinuation { blocked = $0 } }
+    }
+    func wait() async { if !reached { await withCheckedContinuation { observers.append($0) } } }
+    func release() { released = true; blocked?.resume(); blocked = nil }
+}
+
+private actor DelayedReader {
+    let checkpoint: Checkpoint
+    let holdCall: Int
+    let failsAfterHold: Bool
+    var calls = 0
+    init(_ checkpoint: Checkpoint, holdCall: Int, failsAfterHold: Bool = false) {
+        self.checkpoint = checkpoint; self.holdCall = holdCall; self.failsAfterHold = failsAfterHold
+    }
+    func read(_ store: LibraryStore, _ library: DeviceLibraryID) async throws -> MacDeviceCollectionModel.StoredState {
+        calls += 1; let shouldHold = calls == holdCall
+        let state = try await MacDeviceCollectionModel.readState(store: store, library: library)
+        if shouldHold {
+            await checkpoint.hold()
+            if failsAfterHold { throw FixtureReadFailure.delayedRead }
+        }
+        return state
+    }
+}
+private enum FixtureReadFailure: Error { case delayedRead }
+
+private struct Fixture {
+    let root: URL
+    let store: LibraryStore
+    let library: DeviceLibraryID
+    let records: [LocalMusicRecord]
+    let failsWrites: OSAllocatedUnfairLock<Bool>
+    var manifest: URL { root.appendingPathComponent("library-v1.json") }
+    var tracks: [Track] { records.map(\.track) }
+    static func make() async throws -> Self {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("RevAMPed-Mac-device-unit-\(UUID())")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let fails = OSAllocatedUnfairLock(initialState: false)
+        let store = try LibraryStore(root: root, manifestWriter: { data, url in
+            if fails.withLock({ $0 }) { throw LibraryStoreError.invalidManifest }
+            try data.write(to: url, options: .atomic)
+        })
+        await store.useFictionalInspector()
+        let library = try await store.deviceLibrary()
+        let urls = try [UInt8(1), UInt8(2)].map { marker in
+            let url = root.appendingPathComponent("fixture-\(marker).audio")
+            try Data(repeating: marker, count: 64).write(to: url); return url
+        }
+        let batch = try await store.importLocalMusic(urls, into: library, batchID: UUID(), policy: .init(minimumFreeBytes: 0))
+        #expect(batch.outcomes.allSatisfy { $0.disposition == .imported })
+        return .init(root: root, store: store, library: library, records: await store.localMusic(in: library), failsWrites: fails)
+    }
+    func dispose() { try? FileManager.default.removeItem(at: root) }
+    func bytes() throws -> Data { try Data(contentsOf: manifest) }
+}
+
+@MainActor
+@Suite(.timeLimit(.minutes(1)))
+struct MacDeviceCollectionChecks {
+    @Test func canonicalOccurrencesUndoColdReopenKeepQueueAndOriginals() async throws {
+        let f = try await Fixture.make(); defer { f.dispose() }
+        let model = MacDeviceCollectionModel(store: f.store)
+        await model.activate(library: f.library, records: f.records)
+        let session = model.librarySessionID
+        let queue = QueueSnapshot(entries: [.init(track: f.tracks[0]), .init(track: f.tracks[0])], position: 0.25)
+        try await f.store.saveLocalMusicQueue(queue, in: f.library)
+        let lease = try #require(try await f.store.acquireLocalMusicPlaybackLease(for: f.records[0].id, in: f.library))
+        let original = try Data(contentsOf: lease.url)
+        let p = try #require(await model.createFromQueue([f.tracks[0], f.tracks[0], f.tracks[1]], title: " Repeats ", expectedSessionID: session))
+        let ids = p.entries.map(\.id)
+        #expect(Set(ids).count == 3 && p.entries.map(\.recordingID) == [f.records[0].id, f.records[0].id, f.records[1].id])
+        #expect(await model.append([f.tracks[1], f.tracks[1]], to: p.id, expectedSessionID: session))
+        let appended = try #require(model.playlist(p.id))
+        #expect(await model.move([appended.entries[4].id, ids[0]], in: p.id, after: ids[2], expectedSessionID: session))
+        #expect(model.playlist(p.id)?.entries.map(\.id) == [ids[1], ids[2], ids[0], appended.entries[4].id, appended.entries[3].id])
+        #expect(await model.remove([ids[1]], from: p.id, expectedSessionID: session))
+        #expect(await model.undo(p.id, expectedSessionID: session))
+        #expect(await model.undo(p.id, expectedSessionID: session))
+        #expect(model.playlist(p.id) == appended)
+        #expect(await model.delete(p.id, expectedSessionID: session))
+        #expect(model.playlist(p.id) == nil && model.undoablePlaylistIDs.contains(p.id))
+        #expect(await model.undo(p.id, expectedSessionID: session))
+        let snapshot = try #require(await model.snapshot(p.id, expectedSessionID: session))
+        #expect(snapshot.entries.map { $0.record.id } == appended.entries.map(\.recordingID))
+        let reopened = try LibraryStore(root: f.root)
+        #expect(try await reopened.devicePlaylist(p.id, in: f.library)?.playlist == appended)
+        #expect(await reopened.localMusicQueue(in: f.library) == queue)
+        #expect(try Data(contentsOf: lease.url) == original)
+        try await f.store.releasePlaybackLease(lease.id)
+    }
+
+    @Test func staleSessionMixedAndUnregisteredSelectionsNeverPartiallyCommit() async throws {
+        let f = try await Fixture.make(); defer { f.dispose() }
+        let other = try await Fixture.make(); defer { other.dispose() }
+        let model = MacDeviceCollectionModel(store: f.store)
+        await model.activate(library: f.library, records: f.records)
+        let old = model.librarySessionID
+        model.deactivate(); await model.activate(library: f.library, records: f.records)
+        let bytes = try f.bytes()
+        #expect(await model.create(title: "Stale", tracks: f.tracks, expectedSessionID: old) == nil)
+        #expect(await model.create(title: "Mixed", tracks: [f.tracks[0], other.tracks[0]]) == nil)
+        let unknown = Track(id: .init(account: "unit-person", server: "unit-server", library: "unit-library", key: "missing"), title: "Unknown", artist: "Fixture", album: "Fixture")
+        #expect(await model.create(title: "Unknown", tracks: [f.tracks[0], unknown]) == nil)
+        #expect(try f.bytes() == bytes && model.playlists.isEmpty)
+        #expect(model.error?.contains(f.root.path) != true)
+    }
+
+    @Test func delayedReadCannotRepopulateAfterDeactivateOrABA() async throws {
+        let f = try await Fixture.make(); defer { f.dispose() }
+        let other = try await Fixture.make(); defer { other.dispose() }
+        let p = try await f.store.createDevicePlaylist(title: "A", in: f.library)
+        let gate = Checkpoint(), reader = DelayedReader(gate, holdCall: 1)
+        let model = MacDeviceCollectionModel(store: f.store, stateReader: { store, library in try await reader.read(store, library) })
+        let pending = Task { await model.activate(library: f.library, records: f.records) }
+        await gate.wait(); let stale = model.librarySessionID
+        model.deactivate()
+        #expect(model.libraryID == nil && model.playlists.isEmpty && !model.isLoading)
+        model.configure(store: other.store)
+        await model.activate(library: other.library, records: other.records)
+        model.configure(store: f.store)
+        await model.activate(library: f.library, records: f.records)
+        #expect(model.librarySessionID != stale && model.playlists == [p])
+        _ = try await f.store.editDevicePlaylist(p.id, in: f.library, intent: .rename("New A"))
+        await model.refresh(records: f.records)
+        await gate.release(); await pending.value
+        #expect(model.playlists.first?.title == "New A" && !model.isLoading)
+    }
+
+    @Test func admittedDepartingEditCommitsOnlyCapturedLibraryAndRejectsABACallback() async throws {
+        let f = try await Fixture.make(); defer { f.dispose() }
+        let other = try await Fixture.make(); defer { other.dispose() }
+        let gate = Checkpoint()
+        let model = MacDeviceCollectionModel(store: f.store, beforeCommit: { await gate.hold() })
+        await model.activate(library: f.library, records: f.records)
+        let old = model.librarySessionID
+        let pending = Task { await model.create(title: "Accepted A", tracks: [f.tracks[0]], expectedSessionID: old) }
+        await gate.wait()
+        model.configure(store: other.store); await model.activate(library: other.library, records: other.records)
+        model.configure(store: f.store); await model.activate(library: f.library, records: f.records)
+        let current = model.librarySessionID
+        await gate.release()
+        #expect(await pending.value == nil)
+        #expect(model.librarySessionID == current && model.playlists.isEmpty && model.lastEditedPlaylistID == nil)
+        #expect(try await f.store.devicePlaylists(in: f.library).map(\.title) == ["Accepted A"])
+        #expect(try await other.store.devicePlaylists(in: other.library).isEmpty)
+        await model.refresh(records: f.records)
+        #expect(model.playlists.map(\.title) == ["Accepted A"])
+    }
+
+    @Test func postCommitStorageChangeRejectsLatePublication() async throws {
+        let f = try await Fixture.make(); defer { f.dispose() }
+        let other = try await Fixture.make(); defer { other.dispose() }
+        let gate = Checkpoint()
+        let model = MacDeviceCollectionModel(store: f.store, afterCommit: { await gate.hold() })
+        await model.activate(library: f.library, records: f.records)
+        let pending = Task { await model.create(title: "Already durable") }
+        await gate.wait()
+        #expect(try await f.store.devicePlaylists(in: f.library).count == 1)
+        model.configure(store: other.store); await model.activate(library: other.library, records: other.records)
+        await gate.release()
+        #expect(await pending.value == nil)
+        #expect(model.libraryID == other.library && model.playlists.isEmpty && !model.isWorking)
+    }
+
+    @Test func delayedRefreshCannotOverwriteAcceptedCanonicalEdit() async throws {
+        let f = try await Fixture.make(); defer { f.dispose() }
+        let gate = Checkpoint(), reader = DelayedReader(gate, holdCall: 2)
+        let model = MacDeviceCollectionModel(store: f.store, stateReader: { store, library in try await reader.read(store, library) })
+        await model.activate(library: f.library, records: f.records)
+        let session = model.librarySessionID
+        let refresh = Task { await model.refresh(records: f.records) }
+        await gate.wait()
+        let p = try #require(await model.create(title: "Newest", tracks: [f.tracks[0]]))
+        await gate.release(); await refresh.value
+        #expect(model.librarySessionID == session && model.playlists == [p] && !model.isLoading)
+    }
+
+    @Test(arguments: [false, true])
+    func cancelledStandaloneRefreshCannotPublishStateOrError(failsRead: Bool) async throws {
+        let f = try await Fixture.make(); defer { f.dispose() }
+        let gate = Checkpoint(), reader = DelayedReader(gate, holdCall: 2, failsAfterHold: failsRead)
+        let model = MacDeviceCollectionModel(store: f.store, stateReader: { store, library in try await reader.read(store, library) })
+        await model.activate(library: f.library, records: f.records)
+        let p = try await f.store.createDevicePlaylist(title: "Captured cancelled read", in: f.library)
+        let refresh = Task { await model.refresh(records: f.records) }
+        await gate.wait(); refresh.cancel(); await gate.release(); await refresh.value
+        #expect(model.playlists.isEmpty && model.journal.isEmpty && model.error == nil && !model.isLoading)
+        #expect(model.canEdit)
+        #expect(try await f.store.devicePlaylists(in: f.library) == [p])
+    }
+
+    @Test func refreshPreservesAcceptedEditAndRejectsSimultaneousMutation() async throws {
+        let f = try await Fixture.make(); defer { f.dispose() }
+        let gate = Checkpoint()
+        let model = MacDeviceCollectionModel(store: f.store, beforeCommit: { await gate.hold() })
+        await model.activate(library: f.library, records: f.records)
+        let session = model.librarySessionID
+        let pending = Task { await model.create(title: "Accepted", tracks: [f.tracks[0]]) }
+        await gate.wait()
+        await model.refresh(records: [f.records[1]])
+        #expect(model.librarySessionID == session && model.isWorking && !model.canEdit)
+        #expect(await model.create(title: "Concurrent", tracks: [f.tracks[1]]) == nil)
+        await gate.release(); let p = try #require(await pending.value)
+        #expect(model.playlists == [p] && model.canEdit)
+        #expect(await model.append([f.tracks[0]], to: p.id) == false)
+        #expect(await model.append([f.tracks[1]], to: p.id))
+        #expect(model.playlist(p.id)?.entries.map(\.recordingID) == [f.records[0].id, f.records[1].id])
+    }
+
+    @Test func failedAtomicWritePreservesVisibleAndDurableStateThenRecovers() async throws {
+        let f = try await Fixture.make(); defer { f.dispose() }
+        let model = MacDeviceCollectionModel(store: f.store)
+        await model.activate(library: f.library, records: f.records)
+        let p = try #require(await model.create(title: "Protected", tracks: f.tracks))
+        let bytes = try f.bytes(), journal = model.journal
+        f.failsWrites.withLock { $0 = true }
+        #expect(await model.rename(p.id, title: "Must fail") == false)
+        #expect(model.playlists == [p] && model.journal == journal && !model.isWorking)
+        #expect(try f.bytes() == bytes && model.error != nil && model.error?.contains(f.root.path) != true)
+        f.failsWrites.withLock { $0 = false }
+        #expect(await model.rename(p.id, title: "Recovered"))
+        #expect(model.playlists.first?.title == "Recovered" && model.error == nil)
+    }
+
+    @Test func backupRevalidatesCurrentRegistryAndNeverPartiallyImports() async throws {
+        let f = try await Fixture.make(); defer { f.dispose() }
+        let model = MacDeviceCollectionModel(store: f.store)
+        await model.activate(library: f.library, records: f.records)
+        let p = try #require(await model.create(title: "Backup", tracks: [f.tracks[0], f.tracks[0]]))
+        let data = try #require(await model.export(p.id))
+        #expect(await model.previewImport(data)?.unresolvedCount == 0)
+        let imported = try #require(await model.importBackup(data, title: "Restored"))
+        #expect(imported.entries.map(\.recordingID) == p.entries.map(\.recordingID))
+        #expect(Set(imported.entries.map(\.id)).isDisjoint(with: Set(p.entries.map(\.id))))
+        try await f.store.removeLocalMusic(f.records[0].id, in: f.library)
+        let before = try f.bytes()
+        #expect(await model.importBackup(data) == nil)
+        #expect(try f.bytes() == before && model.playlists.count == 2)
+        #expect(await model.previewImport(data)?.unresolvedCount == 2)
+    }
+
+    @Test func absentStorageInvalidCatalogAndAbsentUndoRemainTruthful() async throws {
+        let f = try await Fixture.make(); defer { f.dispose() }
+        let other = try await Fixture.make(); defer { other.dispose() }
+        let model = MacDeviceCollectionModel(store: nil)
+        await model.activate(library: f.library, records: f.records)
+        #expect(!model.canEdit && model.error != nil)
+        #expect(await model.create(title: "Unavailable") == nil)
+        model.configure(store: f.store)
+        await model.activate(library: f.library, records: f.records + other.records)
+        #expect(!model.canEdit && model.error != nil)
+        await model.refresh(records: f.records)
+        #expect(model.canEdit && model.error == nil)
+        let foreignID = DevicePlaylistID(libraryID: other.library, rawValue: UUID())
+        let missing = DevicePlaylistID(libraryID: f.library, rawValue: UUID())
+        let bytes = try f.bytes()
+        #expect(await model.undo(missing) == false)
+        #expect(await model.delete(foreignID) == false)
+        #expect(try f.bytes() == bytes)
+    }
+
+    @Test func cancelledBeforeAdmissionDoesNotCreateDurableEdit() async throws {
+        let f = try await Fixture.make(); defer { f.dispose() }
+        let model = MacDeviceCollectionModel(store: f.store)
+        await model.activate(library: f.library, records: f.records)
+        let gate = Checkpoint(), bytes = try f.bytes()
+        let pending = Task { await gate.hold(); return await model.create(title: "Cancelled") }
+        await gate.wait(); pending.cancel(); await gate.release()
+        #expect(await pending.value == nil)
+        #expect(try f.bytes() == bytes)
+        #expect(model.playlists.isEmpty && !model.isWorking)
+    }
+}

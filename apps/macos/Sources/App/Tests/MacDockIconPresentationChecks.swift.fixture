@@ -1,0 +1,154 @@
+import AppKit
+import CoreGraphics
+import DesignSystem
+import Foundation
+import ImageIO
+import Testing
+@testable import NativeIconControllers
+
+@MainActor
+struct MacDockIconPresentationChecks {
+    private struct Raster {
+        let width: Int
+        let height: Int
+        let bytes: [UInt8]
+        func rgba(_ x: Int, _ y: Int) -> [UInt8] {
+            let offset = (y * width + x) * 4
+            return Array(bytes[offset..<(offset + 4)])
+        }
+    }
+
+    private func raster(_ image: CGImage) throws -> Raster {
+        let space = try #require(CGColorSpace(name: CGColorSpace.sRGB))
+        let context = try #require(CGContext(data: nil, width: image.width, height: image.height,
+            bitsPerComponent: 8, bytesPerRow: image.width * 4, space: space,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue))
+        context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        let data = try #require(context.data)
+        return Raster(width: image.width, height: image.height,
+            bytes: Array(UnsafeBufferPointer(start: data.assumingMemoryBound(to: UInt8.self), count: image.width * image.height * 4)))
+    }
+
+    private func image(width: Int, height: Int, quadrants: Bool = false) throws -> CGImage {
+        let space = try #require(CGColorSpace(name: CGColorSpace.sRGB))
+        let context = try #require(CGContext(data: nil, width: width, height: height,
+            bitsPerComponent: 8, bytesPerRow: width * 4, space: space,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue))
+        context.clear(CGRect(x: 0, y: 0, width: width, height: height))
+        if quadrants {
+            let regions: [(CGRect, [CGFloat])] = [
+                (CGRect(x: 0, y: 0, width: width / 2, height: height / 2), [1.0, 0, 0, 1]),
+                (CGRect(x: width / 2, y: 0, width: width / 2, height: height / 2), [0.0, 1, 0, 1]),
+                (CGRect(x: 0, y: height / 2, width: width / 2, height: height / 2), [0.0, 0, 1, 1]),
+                (CGRect(x: width / 2, y: height / 2, width: width / 2, height: height / 2), [1.0, 1, 0, 1])
+            ]
+            for (rect, components) in regions {
+                context.setFillColor(try #require(CGColor(colorSpace: space, components: components)))
+                context.fill(rect)
+            }
+        } else {
+            context.setFillColor(try #require(CGColor(colorSpace: space, components: [0.25, 0.5, 0.75, 1])))
+            context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        }
+        return try #require(context.makeImage())
+    }
+
+    @Test func transparentExteriorAndRoundedCornersRetainVisibleUnmodifiedCenter() throws {
+        let original = try image(width: 256, height: 256)
+        let output = try #require(MacAppIconController.Native.roundedDockImage(from: original))
+        #expect(output.width == 1_024 && output.height == 1_024)
+        let pixels = try raster(output), source = try raster(original)
+        #expect(source.rgba(128, 128)[3] == 255)
+        #expect(pixels.rgba(512, 512) == source.rgba(128, 128))
+        for (x, y) in [(0, 0), (1_023, 0), (0, 1_023), (1_023, 1_023), (512, 50), (50, 512), (110, 110), (913, 913)] {
+            #expect(pixels.rgba(x, y)[3] == 0)
+        }
+        for (x, y) in [(512, 120), (120, 512), (512, 903), (903, 512)] {
+            #expect(pixels.rgba(x, y) == source.rgba(128, 128))
+        }
+        let alphas = pixels.bytes.enumerated().filter { $0.offset % 4 == 3 }.map(\.element)
+        #expect(alphas.contains { $0 > 0 && $0 < 255 }) // Native antialiasing, rather than a jagged binary mask.
+    }
+
+    @Test func wholeImageIsUniformlyPlacedWithoutRotationRecoloringOrQuadrantLoss() throws {
+        let original = try image(width: 256, height: 256, quadrants: true)
+        let output = try #require(MacAppIconController.Native.roundedDockImage(from: original))
+        let source = try raster(original), pixels = try raster(output)
+        for (sourceX, sourceY, outputX, outputY) in [(64, 64, 300, 300), (192, 64, 724, 300), (64, 192, 300, 724), (192, 192, 724, 724)] {
+            #expect(pixels.rgba(outputX, outputY) == source.rgba(sourceX, sourceY))
+        }
+    }
+
+    @Test func oversizedAndNonSquareImagesAreRejectedBeforePresentation() throws {
+        #expect(MacAppIconController.Native.roundedDockImage(from: try image(width: 1_025, height: 1_025)) == nil)
+        #expect(MacAppIconController.Native.roundedDockImage(from: try image(width: 128, height: 64)) == nil)
+    }
+
+    @Test(arguments: PrismAppIconChoice.allCases.filter { $0 != .prismPulse })
+    func everyActualBundledAlternateHasTransparentRoundedPresentationAndOpaqueCenter(choice: PrismAppIconChoice) throws {
+        let name = try #require(choice.dockIconResourceName)
+        let url = try #require(Bundle.module.url(forResource: name, withExtension: "icns"))
+        let native = try #require(MacAppIconController.Native.dockPresentationImage(at: url))
+        #expect(native.size == NSSize(width: 1_024, height: 1_024) && native.isValid)
+        let output = try #require(native.cgImage(forProposedRect: nil, context: nil, hints: nil))
+        let pixels = try raster(output)
+        #expect(pixels.width == 1_024 && pixels.height == 1_024)
+        #expect(pixels.rgba(0, 0)[3] == 0 && pixels.rgba(1_023, 1_023)[3] == 0)
+        #expect(pixels.rgba(110, 110)[3] == 0 && pixels.rgba(512, 512)[3] == 255)
+        let brightPixels = stride(from: 0, to: pixels.bytes.count, by: 4).filter {
+            pixels.bytes[$0 + 3] == 255 && max(pixels.bytes[$0], pixels.bytes[$0 + 1], pixels.bytes[$0 + 2]) > 128
+        }.count
+        #expect(brightPixels > 10_000) // A decoded real mark, rather than an empty or all-background tile.
+    }
+
+    @Test func malformedMissingWrongTypeDirectoryAndOversizedFilesAreRejected() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("revamped-dock-image-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let corrupt = directory.appendingPathComponent("corrupt.icns")
+        try Data([0, 1, 2, 3]).write(to: corrupt)
+        #expect(MacAppIconController.Native.dockPresentationImage(at: corrupt) == nil)
+        #expect(MacAppIconController.Native.dockPresentationImage(at: directory.appendingPathComponent("missing.icns")) == nil)
+        #expect(MacAppIconController.Native.dockPresentationImage(at: directory) == nil)
+        #expect(MacAppIconController.Native.dockPresentationImage(at: try #require(URL(string: "https://invalid.example/icon.icns"))) == nil)
+        let wrongType = directory.appendingPathComponent("wrong-type.icns")
+        let destination = try #require(CGImageDestinationCreateWithURL(wrongType as CFURL, "public.png" as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, try image(width: 16, height: 16), nil)
+        #expect(CGImageDestinationFinalize(destination))
+        #expect(MacAppIconController.Native.dockPresentationImage(at: wrongType) == nil)
+        let tooLarge = directory.appendingPathComponent("too-large.icns")
+        #expect(FileManager.default.createFile(atPath: tooLarge.path, contents: nil))
+        let file = try FileHandle(forWritingTo: tooLarge)
+        try file.truncate(atOffset: 16 * 1_024 * 1_024 + 1)
+        try file.close()
+        #expect(MacAppIconController.Native.dockPresentationImage(at: tooLarge) == nil)
+    }
+
+    @Test func actualDecodeFailureNeverPublishesOrPersistsAndAnExplicitResourceRepairCanRetry() throws {
+        let suite = "dev.revamped.dock-raster-unit.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("revamped-dock-repair-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("icon-aurora.icns")
+        try Data([0, 1, 2, 3]).write(to: url)
+        var assigned: [PrismAppIconChoice] = []
+        let native = MacAppIconController.Native(hasPreview: { _ in true }, canResolve: { _ in true }, apply: { choice in
+            if choice != .prismPulse && MacAppIconController.Native.dockPresentationImage(at: url) == nil { return false }
+            assigned.append(choice)
+            return true
+        })
+        let controller = MacAppIconController(defaults: defaults, native: native)
+        #expect(controller.applySavedChoiceAtLaunch() && controller.currentChoice == .prismPulse)
+        #expect(controller.choose(.aurora) && !controller.applyDraft())
+        #expect(controller.currentChoice == .prismPulse && controller.draftChoice == .aurora && controller.issue == .unavailableResource)
+        #expect(assigned == [.prismPulse] && defaults.object(forKey: MacAppIconController.preferenceKey) == nil)
+        let good = try #require(Bundle.module.url(forResource: "icon-aurora", withExtension: "icns"))
+        try Data(contentsOf: good).write(to: url, options: .atomic)
+        #expect(controller.applyDraft() && controller.currentChoice == .aurora && controller.issue == nil)
+        #expect(assigned == [.prismPulse, .aurora] && defaults.string(forKey: MacAppIconController.preferenceKey) == "aurora")
+        #expect(controller.choose(.prismPulse) && controller.applyDraft())
+        #expect(assigned.last == .prismPulse && defaults.string(forKey: MacAppIconController.preferenceKey) == "prism-pulse")
+    }
+}

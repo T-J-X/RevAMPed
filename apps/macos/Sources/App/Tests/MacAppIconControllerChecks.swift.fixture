@@ -1,0 +1,190 @@
+import DesignSystem
+import Foundation
+import Testing
+@testable import NativeIconControllers
+
+@MainActor
+struct MacAppIconControllerChecks {
+    @MainActor private final class Fake {
+        var previews = Set(PrismAppIconChoice.allCases)
+        var resolvable = Set(PrismAppIconChoice.allCases)
+        var failedDecode: Set<PrismAppIconChoice> = []
+        var reads = 0
+        var attempts: [PrismAppIconChoice] = []
+        var assignedNames: [String?] = []
+        var onApply: ((PrismAppIconChoice) -> Void)?
+        func native() -> MacAppIconController.Native {
+            .init(hasPreview: { self.reads += 1; return self.previews.contains($0) },
+                  canResolve: { self.reads += 1; return self.resolvable.contains($0) },
+                  apply: { choice in
+                      self.attempts.append(choice)
+                      self.onApply?(choice)
+                      guard !self.failedDecode.contains(choice) else { return false }
+                      self.assignedNames.append(choice.dockIconResourceName)
+                      return true
+                  })
+        }
+    }
+    private func preferences() throws -> (String, UserDefaults) {
+        let suite = "dev.revamped.dock-icon-unit.\(UUID().uuidString)"
+        return (suite, try #require(UserDefaults(suiteName: suite)))
+    }
+
+    @Test func constructorDoesNothingAndValidatedLaunchAppliesRecognizedPreferenceOnce() throws {
+        let (suite, defaults) = try preferences()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set("ember", forKey: MacAppIconController.preferenceKey)
+        let fake = Fake(), controller = MacAppIconController(defaults: defaults, native: fake.native())
+        #expect(fake.reads == 0 && fake.attempts.isEmpty && controller.currentChoice == nil)
+        #expect(controller.applySavedChoiceAtLaunch())
+        #expect(controller.currentChoice == .ember && controller.hasHandledLaunch)
+        #expect(fake.assignedNames == ["icon-ember"])
+        #expect(!controller.applySavedChoiceAtLaunch())
+        controller.refreshAvailability(); controller.refreshAvailability()
+        #expect(fake.attempts == [.ember])
+        controller.choose(.ember); #expect(controller.applyDraft())
+        #expect(fake.attempts == [.ember] && controller.draftChoice == nil)
+    }
+
+    @Test func everyChoiceAndResetPersistOnlyAfterSuccessfulAssignment() throws {
+        let (suite, defaults) = try preferences()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let fake = Fake(), controller = MacAppIconController(defaults: defaults, native: fake.native())
+        #expect(controller.applySavedChoiceAtLaunch())
+        for choice in PrismAppIconChoice.allCases.dropFirst() {
+            #expect(controller.choose(choice))
+            controller.refreshAvailability(); #expect(controller.canApply && controller.applyDraft())
+            #expect(controller.currentChoice == choice && controller.issue == nil)
+            #expect(defaults.string(forKey: MacAppIconController.preferenceKey) == choice.rawValue)
+            #expect(fake.assignedNames.last == .some(choice.dockIconResourceName))
+        }
+        controller.choose(.prismPulse); #expect(controller.applyDraft())
+        #expect(fake.assignedNames.last == .some(nil))
+        #expect(defaults.string(forKey: MacAppIconController.preferenceKey) == "prism-pulse")
+        #expect(fake.attempts.count == 7)
+    }
+
+    @Test func malformedSavedChoiceUsesOriginalWithoutSilentlyRewritingTheBadPreference() throws {
+        for malformed: Any in ["future-choice", 42, Data([1, 2])] {
+            let (suite, defaults) = try preferences()
+            defer { defaults.removePersistentDomain(forName: suite) }
+            defaults.set(malformed, forKey: MacAppIconController.preferenceKey)
+            let before = defaults.object(forKey: MacAppIconController.preferenceKey) as? NSObject
+            let fake = Fake(), controller = MacAppIconController(defaults: defaults, native: fake.native())
+            #expect(controller.applySavedChoiceAtLaunch())
+            #expect(controller.currentChoice == .prismPulse && controller.issue == .invalidSavedChoice)
+            #expect(fake.assignedNames == [nil])
+            #expect(defaults.object(forKey: MacAppIconController.preferenceKey) as? NSObject == before)
+            controller.choose(.prismPulse); #expect(controller.applyDraft())
+            #expect(defaults.string(forKey: MacAppIconController.preferenceKey) == "prism-pulse")
+            #expect(controller.issue == nil && fake.attempts.count == 1)
+        }
+    }
+
+    @Test func missingSavedResourceDoesNotAssignAndExplicitRepairCanRetryWithoutAnotherLaunch() throws {
+        let (suite, defaults) = try preferences()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set("pearl", forKey: MacAppIconController.preferenceKey)
+        let fake = Fake(); fake.resolvable.remove(.pearl)
+        let controller = MacAppIconController(defaults: defaults, native: fake.native())
+        controller.refreshAvailability() // The displayed surface already knows the preview exists.
+        #expect(!controller.applySavedChoiceAtLaunch())
+        #expect(controller.currentChoice == nil && controller.draftChoice == .pearl && controller.issue == .unavailableResource)
+        #expect(fake.attempts.isEmpty && defaults.string(forKey: MacAppIconController.preferenceKey) == "pearl")
+        #expect(!controller.applySavedChoiceAtLaunch() && fake.attempts.isEmpty)
+        fake.resolvable.insert(.pearl)
+        #expect(controller.applyDraft())
+        #expect(controller.currentChoice == .pearl && controller.issue == nil)
+        #expect(fake.assignedNames == ["icon-pearl"])
+    }
+
+    @Test func nativeDecodeFailurePreservesCurrentDockAndPreferenceThenExplicitRetryWorks() throws {
+        let (suite, defaults) = try preferences()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let fake = Fake(), controller = MacAppIconController(defaults: defaults, native: fake.native())
+        #expect(controller.applySavedChoiceAtLaunch())
+        controller.choose(.ember); fake.failedDecode.insert(.ember)
+        #expect(!controller.applyDraft())
+        #expect(controller.currentChoice == .prismPulse && controller.draftChoice == .ember)
+        #expect(controller.issue == .unavailableResource && defaults.object(forKey: MacAppIconController.preferenceKey) == nil)
+        #expect(fake.assignedNames == [nil])
+        fake.failedDecode.remove(.ember)
+        #expect(controller.applyDraft())
+        #expect(controller.currentChoice == .ember && fake.assignedNames == [nil, "icon-ember"])
+        #expect(defaults.string(forKey: MacAppIconController.preferenceKey) == "ember")
+    }
+
+    @Test func cancelledDraftAndMissingPreviewNeverChangeTheDock() throws {
+        let (suite, defaults) = try preferences()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let fake = Fake(), controller = MacAppIconController(defaults: defaults, native: fake.native())
+        controller.choose(.electric); #expect(controller.cancelDraft() && !controller.applyDraft())
+        controller.choose(.electric); fake.previews.remove(.electric)
+        #expect(!controller.applyDraft() && !controller.canApply && controller.issue == .unavailableResource)
+        #expect(fake.attempts.isEmpty && fake.assignedNames.isEmpty)
+        #expect(defaults.object(forKey: MacAppIconController.preferenceKey) == nil)
+    }
+
+    @Test func reentrantRapidChoiceAndLaunchCommandsCannotInterleaveASynchronousAssignment() throws {
+        let (suite, defaults) = try preferences()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let fake = Fake(), controller = MacAppIconController(defaults: defaults, native: fake.native())
+        controller.choose(.aurora)
+        fake.onApply = { _ in
+            #expect(controller.isApplying)
+            #expect(!controller.choose(.ember) && !controller.choose(.aurora))
+            #expect(!controller.cancelDraft() && !controller.applyDraft() && !controller.applySavedChoiceAtLaunch())
+        }
+        #expect(controller.applyDraft())
+        fake.onApply = nil
+        for choice in [PrismAppIconChoice.ember, .aurora] {
+            controller.choose(choice); #expect(controller.applyDraft())
+        }
+        #expect(fake.attempts == [.aurora, .ember, .aurora])
+        #expect(controller.currentChoice == .aurora && !controller.isApplying)
+        #expect(defaults.string(forKey: MacAppIconController.preferenceKey) == "aurora")
+    }
+
+    @Test func freshControllerReadsSavedChoiceButDoesNotApplyItUntilLaunchAdmission() throws {
+        let (suite, defaults) = try preferences()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let first = Fake(), controller = MacAppIconController(defaults: defaults, native: first.native())
+        controller.choose(.midnight); #expect(controller.applyDraft())
+        let second = Fake(), reopened = MacAppIconController(defaults: defaults, native: second.native())
+        reopened.refreshAvailability()
+        #expect(second.attempts.isEmpty && reopened.currentChoice == nil)
+        #expect(reopened.applySavedChoiceAtLaunch())
+        #expect(reopened.currentChoice == .midnight && second.assignedNames == ["icon-midnight"])
+    }
+
+    @Test func missingNativeICNSWithAPreviewExplainsTheDraftBeforeApply() throws {
+        let (suite, defaults) = try preferences()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let fake = Fake(); fake.resolvable.remove(.pearl)
+        let controller = MacAppIconController(defaults: defaults, native: fake.native())
+        #expect(controller.choose(.pearl))
+        #expect(controller.previewChoices.contains(.pearl) && !controller.availableChoices.contains(.pearl))
+        #expect(controller.draftChoice == .pearl && controller.issue == .unavailableResource && !controller.canApply)
+        #expect(fake.attempts.isEmpty && defaults.object(forKey: MacAppIconController.preferenceKey) == nil)
+        #expect(controller.cancelDraft() && controller.issue == nil)
+        fake.resolvable.insert(.pearl); controller.choose(.pearl)
+        #expect(controller.canApply && controller.issue == nil)
+        fake.resolvable.remove(.pearl); controller.refreshAvailability()
+        #expect(!controller.canApply && controller.issue == .unavailableResource && fake.attempts.isEmpty)
+    }
+
+    @Test func alreadyAppliedDockChoiceRemainsANoOpWhenItsResourcesAreUnavailable() throws {
+        let (suite, defaults) = try preferences()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set("aurora", forKey: MacAppIconController.preferenceKey)
+        let fake = Fake(), controller = MacAppIconController(defaults: defaults, native: fake.native())
+        #expect(controller.applySavedChoiceAtLaunch())
+        fake.resolvable.remove(.aurora); fake.previews.remove(.aurora); fake.failedDecode.insert(.aurora)
+        #expect(controller.choose(.aurora))
+        #expect(controller.currentChoice == .aurora && controller.issue == nil && controller.canApply)
+        controller.refreshAvailability()
+        #expect(controller.issue == nil && controller.applyDraft() && controller.draftChoice == nil)
+        #expect(fake.attempts == [.aurora] && fake.assignedNames == ["icon-aurora"])
+        #expect(defaults.string(forKey: MacAppIconController.preferenceKey) == "aurora")
+    }
+}

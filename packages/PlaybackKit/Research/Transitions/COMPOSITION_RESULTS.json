@@ -1,0 +1,70 @@
+{
+  "audioDSPHeaderSHA256": "718984fafedbfc24a6a9dc85d572df03c4cb5c2b85802f3ef7a65e74a1be9931",
+  "audioDSPSHA256": "61ab631f8c1f492f4c49551011eec0246faa488dc3748592a339d588f37e20a0",
+  "cases": [
+    {
+      "capturedFrames": 121037,
+      "capturedSHA256": "914e2a11c1049e33329d2f5ffcfc00854f07ce980f70bf437d3c2eb49382614d",
+      "differingSamples": 0,
+      "expectedFrames": 121037,
+      "maximumAbsoluteError": 0,
+      "name": "adjacent PCM split",
+      "passed": true,
+      "referenceSHA256": "914e2a11c1049e33329d2f5ffcfc00854f07ce980f70bf437d3c2eb49382614d",
+      "timestampDiscontinuities": 0,
+      "tolerance": 0
+    },
+    {
+      "capturedFrames": 108690,
+      "capturedSHA256": "9930e35cffee240babc644cc9731623ae0959a74ef7d91a024c2ba617cefaa16",
+      "differingSamples": 13495,
+      "expectedFrames": 108690,
+      "firstDifferentFrame": 40777,
+      "maximumAbsoluteError": 1.8753111362457275e-05,
+      "name": "two-track linear overlap",
+      "passed": false,
+      "referenceSHA256": "754e69e679b49def8c10dcebcfaa30ea0ac07ea0f8b69a3fb81017aa64ea4bf9",
+      "timestampDiscontinuities": 0,
+      "tolerance": 2e-06
+    },
+    {
+      "capturedFrames": 108690,
+      "capturedSHA256": "9930e35cffee240babc644cc9731623ae0959a74ef7d91a024c2ba617cefaa16",
+      "differingSamples": 0,
+      "expectedFrames": 108690,
+      "maximumAbsoluteError": 1.1920928955078125e-07,
+      "name": "diagnostic inferred one-frame-offset ramp, not public contract",
+      "passed": true,
+      "referenceSHA256": "691f11abf72f52ef8c9dd3890e01d5eaaf6a0658cbe8d39b3bea9e438ab1da0d",
+      "timestampDiscontinuities": 0,
+      "tolerance": 2e-06
+    }
+  ],
+  "generatedAt": "2026-09-27T05:40:52Z",
+  "limitations": [
+    "Prepared local Float32 stereo CAF only; no authenticated HTTP, compressed trim, mixed rates, or dynamic queue edits tested.",
+    "Offline AVAssetReader PCM proves composition timeline output; it does not capture hardware output or live AVPlayer boundary continuity.",
+    "Linear public AVAudioMix ramps are measured; this is not the product's proposed equal-power fade or Smart analysis.",
+    "The strict ideal linear-ramp comparison is retained even when it fails. A separate post-hoc diagnostic compares clamp((n-1)/(N-1)) at the overlap, and cannot establish a documented or portable interpolation rule.",
+    "Synchronous reader add/startReading/copyNextSampleBuffer APIs are deprecated by SDK27; isolated research only. Asset preparation and adjacent composition insertion are async.",
+    "Muted AVPlayer tap observation establishes a source hookup only, not measured EQ response during overlap or end-to-end fidelity.",
+    "iOS27.2, physical routes, complete app release qualification, cancellation, stalls, queue commands and network resource-loader lifetime remain NOT RUN. The reported macOS host did execute this isolated probe."
+  ],
+  "mutedPlayerTap": {
+    "channels": "2",
+    "formatSupported": "true",
+    "overloads": "0",
+    "processing": "true",
+    "sampleRate": "48000.0",
+    "scope": "Muted AVPlayer composition with a single postmix EQ tap; no output capture",
+    "sourceError": "0",
+    "status": "PASS"
+  },
+  "os": "Version 27.2 (Build 26B5091g)",
+  "overlapFrames": 12347,
+  "runner": "zsh packages/PlaybackKit/Research/Transitions/run_composition_probe.sh",
+  "sampleRate": 48000,
+  "sourceFile": "CompositionProbe.swift",
+  "sourceSHA256": "7e3673cf2e788e06df7b67ea14612352e80f7322d66e3f631c9f3ce24be3934e",
+  "splitFrame": 53123
+}

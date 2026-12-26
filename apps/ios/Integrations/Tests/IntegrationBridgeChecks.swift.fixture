@@ -1,0 +1,552 @@
+import Foundation
+import CryptoKit
+import LibraryStore
+import PlaybackKit
+import RevAMPedDomain
+
+@MainActor
+final class FixtureState {
+    var authorized = true
+    var queue = false
+    var currentTracks = [IntegrationTrack(id: "account-a/server-a/track-a", title: "Track A", artist: "Artist")]
+    var offline: [IntegrationTrack] = []
+    var commands: [String] = []
+    var updates = 0
+    var contextID: UUID? = UUID()
+    var catalog: MusicIntentCatalog?
+    var bootstrapCalls = 0
+}
+
+private struct CheckFailure: Error { let message: String }
+
+@MainActor
+private final class SuspensionGate {
+    private var waiter: CheckedContinuation<Void, Never>?
+    private var arrival: CheckedContinuation<Void, Never>?
+    private var hasArrived = false
+
+    func suspend() async {
+        await withCheckedContinuation { continuation in
+            waiter = continuation
+            hasArrived = true
+            arrival?.resume(); arrival = nil
+        }
+    }
+
+    func waitForArrival() async {
+        if hasArrived { return }
+        await withCheckedContinuation { arrival = $0 }
+    }
+
+    func resume() { waiter?.resume(); waiter = nil }
+}
+
+@main
+struct BridgeChecks {
+    @MainActor private static var passed: [String] = []
+
+    @MainActor private static func check(_ value: Bool, _ name: String) throws {
+        guard value else { throw CheckFailure(message: name) }
+        passed.append(name)
+        print("PASS: \(name)")
+    }
+
+    private static func record(in library: DeviceLibraryID, title: String = "Same song", filename: String = "original.flac",
+                               disc: Int? = 1, number: Int? = 1, availability: LocalMusicAvailability = .ready,
+                               originalBytes: Data = Data("CPU fixture bytes, not playable media".utf8)) -> LocalMusicRecord {
+        // Metadata/value fixture only: these bytes and decoder facts are never audio qualification.
+        .init(id: .init(libraryID: library, rawValue: UUID()), artifactID: UUID(),
+              originalSHA256: SHA256.hash(data: originalBytes).map { String(format: "%02x", $0) }.joined(),
+              bytes: Int64(originalBytes.count), displayFilename: filename,
+              metadata: .init(title: title, artist: "Fixture Artist", album: "Fixture Album", trackNumber: number,
+                              discNumber: disc, year: 2024), sourceFormat: .init(codec: "fixture"),
+              decoder: .init(decodedFrames: 1, sampleRate: 44_100, channels: 2), availability: availability)
+    }
+
+    private static func playlist(in library: DeviceLibraryID, records: [LocalMusicRecord]) -> DevicePlaylist {
+        .init(id: .init(libraryID: library, rawValue: UUID()), title: "Repeated songs",
+              entries: records.map { .init(recordingID: $0.id) })
+    }
+
+    private static func expectMusicFailure(_ body: () throws -> Void) throws {
+        do { try body(); throw CheckFailure(message: "Expected whole-selection rejection") }
+        catch is MusicIntentError { }
+    }
+
+    @MainActor private static func configuration(_ state: FixtureState) -> IntegrationBridge.Configuration {
+        .init(isAuthorized: { state.authorized }, hasQueue: { state.queue }, tracks: { state.currentTracks },
+              offlineTracks: { state.offline }, playlists: { [] }, playTrack: { state.commands.append($0) },
+              playPlaylist: { state.commands.append("legacy-playlist:" + $0) },
+              pause: { state.commands.append("pause") }, resume: { state.commands.append("resume") },
+              next: { state.commands.append("next") }, openDownloads: { state.commands.append("downloads") })
+    }
+
+    @MainActor private static func catalogChecks() async throws {
+        let library = DeviceLibraryID(rawValue: UUID())
+        let first = record(in: library, filename: "needle-original.flac", disc: 1, number: 2)
+        let second = record(in: library, disc: 1, number: 1)
+        let third = record(in: library, disc: 2, number: 1)
+        let unknown = record(in: library, title: "Unknown ordering", disc: nil, number: nil)
+        let missing = record(in: library, title: "Missing song", availability: .missing)
+        let removed = record(in: library, title: "Removed song", availability: .removed)
+        let records = [unknown, third, first, second, missing, removed]
+        let collection = playlist(in: library, records: [first, second, first])
+        let context = UUID(), session = UUID()
+        let catalog = try await MusicIntentCatalog.project(contextID: context, libraryID: library,
+            playlistSessionID: session, records: records, playlists: [collection], canSetEqualizer: true)
+        try check(catalog.contextID == context && catalog.libraryID == library && catalog.playlistSessionID == session,
+                  "catalog retains actual typed source and session")
+        try check(catalog.songs.count == 5 && !catalog.songs.contains { $0.id == MusicIntentCatalog.mediaID(removed.track.id) },
+                  "removed rows excluded; missing rows remain honest")
+        try check(catalog.songs.first { $0.id == MusicIntentCatalog.mediaID(missing.track.id) }?.isAvailable == false,
+                  "missing original is unavailable")
+        let sameTitle = catalog.songs.filter { $0.title == first.track.title }
+        try check(sameTitle.count == 3 && Set(sameTitle.map(\.id)).count == 3,
+                  "same-title recordings keep distinct scoped IDs")
+        let reversed = try MusicIntentCatalog.make(contextID: context, libraryID: library, playlistSessionID: session,
+            records: records.reversed(), playlists: [collection], canSetEqualizer: true)
+        try check(catalog.songs.map(\.id) == reversed.songs.map(\.id), "title ties use deterministic scoped ordering")
+        try check(catalog.matchingSongs(" needle-original ").map(\.id) == [MusicIntentCatalog.mediaID(first.track.id)],
+                  "query matches original filename")
+        try check(catalog.matchingSongs("fixture artist").count == 5 && catalog.matchingAlbums("fixture album").count == 1,
+                  "query matches genuine artist and album metadata")
+        let album = catalog.albums[0]
+        try check(album.tracks.map(\.id) == [missing.track.id, second.track.id, first.track.id, third.track.id, unknown.track.id],
+                  "album sorts known disc and track before unknown values")
+        let identifiers = [sameTitle[1].id, "missing-id", sameTitle[0].id, sameTitle[1].id]
+        try check(MusicIntentCatalog.hydrate(identifiers, from: catalog.songs).map(\.id) ==
+                  [sameTitle[1].id, sameTitle[0].id, sameTitle[1].id], "hydration preserves requested order and repeats")
+        let stableID = MusicIntentCatalog.mediaID(first.track.id)
+        let data = Data(base64Encoded: stableID.replacingOccurrences(of: "-", with: "+")
+            .replacingOccurrences(of: "_", with: "/") + String(repeating: "=", count: (4 - stableID.count % 4) % 4))!
+        try check(try JSONDecoder().decode(MediaID.self, from: data) == first.track.id,
+                  "saved media ID round-trips typed identity without context")
+        let playlistID = MusicIntentCatalog.playlistID(collection.id)
+        try check(try MusicIntentCatalog.decodePlaylistID(playlistID, in: library) == collection.id,
+                  "device playlist ID round-trips exact typed scope")
+        try expectMusicFailure { _ = try MusicIntentCatalog.decodePlaylistID(playlistID.uppercased(), in: library) }
+        try expectMusicFailure { _ = try MusicIntentCatalog.decodePlaylistID(playlistID, in: .init(rawValue: UUID())) }
+        try check(true, "malformed and foreign playlist IDs rejected")
+        let canonical = try MusicIntentCatalog.admittedTracks([first.track, second.track, first.track], records: records, in: library)
+        try check(canonical.map(\.id) == [first.track.id, second.track.id, first.track.id], "whole-song admission preserves repeats")
+        var staleMetadata = first.track; staleMetadata.title = "Stale presentation"
+        try check(try MusicIntentCatalog.admittedTracks([staleMetadata], records: records, in: library)[0] == first.track,
+                  "admission resolves canonical registry metadata")
+        let resolved = DevicePlaylistSnapshot(playlist: collection, entries: [first, second, first].enumerated().map {
+            .init(id: collection.entries[$0.offset].id, record: $0.element)
+        }, canUndo: true)
+        try check(try MusicIntentCatalog.admittedPlaylist(resolved, records: records, in: library).map(\.id) ==
+                  canonical.map(\.id), "canonical playlist preserves repeated occurrence order")
+        var queue = QueueSnapshot(entries: [QueueEntry(track: second.track)])
+        let before = queue
+        for rejected in [[first.track, missing.track], [first.track, removed.track],
+                         [first.track, record(in: .init(rawValue: UUID())).track], []] {
+            try expectMusicFailure {
+                let admitted = try MusicIntentCatalog.admittedTracks(rejected, records: records, in: library)
+                queue = .init(entries: admitted.map { QueueEntry(track: $0) })
+            }
+        }
+        try check(queue == before, "whole-selection failures leave caller queue untouched")
+        try expectMusicFailure { _ = try MusicIntentCatalog.make(contextID: context, libraryID: library,
+            playlistSessionID: session, records: records + [first], playlists: [], canSetEqualizer: false) }
+        try expectMusicFailure { _ = try MusicIntentCatalog.make(contextID: context, libraryID: library,
+            playlistSessionID: session, records: records + [record(in: .init(rawValue: UUID()))], playlists: [], canSetEqualizer: false) }
+        var invalid = first
+        invalid = .init(id: invalid.id, artifactID: invalid.artifactID, originalSHA256: "invalid", bytes: invalid.bytes,
+            displayFilename: invalid.displayFilename, metadata: invalid.metadata, sourceFormat: invalid.sourceFormat, decoder: invalid.decoder)
+        try expectMusicFailure { _ = try MusicIntentCatalog.admittedTracks([first.track], records: [invalid], in: library) }
+        let changedOriginal = recordWithNewArtifact(first)
+        let changedSnapshot = DevicePlaylistSnapshot(playlist: collection, entries: [changedOriginal, second, first].enumerated().map {
+            .init(id: collection.entries[$0.offset].id, record: $0.element)
+        }, canUndo: true)
+        try expectMusicFailure { _ = try MusicIntentCatalog.admittedPlaylist(changedSnapshot, records: records, in: library) }
+        let reordered = DevicePlaylistSnapshot(playlist: collection, entries: resolved.entries.reversed(), canUndo: true)
+        try expectMusicFailure { _ = try MusicIntentCatalog.admittedPlaylist(reordered, records: records, in: library) }
+        try check(true, "duplicate registry, foreign scope, corrupt record, changed artifact and reordered occurrences rejected")
+        let many = (0..<55).map { record(in: library, title: "Bounded query \($0)") }
+        let bounded = try MusicIntentCatalog.make(contextID: context, libraryID: library, playlistSessionID: session,
+            records: many, playlists: [], canSetEqualizer: false)
+        try check(bounded.matchingSongs("").count == 20 && bounded.matchingSongs("bounded query").count == 50,
+                  "suggested and searched catalog results are bounded")
+        let settings = EqualizerSettings(enabled: true, gains: [1, -2, 3, -4, 5, -6, 7, -8, 9, -10], preampDB: -5, autoHeadroom: false)
+        let bypass = MusicIntentCatalog.equalizerSettings(settings, enabled: false)
+        try check(!bypass.enabled && bypass.gains == settings.gains && bypass.preampDB == settings.preampDB &&
+                  bypass.autoHeadroom == settings.autoHeadroom &&
+                  MusicIntentCatalog.equalizerSettings(bypass, enabled: true) == settings,
+                  "equalizer enable and bypass preserve every gain and headroom control")
+        let canceled = Task { () throws -> MusicIntentCatalog in
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try MusicIntentCatalog.make(contextID: context, libraryID: library, playlistSessionID: session,
+                records: records, playlists: [], canSetEqualizer: false)
+        }
+        do { _ = try await canceled.value; throw CheckFailure(message: "Canceled projection accepted") }
+        catch is CancellationError { }
+        try check(true, "canceled actual catalog projection rejects before result")
+    }
+
+    private static func recordWithNewArtifact(_ record: LocalMusicRecord) -> LocalMusicRecord {
+        .init(id: record.id, artifactID: UUID(), originalSHA256: record.originalSHA256, bytes: record.bytes,
+              displayFilename: record.displayFilename, metadata: record.metadata, sourceFormat: record.sourceFormat,
+              decoder: record.decoder, availability: record.availability)
+    }
+
+    @MainActor private static func fenceChecks() async throws {
+        let library = DeviceLibraryID(rawValue: UUID())
+        let song = record(in: library).track
+        let entries = [QueueEntry(track: song), QueueEntry(track: song)]
+        let queue = QueueSnapshot(entries: entries, currentID: entries[0].id)
+        let context = MusicCommandContext(contextID: UUID(), profileGeneration: UUID(), accountID: nil,
+            authorizationAccountID: nil, deviceLibraryID: library, devicePlaylistSessionID: UUID(),
+            collectionSessionID: UUID(), systemPlaybackSessionID: UUID())
+        var fence = MusicIntentCommandFence()
+        let named = fence.admit(.namedTrack("song"), context: context, snapshot: queue, isShuffled: false, eligible: true)!
+        try check(named.queueEntries == entries && named.currentID == entries[0].id && named.context == context,
+                  "claim captures occurrence identities and actual source lifetimes")
+        let denied = fence.admit(.select(UUID()), context: context, snapshot: queue, isShuffled: false, eligible: false)
+        try check(denied == nil && fence.isCurrent(named), "denied action retains valid pending claim")
+        for rejected in [MusicUserCommand.seek(.nan), .seek(.infinity), .remove([]), .play(trackIDs: [], startingAtIndex: 0)] {
+            guard fence.admit(rejected, context: context, snapshot: queue, isShuffled: false, eligible: false) == nil,
+                  fence.isCurrent(named) else { throw CheckFailure(message: "Denied command retired current claim") }
+        }
+        try check(true, "denied nonfinite empty and unknown actions retain claim; model eligibility is outside CPU scope")
+        try check(!fence.didDispatch(named), "equal queue state does not prove child dispatch")
+        let sameValue = fence.admit(.shuffle(false), context: context, snapshot: queue, isShuffled: false, eligible: true)!
+        try check(sameValue.id != named.id && !fence.isCurrent(named), "accepted same-value command retires older named work")
+        let back = fence.admit(.namedTrack("song"), context: context, snapshot: queue, isShuffled: false, eligible: true)!
+        try check(back.id != named.id && !fence.recordDispatch(named), "ABA command and matching snapshot do not revive old claim")
+        try check(!fence.retire(ifCurrent: named) && fence.isCurrent(back), "old cancellation cannot retire newer claim")
+        try check(fence.recordDispatch(back) && fence.didDispatch(back), "only positive dispatch receipt marks current child dispatched")
+        let idempotent = fence.admit(.resume, context: context, snapshot: queue, isShuffled: false, eligible: true)!
+        try check(!fence.didDispatch(back) && fence.isCurrent(idempotent), "accepted idempotent resume retires older receipt")
+        let original = idempotent
+        let gate = SuspensionGate()
+        let suspended = Task { @MainActor in await gate.suspend(); return original }
+        await gate.waitForArrival()
+        let newer = fence.admit(.pause, context: context, snapshot: queue, isShuffled: false, eligible: true)!
+        gate.resume()
+        let resumed = await suspended.value
+        try check(resumed == original && !fence.recordDispatch(resumed) && fence.isCurrent(newer),
+                  "deferred child carries original claim and cannot restamp after await")
+        try check(fence.retire(ifCurrent: newer) && fence.current == nil && !fence.didDispatch(newer),
+                  "own cancellation retires only its current claim and receipt")
+    }
+
+    private struct StoreRead: Sendable {
+        let records: [LocalMusicRecord]
+        let playlists: [DevicePlaylist]
+        let snapshot: DevicePlaylistSnapshot?
+    }
+
+    private static func readStore(_ store: isolated LibraryStore, library: DeviceLibraryID,
+                                  playlist: DevicePlaylistID) throws -> StoreRead {
+        guard store.validateDeviceLibrary(library) else { throw MusicIntentError.contentUnavailable }
+        return try .init(records: store.localMusic(in: library), playlists: store.devicePlaylists(in: library),
+                         snapshot: store.devicePlaylist(playlist, in: library))
+    }
+
+    @MainActor private static func storeChecks() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("revamped-siri-cpu-\(UUID())", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let media = root.appendingPathComponent("Media", isDirectory: true)
+        try FileManager.default.createDirectory(at: media, withIntermediateDirectories: true)
+        let library = DeviceLibraryID(rawValue: UUID()), bytes = Data("CPU fixture original; audio NOT RUN".utf8)
+        let first = record(in: library, title: "Store song A", originalBytes: bytes)
+        let second = record(in: library, title: "Store song B", originalBytes: bytes)
+        let encoder = JSONEncoder()
+        func object<Value: Encodable>(_ value: Value) throws -> Any {
+            try JSONSerialization.jsonObject(with: encoder.encode(value), options: [.fragmentsAllowed])
+        }
+        let originals: [[String: Any]] = try [first, second].map { record in
+            let filename = record.artifactID.uuidString + ".fixture"
+            try bytes.write(to: media.appendingPathComponent(filename))
+            return ["artifactID": try object(record.artifactID), "recordingID": try object(record.id),
+                    "filename": filename, "sha256": record.originalSHA256, "bytes": record.bytes, "retained": true]
+        }
+        let device: [String: Any] = ["id": try object(library), "records": try object([first, second]),
+            "originals": originals, "queue": try object(QueueSnapshot()), "batches": []]
+        let manifest = try JSONSerialization.data(withJSONObject: ["version": 1, "deviceMusic": device], options: [.sortedKeys])
+        try manifest.write(to: root.appendingPathComponent("library-v1.json"))
+        let store = try LibraryStore(root: root)
+        let playlist = try await store.createDevicePlaylist(title: "Canonical repeats", recordings: [first.id, second.id, first.id], in: library)
+        let read = try await readStore(store, library: library, playlist: playlist.id)
+        try check(read.records.count == 2 && read.playlists == [playlist] && read.snapshot?.entries.count == 3,
+                  "real temporary Store resolves registry and canonical playlist in one actor visit")
+        let catalog = try await MusicIntentCatalog.project(contextID: UUID(), libraryID: library, playlistSessionID: UUID(),
+            records: read.records, playlists: read.playlists, canSetEqualizer: false)
+        try check(catalog.playlists[0].trackCount == 3 && Set(playlist.entries.map(\.id)).count == 3,
+                  "real Store repeated recordings retain separate canonical occurrences")
+        try check(try MusicIntentCatalog.admittedPlaylist(read.snapshot!, records: read.records, in: library).map(\.id) ==
+                  [first.track.id, second.track.id, first.track.id], "actual Store snapshot admits exact repeated order")
+        try FileManager.default.removeItem(at: media.appendingPathComponent(second.artifactID.uuidString + ".fixture"))
+        let unavailable = try await readStore(store, library: library, playlist: playlist.id)
+        try expectMusicFailure { _ = try MusicIntentCatalog.admittedPlaylist(unavailable.snapshot!, records: unavailable.records, in: library) }
+        try check(unavailable.snapshot?.entries[1].record.availability == .missing &&
+                  unavailable.snapshot?.playlist.entries == playlist.entries,
+                  "real Store missing original rejects whole playlist without losing occurrences")
+        do { _ = try await readStore(store, library: .init(rawValue: UUID()), playlist: playlist.id)
+            throw CheckFailure(message: "Foreign temporary Store scope accepted") }
+        catch MusicIntentError.contentUnavailable { }
+        try check(true, "real Store rejects foreign selected-library scope")
+    }
+
+    @MainActor private static func additiveBridgeChecks() async throws {
+        let library = DeviceLibraryID(rawValue: UUID()), state = FixtureState()
+        let song = record(in: library), playlist = playlist(in: library, records: [])
+        let context = state.contextID!, session = UUID()
+        state.catalog = try MusicIntentCatalog.make(contextID: context, libraryID: library, playlistSessionID: session,
+            records: [song], playlists: [playlist], canSetEqualizer: true)
+        state.queue = true
+        let bridge = IntegrationBridge()
+        var configuration = configuration(state)
+        configuration.deviceLibraryContextID = { state.contextID }
+        bridge.configure(configuration)
+        for action in [0, 1, 2, 3, 4, 5] {
+            do {
+                switch action {
+                case 0: _ = try await bridge.catalog()
+                case 1: try await bridge.playTrack(id: "song", contextID: context)
+                case 2: try await bridge.playAlbum(id: "album", contextID: context)
+                case 3: try await bridge.playPlaylist(id: "playlist", contextID: context, playlistSessionID: session)
+                case 4: try await bridge.setEqualizerEnabled(true, contextID: context)
+                default: try await bridge.previous()
+                }
+                throw CheckFailure(message: "Missing additive callback accepted")
+            } catch IntegrationError.notReady { }
+        }
+        try check(state.commands.isEmpty, "missing additive callbacks fail not-ready without legacy dispatch")
+        configuration.musicIntentCatalog = { state.catalog! }
+        configuration.playScopedTrack = { id, scope in state.commands.append("song:\(id):\(scope)") }
+        configuration.playAlbum = { id, scope in state.commands.append("album:\(id):\(scope)") }
+        configuration.playDevicePlaylist = { id, scope, playlistSession in
+            state.commands.append("playlist:\(id):\(scope):\(playlistSession)")
+        }
+        configuration.setEqualizerEnabled = { enabled, scope in state.commands.append("eq:\(enabled):\(scope)") }
+        configuration.previous = { state.commands.append("previous") }
+        bridge.configure(configuration)
+        let projected = try await bridge.catalog()
+        try check(projected.contextID == context && projected.playlistSessionID == session,
+                  "Bridge awaits genuine selected catalog callback")
+        try await bridge.playTrack(id: "song", contextID: context)
+        try await bridge.playAlbum(id: "album", contextID: context)
+        try await bridge.playPlaylist(id: "playlist", contextID: context, playlistSessionID: session)
+        try await bridge.setEqualizerEnabled(false, contextID: context)
+        try await bridge.previous()
+        try check(state.commands == ["song:song:\(context)", "album:album:\(context)",
+            "playlist:playlist:\(context):\(session)", "eq:false:\(context)", "previous"],
+            "scoped song album playlist EQ and previous dispatch preserve typed callback inputs")
+        let before = state.commands
+        do { try await bridge.playAlbum(id: "album", contextID: UUID()); throw CheckFailure(message: "Stale context accepted") }
+        catch MusicIntentError.contextChanged { }
+        do { try await bridge.playTrack(id: state.currentTracks[0].id); throw CheckFailure(message: "Device selection fell back to legacy") }
+        catch MusicIntentError.contextChanged { }
+        try check(state.commands == before, "stale scoped context and unscoped device dispatch do not reach callbacks")
+
+        let gate = SuspensionGate()
+        configuration.playAlbum = { _, _ in await gate.suspend(); state.commands.append("awaited-album") }
+        bridge.configure(configuration)
+        let pending = Task { @MainActor in try await bridge.playAlbum(id: "album", contextID: context) }
+        await gate.waitForArrival()
+        try check(!state.commands.contains("awaited-album"), "Bridge does not report before awaited callback completes")
+        state.contextID = UUID()
+        gate.resume()
+        do { try await pending.value; throw CheckFailure(message: "Context changed across callback await accepted") }
+        catch MusicIntentError.contextChanged { }
+        try check(true, "Bridge rechecks selected context after awaited callback")
+
+        state.contextID = context
+        let catalogGate = SuspensionGate()
+        configuration.musicIntentCatalog = { await catalogGate.suspend(); return state.catalog! }
+        bridge.configure(configuration)
+        let pendingCatalog = Task { @MainActor in try await bridge.catalog() }
+        await catalogGate.waitForArrival()
+        state.authorized = false
+        catalogGate.resume()
+        do { _ = try await pendingCatalog.value; throw CheckFailure(message: "Revoked catalog returned") }
+        catch IntegrationError.signInRequired { }
+        try check(true, "Bridge rechecks authorization after catalog await")
+
+        state.authorized = true
+        let replaceGate = SuspensionGate()
+        configuration.previous = { await replaceGate.suspend() }
+        bridge.configure(configuration)
+        let replaced = Task { @MainActor in try await bridge.previous() }
+        await replaceGate.waitForArrival()
+        bridge.configure(configuration)
+        replaceGate.resume()
+        do { try await replaced.value; throw CheckFailure(message: "Replaced configuration accepted") }
+        catch IntegrationError.notReady { }
+        try check(true, "Bridge rejects configuration replacement across transport await")
+
+        let cancelGate = SuspensionGate()
+        configuration.setEqualizerEnabled = { _, _ in await cancelGate.suspend() }
+        bridge.configure(configuration)
+        let canceled = Task { @MainActor in try await bridge.setEqualizerEnabled(true, contextID: context) }
+        await cancelGate.waitForArrival()
+        canceled.cancel(); cancelGate.resume()
+        do { try await canceled.value; throw CheckFailure(message: "Canceled EQ callback accepted") }
+        catch is CancellationError { }
+        try check(true, "Bridge postcallback guard rejects canceled EQ after callback returns normally")
+
+        configuration.musicIntentCatalog = {
+            try MusicIntentCatalog.make(contextID: UUID(), libraryID: library, playlistSessionID: session,
+                records: [song], playlists: [], canSetEqualizer: false)
+        }
+        bridge.configure(configuration)
+        do { _ = try await bridge.catalog(); throw CheckFailure(message: "Wrong catalog source accepted") }
+        catch MusicIntentError.contextChanged { }
+        try check(true, "Bridge rejects catalog produced for a different presentation")
+
+        let bootstrapGate = SuspensionGate()
+        configuration.ensureReady = { await bootstrapGate.suspend() }
+        bridge.configure(configuration)
+        let cold = Task { @MainActor in try await bridge.playTrack(id: "song", contextID: context) }
+        await bootstrapGate.waitForArrival()
+        cold.cancel(); bootstrapGate.resume()
+        do { try await cold.value; throw CheckFailure(message: "Canceled bootstrap dispatched") }
+        catch is CancellationError { }
+        try check(state.commands == before + ["awaited-album"], "canceled bootstrap does not dispatch scoped action")
+    }
+
+    @MainActor private static func attachedPauseChecks() async throws {
+        let state = FixtureState(), bridge = IntegrationBridge()
+        state.authorized = false
+        state.queue = true
+        var configuration = configuration(state)
+        configuration.ensureReady = {
+            state.bootstrapCalls += 1
+            throw IntegrationError.notReady
+        }
+        bridge.configure(configuration)
+        try await bridge.pause()
+        try check(state.commands == ["pause"] && state.bootstrapCalls == 0,
+                  "attached-queue Pause reaches actual callback while library readiness and authorization are unavailable")
+        configuration.ensureReady = nil
+        bridge.configure(configuration)
+        do { try await bridge.resume(); throw CheckFailure(message: "Denied Resume accepted with attached queue") }
+        catch IntegrationError.signInRequired { }
+        try check(state.commands == ["pause"], "attached Pause exception does not authorize Resume")
+        state.queue = false
+        configuration.ensureReady = {
+            state.bootstrapCalls += 1
+            state.authorized = true
+            state.queue = true
+        }
+        bridge.configure(configuration)
+        try await bridge.pause()
+        try check(state.bootstrapCalls == 1 && state.commands == ["pause", "pause"],
+                  "cold empty-queue Pause still awaits readiness before dispatch")
+        state.authorized = false
+        configuration.ensureReady = nil
+        configuration.deviceLibraryContextID = { state.contextID }
+        let gate = SuspensionGate()
+        configuration.pause = { await gate.suspend() }
+        bridge.configure(configuration)
+        let pending = Task { @MainActor in try await bridge.pause() }
+        await gate.waitForArrival()
+        state.contextID = UUID()
+        gate.resume()
+        do { try await pending.value; throw CheckFailure(message: "Changed attached Pause context accepted") }
+        catch MusicIntentError.contextChanged { }
+        try check(true, "attached Pause still rechecks source context after callback await")
+
+        let cancellationGate = SuspensionGate()
+        configuration.pause = { await cancellationGate.suspend() }
+        bridge.configure(configuration)
+        let canceled = Task { @MainActor in try await bridge.pause() }
+        await cancellationGate.waitForArrival()
+        canceled.cancel(); cancellationGate.resume()
+        do { try await canceled.value; throw CheckFailure(message: "Canceled attached Pause accepted") }
+        catch is CancellationError { }
+        try check(true, "attached Pause postcallback guard rejects cancellation without callback cooperation")
+
+        let configurationGate = SuspensionGate()
+        configuration.pause = { await configurationGate.suspend() }
+        bridge.configure(configuration)
+        let replaced = Task { @MainActor in try await bridge.pause() }
+        await configurationGate.waitForArrival()
+        bridge.configure(configuration)
+        configurationGate.resume()
+        do { try await replaced.value; throw CheckFailure(message: "Replaced attached Pause configuration accepted") }
+        catch IntegrationError.notReady { }
+        try check(true, "attached Pause postcallback guard rejects configuration replacement")
+    }
+
+    @MainActor static func main() async throws {
+        let bridge = IntegrationBridge()
+        let state = FixtureState()
+        bridge.configure(.init(
+            isAuthorized: { state.authorized }, hasQueue: { state.queue }, tracks: { state.currentTracks },
+            offlineTracks: { state.offline }, playlists: { [] },
+            playTrack: { state.commands.append($0) }, playPlaylist: { _ in },
+            pause: { state.commands.append("pause") }, resume: { state.commands.append("resume") },
+            next: { state.commands.append("next") }, openDownloads: { state.commands.append("downloads") }
+        ))
+        do {
+            try await bridge.resume()
+            fatalError("Empty queue accepted")
+        } catch IntegrationError.emptyQueue {}
+        try await bridge.playTrack(id: state.currentTracks[0].id)
+        precondition(state.commands == ["account-a/server-a/track-a"])
+        do {
+            try await bridge.playTrack(id: state.currentTracks[0].id, offlineOnly: true)
+            fatalError("Online-only track accepted by offline action")
+        } catch IntegrationError.contentUnavailable {}
+        state.offline = state.currentTracks
+        try await bridge.playTrack(id: state.currentTracks[0].id, offlineOnly: true)
+        state.queue = true
+        try await bridge.pause()
+        try await bridge.resume()
+        try await bridge.next()
+        precondition(state.commands.suffix(3) == ["pause", "resume", "next"])
+        let observer = bridge.observeLibrary { state.updates += 1 }
+        state.authorized = false
+        bridge.notifyLibraryChanged()
+        precondition(bridge.tracks.isEmpty && bridge.offlineTracks.isEmpty && !bridge.hasQueue)
+        precondition(state.updates == 1)
+        do {
+            try await bridge.playTrack(id: "account-a/server-a/track-a")
+            fatalError("Revoked account accepted")
+        } catch IntegrationError.signInRequired {}
+        state.authorized = true
+        state.currentTracks = [IntegrationTrack(id: "account-b/server-a/track-a", title: "Track A", artist: "Artist")]
+        state.offline = []
+        do {
+            try await bridge.playTrack(id: "account-a/server-a/track-a")
+            fatalError("Stale account identifier accepted")
+        } catch IntegrationError.contentUnavailable {}
+        bridge.removeObserver(observer)
+        bridge.notifyLibraryChanged()
+        precondition(state.updates == 1)
+        let coldState = FixtureState()
+        coldState.authorized = false
+        coldState.queue = false
+        let coldBridge = IntegrationBridge()
+        coldBridge.configure(.init(
+            isAuthorized: { coldState.authorized }, hasQueue: { coldState.queue }, tracks: { coldState.currentTracks },
+            offlineTracks: { [] }, playlists: { [] }, playTrack: { coldState.commands.append($0) },
+            playPlaylist: { _ in }, pause: {}, resume: { coldState.commands.append("resume") }, next: {},
+            openDownloads: { coldState.commands.append("downloads") }, ensureReady: {
+                coldState.authorized = true
+                coldState.queue = true
+            }
+        ))
+        try await coldBridge.resume()
+        precondition(coldState.commands == ["resume"])
+        coldState.authorized = false
+        try await coldBridge.openDownloads()
+        precondition(coldState.authorized && coldState.commands.last == "downloads")
+        print("PASS: empty queue, valid dispatch, offline-only validation, explicit transport commands, revocation, stale scoped identity, observer lifecycle, cold restoration before commands/navigation")
+        passed.append(contentsOf: ["legacy empty queue", "legacy valid dispatch", "legacy offline-only validation",
+            "legacy explicit transport commands", "legacy revocation", "legacy stale scoped identity",
+            "legacy observer lifecycle", "legacy cold restoration"])
+        try await catalogChecks()
+        try await fenceChecks()
+        try await storeChecks()
+        try await additiveBridgeChecks()
+        try await attachedPauseChecks()
+        let report = try JSONSerialization.data(withJSONObject: ["status": "PASS", "count": passed.count,
+            "cases": passed, "scope": "Actual helper, fence, Bridge and temporary LibraryStore CPU checks; app/model/audio/voice/native NOT RUN"],
+            options: [.sortedKeys])
+        print(String(decoding: report, as: UTF8.self))
+    }
+}

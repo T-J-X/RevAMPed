@@ -1,0 +1,159 @@
+name: RevAMPed
+options:
+  bundleIdPrefix: dev.revamped
+  deploymentTarget:
+    iOS: '27.0'
+  xcodeVersion: '27.0'
+  createIntermediateGroups: true
+configs:
+  Provisional27: debug
+  Release27_2: release
+settings:
+  base:
+    SWIFT_VERSION: '6.0'
+    SWIFT_STRICT_CONCURRENCY: complete
+    SWIFT_DEFAULT_ACTOR_ISOLATION: nonisolated
+    CLANG_ENABLE_MODULES: YES
+    CLANG_ENABLE_OBJC_ARC: YES
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    DEVELOPMENT_TEAM: ''
+    CODE_SIGN_STYLE: Automatic
+    MARKETING_VERSION: 0.1.0
+    CURRENT_PROJECT_VERSION: 1
+  configs:
+    Provisional27:
+      IPHONEOS_DEPLOYMENT_TARGET: '27.0'
+      SWIFT_ACTIVE_COMPILATION_CONDITIONS: DEBUG PROVISIONAL_27
+      ONLY_ACTIVE_ARCH: YES
+    Release27_2:
+      IPHONEOS_DEPLOYMENT_TARGET: '27.2'
+packages:
+  RevAMPedDomain:
+    path: packages/RevAMPedDomain
+  PlexKit:
+    path: packages/PlexKit
+  PlaybackKit:
+    path: packages/PlaybackKit
+  LibraryStore:
+    path: packages/LibraryStore
+  ArtworkKit:
+    path: packages/ArtworkKit
+  DesignSystem:
+    path: packages/DesignSystem
+targets:
+  RevAMPed:
+    type: application
+    platform: iOS
+    sources:
+      - path: apps/ios/Composition
+      - path: apps/ios/Authentication
+        optional: true
+        excludes: [Tests, README.md]
+      - path: apps/ios/DesignStudies
+      - path: apps/ios/Collection
+        excludes: [Tests, README.md]
+      - path: apps/ios/Features
+      - path: apps/ios/Audio
+        optional: true
+      - path: apps/ios/Downloads
+        optional: true
+      - path: apps/ios/Integrations
+        excludes: [Tests, README.md]
+      - path: apps/ios/Resources
+        excludes: [Info.plist, Widgets-Info.plist, Simulator.entitlements]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.revamped.ios
+        PRODUCT_NAME: RevAMPed
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        'CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]': apps/ios/Resources/Simulator.entitlements
+        TARGETED_DEVICE_FAMILY: '1,2'
+        INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents: YES
+    info:
+      path: apps/ios/Resources/Info.plist
+      properties:
+        CFBundleDisplayName: RevAMPed
+        LSRequiresIPhoneOS: true
+        UIBackgroundModes: [audio]
+        UILaunchScreen: {}
+        NSLocalNetworkUsageDescription: RevAMPed connects to your selected Plex server to browse and play your music.
+        CFBundleURLTypes:
+          - CFBundleURLName: dev.revamped.navigation
+            CFBundleURLSchemes: [revamped]
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: true
+          UISceneConfigurations:
+            CPTemplateApplicationSceneSessionRoleApplication:
+              - UISceneClassName: CPTemplateApplicationScene
+                UISceneConfigurationName: RevAMPed CarPlay
+                UISceneDelegateClassName: $(PRODUCT_MODULE_NAME).CarPlaySceneDelegate
+    dependencies:
+      - package: RevAMPedDomain
+      - package: PlexKit
+      - package: PlaybackKit
+      - package: LibraryStore
+      - package: ArtworkKit
+      - package: DesignSystem
+      - target: RevAMPedWidgets
+        embed: true
+  RevAMPedWidgets:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: apps/ios/Extensions/Widgets
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.revamped.ios.widgets
+        PRODUCT_NAME: RevAMPedWidgets
+        TARGETED_DEVICE_FAMILY: '1,2'
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SKIP_INSTALL: YES
+    info:
+      path: apps/ios/Resources/Widgets-Info.plist
+      properties:
+        CFBundleDisplayName: RevAMPed
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+  RevAMPedUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [apps/ios/Tests]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.revamped.ios.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: RevAMPed
+    dependencies:
+      - target: RevAMPed
+schemes:
+  RevAMPed-Provisional27:
+    build:
+      targets:
+        RevAMPed: all
+        RevAMPedWidgets: all
+    run:
+      config: Provisional27
+    test:
+      config: Provisional27
+      targets: [RevAMPedUITests]
+    archive:
+      config: Release27_2
+  RevAMPed-Release27_2:
+    build:
+      targets:
+        RevAMPed: all
+    run:
+      config: Release27_2
+    archive:
+      config: Release27_2
+
+  RevAMPed-DesignStudy:
+    build:
+      targets:
+        RevAMPed: all
+    run:
+      config: Provisional27
+      commandLineArguments:
+        --design-study: true

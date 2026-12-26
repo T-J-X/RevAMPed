@@ -1,0 +1,617 @@
+import AppKit
+import ArtworkKit
+import Darwin
+import Foundation
+import LibraryStore
+import RevAMPedDomain
+import Testing
+@testable import PlexKit
+
+// COMPILE ONLY for the worker. Root must explicitly authorize execution: the real
+// MacAppModel constructs its one native PlaybackController even with route observation off.
+// These tests never call play/resume, create a native window, use Keychain or send a URL.
+// XML, credentials, media references and HTTPS hosts below are synthetic protocol fixtures.
+private final class MacHomeFixtureCredentials: CredentialStore, @unchecked Sendable {
+    private let lock = NSLock()
+    private var bytes: Data
+    init() throws {
+        var credentials = DeviceCredentials.make()
+        credentials.accountID = "1"
+        credentials.accountToken = "synthetic-bootstrap-grant"
+        credentials.tokenExpiresAt = .distantFuture
+        credentials.requiresHomeSelection = true
+        bytes = try JSONEncoder().encode(credentials)
+    }
+    func read() throws -> Data? { lock.withLock { bytes } }
+    func write(_ data: Data) throws { lock.withLock { bytes = data } }
+    func remove() throws { lock.withLock { bytes = Data() } }
+    func bootstrapIsRetained() throws -> Bool {
+        try lock.withLock {
+            let value = try JSONDecoder().decode(DeviceCredentials.self, from: bytes)
+            return value.accountID == "1" && value.accountToken == "synthetic-bootstrap-grant"
+        }
+    }
+}
+
+private enum MacHomeFixtureOrigin: String, Codable, Sendable {
+    case setup, browse, artwork, palette, profileSwitch, teardown
+}
+
+private enum MacHomeFixtureEndpoint: String, Codable, Sendable {
+    case directory = "/api/home/users"
+    case selectFirst = "/api/home/users/1/switch"
+    case selectSecond = "/api/home/users/2/switch"
+    case verification = "/api/v2/user"
+    case resources = "/api/v2/resources"
+    case identity = "/identity"
+    case sections = "/library/sections"
+}
+
+private struct MacHomeFixtureRoute: Hashable, Sendable {
+    let scope: UUID
+    let origin: MacHomeFixtureOrigin
+    let endpoint: MacHomeFixtureEndpoint
+}
+
+private struct MacHomeFixtureContext: Sendable {
+    let scope: UUID
+    let origin: MacHomeFixtureOrigin
+    @TaskLocal static var current: Self?
+}
+
+private enum MacHomeFixtureFailure: Error, Equatable {
+    case invalidPlan, undeclaredRequest, duplicateGate, foreignGate, planNotConsumed, invalidRegistry
+}
+
+private struct MacHomeFixtureEvent: Codable, Sendable {
+    let scope: String
+    let origin: MacHomeFixtureOrigin?
+    let endpoint: MacHomeFixtureEndpoint?
+    let request: String?
+    let ordinal: Int?
+    let phase: String
+    let gate: String?
+    let status: Int?
+}
+
+private actor MacHomeFixtureGate {
+    let id = UUID()
+    private var expected: MacHomeFixtureRoute?
+    private var entered: (request: UUID, route: MacHomeFixtureRoute)?
+    private var continuation: CheckedContinuation<Void, Never>?
+    private var released = false
+    func bind(_ route: MacHomeFixtureRoute) throws {
+        guard expected == nil else { throw MacHomeFixtureFailure.duplicateGate }
+        expected = route
+    }
+    func wait(request: UUID, route: MacHomeFixtureRoute) async throws {
+        guard expected == route else { throw MacHomeFixtureFailure.foreignGate }
+        guard entered == nil, !released else { throw MacHomeFixtureFailure.duplicateGate }
+        entered = (request, route)
+        await withCheckedContinuation { continuation = $0 }
+    }
+    func isHolding(scope: UUID, origin: MacHomeFixtureOrigin, endpoint: MacHomeFixtureEndpoint) -> Bool {
+        entered?.route == .init(scope: scope, origin: origin, endpoint: endpoint) && !released
+    }
+    func release() { released = true; continuation?.resume(); continuation = nil }
+}
+
+private actor MacHomeFixtureTransport: PlexTransport {
+    struct Response: Sendable {
+        let origin: MacHomeFixtureOrigin
+        let endpoint: MacHomeFixtureEndpoint
+        var body = "[]"
+        var status = 200
+        var gate: MacHomeFixtureGate?
+        var failure: MusicError?
+    }
+    private let scope: UUID
+    private var responses: [MacHomeFixtureRoute: [Response]] = [:]
+    private var admitted: [MacHomeFixtureRoute: Int] = [:]
+    private var delivered: [MacHomeFixtureRoute: Int] = [:]
+    private let gates: [(MacHomeFixtureRoute, MacHomeFixtureGate)]
+    private var prepared = false
+    private var open = true
+    private var rejections = 0
+    private var events: [MacHomeFixtureEvent] = []
+    init(scope: UUID, responses: [Response]) throws {
+        guard !responses.isEmpty, responses.count <= 32 else { throw MacHomeFixtureFailure.invalidPlan }
+        self.scope = scope
+        var ownedGates: [(MacHomeFixtureRoute, MacHomeFixtureGate)] = []
+        var gateIDs: Set<UUID> = []
+        for response in responses {
+            let route = MacHomeFixtureRoute(scope: scope, origin: response.origin, endpoint: response.endpoint)
+            self.responses[route, default: []].append(response)
+            guard self.responses[route]!.count <= 4 else { throw MacHomeFixtureFailure.invalidPlan }
+            if let gate = response.gate {
+                guard gateIDs.insert(gate.id).inserted else { throw MacHomeFixtureFailure.duplicateGate }
+                ownedGates.append((route, gate))
+            }
+        }
+        gates = ownedGates
+    }
+    func prepare() async throws {
+        guard !prepared, open else { throw MacHomeFixtureFailure.invalidPlan }
+        for (route, gate) in gates { try await gate.bind(route) }
+        prepared = true
+    }
+    private func record(_ route: MacHomeFixtureRoute?, request: UUID? = nil, ordinal: Int? = nil,
+                        phase: String, gate: UUID? = nil, status: Int? = nil) {
+        guard events.count < 128 else { return }
+        let event = MacHomeFixtureEvent(scope: scope.uuidString.lowercased(), origin: route?.origin,
+            endpoint: route?.endpoint, request: request?.uuidString.lowercased(), ordinal: ordinal,
+            phase: phase, gate: gate?.uuidString.lowercased(), status: status)
+        events.append(event)
+    }
+    func deliveredCount(origin: MacHomeFixtureOrigin, endpoint: MacHomeFixtureEndpoint) -> Int {
+        delivered[.init(scope: scope, origin: origin, endpoint: endpoint)] ?? 0
+    }
+    func ledger() -> [MacHomeFixtureEvent] { events }
+    func send(_ request: URLRequest, maximumBytes: Int) async throws -> HTTPResult {
+        guard open else { record(nil, phase: "closed"); throw CancellationError() }
+        guard prepared, let context = MacHomeFixtureContext.current, context.scope == scope,
+              let path = request.url?.path, let endpoint = MacHomeFixtureEndpoint(rawValue: path) else {
+            rejections += 1; record(nil, phase: "undeclared"); throw MacHomeFixtureFailure.undeclaredRequest
+        }
+        let route = MacHomeFixtureRoute(scope: scope, origin: context.origin, endpoint: endpoint)
+        guard var remaining = responses[route], !remaining.isEmpty else {
+            rejections += 1; record(route, phase: "over-budget-or-undeclared"); throw MacHomeFixtureFailure.undeclaredRequest
+        }
+        let response = remaining.removeFirst()
+        responses[route] = remaining
+        let ordinal = (admitted[route] ?? 0) + 1, identity = UUID()
+        admitted[route] = ordinal
+        record(route, request: identity, ordinal: ordinal, phase: "admitted", gate: response.gate?.id)
+        if let gate = response.gate {
+            record(route, request: identity, ordinal: ordinal, phase: "gate-entering", gate: gate.id)
+            try await gate.wait(request: identity, route: route)
+        }
+        guard open, !Task.isCancelled else {
+            record(route, request: identity, ordinal: ordinal, phase: "retired-before-delivery", gate: response.gate?.id)
+            throw CancellationError()
+        }
+        delivered[route, default: 0] += 1
+        record(route, request: identity, ordinal: ordinal, phase: response.failure == nil ? "delivered" : "failure-delivered",
+               gate: response.gate?.id, status: response.failure == nil ? response.status : nil)
+        if let failure = response.failure { throw failure }
+        return HTTPResult(data: Data(response.body.utf8), status: response.status, headers: [:])
+    }
+    func verifyConsumed() throws {
+        guard rejections == 0, responses.values.allSatisfy(\.isEmpty) else { throw MacHomeFixtureFailure.planNotConsumed }
+    }
+    func close() async {
+        open = false
+        for (_, gate) in gates { await gate.release() }
+    }
+}
+
+/// Registration precedes every suspension and native model/Store allocation.
+/// Final removal belongs to the root wrapper after the exact process/group is reaped.
+@MainActor
+private final class MacHomeFixtureScope {
+    let id = UUID()
+    let root: URL
+    let suite: String
+    private let registration: URL
+    private let runID: String
+    var transport: MacHomeFixtureTransport?
+    var client: PlexClient?
+    var model: MacAppModel?
+    var tasks: [Task<NSImage?, Never>] = []
+    init() throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["REVAMPED_APP_MODEL_FIXTURE_EXECUTION"] == "1",
+              let run = environment["REVAMPED_HOME_LOCK_RUN_ID"], let runUUID = UUID(uuidString: run),
+              run == runUUID.uuidString.lowercased(),
+              let directory = environment["REVAMPED_HOME_LOCK_SCOPE_DIRECTORY"] else { throw MacHomeFixtureFailure.invalidRegistry }
+        let registry = URL(filePath: directory, directoryHint: .isDirectory).standardizedFileURL
+        let receipt = registry.deletingLastPathComponent()
+        guard registry.path == registry.resolvingSymlinksInPath().path,
+              registry.lastPathComponent == "fixture-scopes", receipt.lastPathComponent == "run-" + run,
+              receipt.deletingLastPathComponent().lastPathComponent == "root-runtime" else { throw MacHomeFixtureFailure.invalidRegistry }
+        for url in [registry, receipt] {
+            let values = try url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+            guard values.isDirectory == true, values.isSymbolicLink != true else { throw MacHomeFixtureFailure.invalidRegistry }
+        }
+        let admissionURL = receipt.appending(path: "run.json")
+        let admissionValues = try admissionURL.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+        guard admissionValues.isRegularFile == true, admissionValues.isSymbolicLink != true else { throw MacHomeFixtureFailure.invalidRegistry }
+        let handle = try FileHandle(forReadingFrom: admissionURL)
+        defer { try? handle.close() }
+        let bytes = try handle.read(upToCount: 16_385) ?? Data()
+        guard bytes.count <= 16_384,
+              let admission = try JSONSerialization.jsonObject(with: bytes) as? [String: Any],
+              admission["schema"] as? Int == 1, admission["runID"] as? String == run,
+              admission["runnerPID"] as? Int == Int(getppid()) else { throw MacHomeFixtureFailure.invalidRegistry }
+        let scopeID = id.uuidString.lowercased()
+        guard let canonicalParent = realpath(FileManager.default.temporaryDirectory.path, nil) else {
+            throw MacHomeFixtureFailure.invalidRegistry
+        }
+        defer { free(canonicalParent) }
+        let parent = URL(filePath: String(cString: canonicalParent), directoryHint: .isDirectory)
+        root = parent.appending(path: "MacHomeLock-" + scopeID, directoryHint: .isDirectory)
+        suite = "MacHomeLockChecks." + scopeID
+        guard admission["temporaryParent"] as? String == parent.path else { throw MacHomeFixtureFailure.invalidRegistry }
+        runID = run
+        registration = registry.appending(path: "scope-" + scopeID + ".json")
+        let record: [String: Any] = ["schema": 1, "runID": run, "pid": Int(ProcessInfo.processInfo.processIdentifier),
+            "scopeID": scopeID, "temporaryParent": parent.path, "root": root.path, "defaultsSuite": suite]
+        let registrationBytes = try JSONSerialization.data(withJSONObject: record, options: [.sortedKeys])
+        try registrationBytes.write(to: registration, options: .withoutOverwriting)
+        // Exclusive creation and the matching marker let root reject preexisting or substituted scopes.
+        guard mkdir(root.path, 0o700) == 0 else { throw MacHomeFixtureFailure.invalidRegistry }
+        try registrationBytes.write(to: root.appending(path: "fixture-owner.json"), options: .withoutOverwriting)
+    }
+    func clean() async {
+        await transport?.close()
+        for task in tasks { task.cancel() }
+        for task in tasks { _ = await task.value }
+        if let model {
+            model.cancelConnection()
+            await MacHomeFixtureContext.$current.withValue(.init(scope: id, origin: .teardown)) {
+                if !model.showProfilePicker { await model.presentProfilePicker() }
+                await model.cancelProfileSelection(expectedPresentationID: model.profilePickerPresentationID)
+            }
+        }
+        if let client {
+            do { try await client.signOut() }
+            catch { Issue.record("Injected fixture Client teardown failed") }
+        }
+        do {
+            let ledger = await transport?.ledger() ?? []
+            let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
+            for event in ledger {
+                print("REVAMPED_CONTROLLED_HOME_EVENT " + String(decoding: try encoder.encode(event), as: UTF8.self))
+            }
+            let record: [String: Any] = ["schema": 1, "runID": runID, "pid": Int(ProcessInfo.processInfo.processIdentifier),
+                "scopeID": id.uuidString.lowercased(), "publicTeardownCompleted": true,
+                "explicitTasksJoined": tasks.count, "privateQueueSaveTaskJoined": false]
+            try JSONSerialization.data(withJSONObject: record, options: [.sortedKeys]).write(
+                to: registration.deletingPathExtension().appendingPathExtension("teardown.json"), options: .withoutOverwriting)
+        } catch { Issue.record("Fixture teardown receipt could not be recorded") }
+    }
+}
+
+private let macHomeFixtureDirectory = #"<MediaContainer size="2"><User id="1" title="Fixture person" protected="0" admin="1" restricted="0"/><User id="2" title="Other fixture person" protected="0" admin="0" restricted="0"/></MediaContainer>"#
+private let macHomeFixtureResources = #"[{"clientIdentifier":"fixture-server","name":"Fixture server","provides":"server","accessToken":"synthetic-server-grant","connections":[{"uri":"https://music.example.test:32400","local":true,"relay":false}]}]"#
+
+@MainActor
+private func withMacHomeFixtureLifetime<Value>(setup: () async throws -> Value,
+                                               body: (Value) async throws -> Void,
+                                               teardown: () async -> Void) async throws {
+    do {
+        let value = try await setup()
+        try await body(value)
+        await teardown()
+    } catch {
+        await teardown()
+        throw error
+    }
+}
+
+@Suite(.serialized) @MainActor
+struct MacHomeProfileLockChecks {
+    @MainActor private struct Fixture {
+        let owner: MacHomeFixtureScope
+        let root: URL
+        let defaults: UserDefaults
+        let suite: String
+        let credentials: MacHomeFixtureCredentials
+        let transport: MacHomeFixtureTransport
+        let client: PlexClient
+        let store: LibraryStore
+        let model: MacAppModel
+        let track: Track
+        let queue: QueueSnapshot
+        func withOrigin<Value>(_ origin: MacHomeFixtureOrigin, operation: () async throws -> Value) async rethrows -> Value {
+            try await MacHomeFixtureContext.$current.withValue(.init(scope: owner.id, origin: origin)) {
+                try await operation()
+            }
+        }
+    }
+
+    private func waitUntil(_ condition: @MainActor () async -> Bool) async throws {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while ContinuousClock.now < deadline {
+            if await condition() { return }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        Issue.record("Timed out waiting for the actual model fixture state")
+        throw CancellationError()
+    }
+
+    private func withFixture(_ tail: [MacHomeFixtureTransport.Response], artwork: Bool = false,
+                             body: (Fixture) async throws -> Void) async throws {
+        let owner = try MacHomeFixtureScope()
+        try await withMacHomeFixtureLifetime {
+            try await MacHomeFixtureContext.$current.withValue(.init(scope: owner.id, origin: .setup)) {
+                try await fixture(tail, owner: owner, artwork: artwork)
+            }
+        } body: { value in
+            try await body(value)
+            try await value.transport.verifyConsumed()
+        } teardown: {
+            await owner.clean()
+        }
+    }
+
+    private func fixture(_ tail: [MacHomeFixtureTransport.Response], owner: MacHomeFixtureScope, artwork: Bool) async throws -> Fixture {
+        let root = owner.root, suite = owner.suite
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        let store = try LibraryStore(root: root)
+        let track = Track(id: .init(account: "1", server: "fixture-server", library: "7", key: "123"),
+            title: "Synthetic protocol recording", artist: "Fixture", album: "Fixture", duration: 180,
+            artworkPath: "/library/metadata/123/thumb/1",
+            parts: [.init(id: "1", path: "/library/parts/1/file.wav")])
+        let entries = [QueueEntry(track: track), QueueEntry(track: track)]
+        let queue = QueueSnapshot(entries: entries, currentID: entries[1].id, position: 11)
+        try await store.saveQueue(queue, account: "1")
+        let credentials = try MacHomeFixtureCredentials()
+        let setupResources = artwork ? 2 : 1
+        let transport = try MacHomeFixtureTransport(scope: owner.id, responses: [
+            .init(origin: .setup, endpoint: .directory, body: macHomeFixtureDirectory),
+            .init(origin: .setup, endpoint: .selectFirst, body: #"<user id="1" authenticationToken="synthetic-selected-grant"/>"#),
+            .init(origin: .setup, endpoint: .verification, body: #"{"id":1,"username":"Fixture person"}"#)
+        ] + (0..<setupResources).map { _ in .init(origin: .setup, endpoint: .resources) } + tail)
+        owner.transport = transport
+        try await transport.prepare()
+        let client = PlexClient(transport: transport, credentialStore: credentials)
+        owner.client = client
+        _ = try await client.homeMembers()
+        _ = try await client.selectHomeMember(id: "1")
+        let artStore = artwork ? ArtworkStore(root: root.appending(path: "FixtureArtwork")) : nil
+        let model = MacAppModel(visualizerDefaults: defaults, store: store, observesAudioOutput: false,
+                                plexClient: client, artworkStore: artStore)
+        owner.model = model
+        model.connect()
+        try await waitUntil {
+            let delivered = await transport.deliveredCount(origin: .setup, endpoint: .resources)
+            return model.signedIn && !model.isBusy && !model.isRestoringAccount && delivered == setupResources
+        }
+        #expect(model.currentProfileID == "1" && model.canPlay(track))
+        #expect(model.transport.queueEntries == queue.entries)
+        #expect(!model.transport.isPlaying && model.outputRouting == nil)
+        return Fixture(owner: owner, root: root, defaults: defaults, suite: suite, credentials: credentials,
+            transport: transport, client: client, store: store, model: model, track: track, queue: queue)
+    }
+
+    private func expectRetiredProfile(_ f: Fixture) async throws {
+        try await waitUntil { f.model.showProfilePicker && !f.model.isLoadingHomeProfiles && !f.model.homeProfiles.isEmpty }
+        #expect(f.model.isHomeProfileLocked && !f.model.signedIn && !f.model.canUseSelectedLibrary)
+        #expect(f.model.currentProfileID == nil && !f.model.canPlay(f.track))
+        #expect(f.model.transport.queueEntries.isEmpty && f.model.transport.currentTrack == nil)
+        #expect(f.model.tracks.isEmpty && f.model.downloadedTracks.isEmpty && f.model.selectedPalette == nil)
+        #expect(f.model.visualizerPreferences.scopeID == nil && f.model.lyrics.document == nil)
+        #expect(try f.credentials.bootstrapIsRetained())
+        #expect(try await f.client.homeSelectionRequired())
+        #expect(await f.store.queue(account: "1") == f.queue)
+    }
+
+    @Test(arguments: [401, 498])
+    func selectedResourceRejectionRetiresProfileAndPreservesPausedOccurrences(status: Int) async throws {
+        try await withFixture([
+            .init(origin: .browse, endpoint: .resources, status: status),
+            .init(origin: .browse, endpoint: .directory, body: macHomeFixtureDirectory)
+        ]) { f in
+            await f.withOrigin(.browse) { f.model.refresh() }
+            try await expectRetiredProfile(f)
+        }
+    }
+
+    @Test func ordinaryOfflineFailurePreservesVerifiedProfileAndQueue() async throws {
+        try await withFixture([.init(origin: .browse, endpoint: .resources, failure: .serverUnavailable)]) { f in
+            await f.withOrigin(.browse) { f.model.refresh() }
+            try await waitUntil { !f.model.isBusy && f.model.message != nil }
+            #expect(f.model.signedIn && f.model.canPlay(f.track) && !f.model.isHomeProfileLocked)
+            #expect(!f.model.showProfilePicker && f.model.currentProfileID == "1")
+            #expect(f.model.transport.queueEntries == f.queue.entries && f.model.transport.position == 11)
+            #expect(!(try await f.client.homeSelectionRequired()))
+        }
+    }
+
+    @Test func genuinePMSPermissionRejectionKeepsSelectedAccount() async throws {
+        try await withFixture([
+            .init(origin: .browse, endpoint: .resources, body: macHomeFixtureResources),
+            .init(origin: .browse, endpoint: .identity, body: #"{"MediaContainer":{"machineIdentifier":"fixture-server","version":"fixture"}}"#),
+            .init(origin: .browse, endpoint: .sections, body: "{}", status: 401),
+            .init(origin: .browse, endpoint: .resources, body: macHomeFixtureResources),
+            .init(origin: .browse, endpoint: .sections, body: "{}", status: 401)
+        ]) { f in
+            await f.withOrigin(.browse) { f.model.refresh() }
+            try await waitUntil { !f.model.isBusy && f.model.message != nil }
+            #expect(f.model.signedIn && f.model.canPlay(f.track) && !f.model.isHomeProfileLocked)
+            #expect(!f.model.showProfilePicker)
+            #expect(!(try await f.client.homeSelectionRequired()))
+            #expect(f.model.transport.queueEntries == f.queue.entries)
+        }
+    }
+
+    @Test func artworkReadLockSurvivesAnObsoleteBrowseOperationLifetime() async throws {
+        let gate = MacHomeFixtureGate()
+        try await withFixture([
+            .init(origin: .artwork, endpoint: .resources, status: 401, gate: gate),
+            .init(origin: .browse, endpoint: .resources),
+            .init(origin: .artwork, endpoint: .directory, body: macHomeFixtureDirectory)
+        ], artwork: true) { f in
+            let art = Task { await f.withOrigin(.artwork) { await f.model.artwork(for: f.track, maxDimension: 160) } }
+            f.owner.tasks.append(art)
+            try await waitUntil { await gate.isHolding(scope: f.owner.id, origin: .artwork, endpoint: .resources) }
+            await f.withOrigin(.browse) { f.model.refresh() }
+            try await waitUntil {
+                let delivered = await f.transport.deliveredCount(origin: .browse, endpoint: .resources)
+                return !f.model.isBusy && delivered == 1
+            }
+            await gate.release()
+            #expect(await art.value == nil)
+            try await expectRetiredProfile(f)
+        }
+    }
+
+    @Test func lateArtworkResourceLockCannotRetireNewDeviceLibrary() async throws {
+        let gate = MacHomeFixtureGate()
+        try await withFixture([.init(origin: .artwork, endpoint: .resources, status: 401, gate: gate)], artwork: true) { f in
+            let art = Task { await f.withOrigin(.artwork) { await f.model.artwork(for: f.track, maxDimension: 160) } }
+            f.owner.tasks.append(art)
+            try await waitUntil { await gate.isHolding(scope: f.owner.id, origin: .artwork, endpoint: .resources) }
+            await f.withOrigin(.profileSwitch) { await f.model.selectDeviceLibrary() }
+            let library = try #require(f.model.deviceLibraryID)
+            let presentation = f.model.libraryPresentationID
+            await gate.release()
+            _ = await art.value
+            #expect(f.model.deviceLibraryID == library && f.model.libraryPresentationID == presentation)
+            #expect(f.model.canUseSelectedLibrary && !f.model.showProfilePicker && !f.model.signedIn)
+            #expect(await f.store.queue(account: "1") == f.queue)
+        }
+    }
+
+    @Test func lateOldPersonArtworkCannotRetireNewlyVerifiedPerson() async throws {
+        let gate = MacHomeFixtureGate()
+        try await withFixture([
+            .init(origin: .artwork, endpoint: .resources, status: 401, gate: gate),
+            .init(origin: .profileSwitch, endpoint: .directory, body: macHomeFixtureDirectory),
+            .init(origin: .profileSwitch, endpoint: .selectSecond, body: #"<user id="2" authenticationToken="synthetic-new-selected-grant"/>"#),
+            .init(origin: .profileSwitch, endpoint: .verification, body: #"{"id":2,"username":"Other fixture person"}"#),
+            .init(origin: .profileSwitch, endpoint: .resources)
+        ], artwork: true) { f in
+            let art = Task { await f.withOrigin(.artwork) { await f.model.artwork(for: f.track, maxDimension: 160) } }
+            f.owner.tasks.append(art)
+            try await waitUntil { await gate.isHolding(scope: f.owner.id, origin: .artwork, endpoint: .resources) }
+            try await f.withOrigin(.profileSwitch) {
+                await f.model.presentProfilePicker()
+                try await f.model.selectHomeProfile(id: "2")
+                try await waitUntil { !f.model.isBusy && f.model.currentProfileID == "2" }
+            }
+            let presentation = f.model.libraryPresentationID
+            await gate.release()
+            _ = await art.value
+            #expect(f.model.signedIn && !f.model.isHomeProfileLocked && !f.model.showProfilePicker)
+            #expect(f.model.currentProfileID == "2" && f.model.libraryPresentationID == presentation)
+            #expect(await f.client.activeProfileSession()?.profileID == "2")
+            #expect(!(try await f.client.homeSelectionRequired()))
+        }
+    }
+
+    @Test func paletteRequestPropagatesTypedHomeLock() async throws {
+        try await withFixture([
+            .init(origin: .palette, endpoint: .resources, status: 401),
+            .init(origin: .palette, endpoint: .directory, body: macHomeFixtureDirectory)
+        ], artwork: true) { f in
+            await f.withOrigin(.palette) { await f.model.selectAtmosphere(for: f.track) }
+            try await expectRetiredProfile(f)
+        }
+    }
+}
+
+/// Worker-safe CPU controls only; root's native entry filters the seven model functions above.
+@Suite(.serialized) @MainActor
+struct MacHomeFixtureInfrastructureChecks {
+    private func request(_ endpoint: MacHomeFixtureEndpoint) -> URLRequest {
+        URLRequest(url: URL(string: "https://fixture.example.test" + endpoint.rawValue)!)
+    }
+    private func send(_ transport: MacHomeFixtureTransport, scope: UUID, origin: MacHomeFixtureOrigin,
+                      endpoint: MacHomeFixtureEndpoint) async throws -> HTTPResult {
+        try await MacHomeFixtureContext.$current.withValue(.init(scope: scope, origin: origin)) {
+            try await transport.send(request(endpoint), maximumBytes: 1024)
+        }
+    }
+    @Test func endpointAndAncestryMismatchCannotConsumeAnotherRoute() async throws {
+        let scope = UUID()
+        let transport = try MacHomeFixtureTransport(scope: scope, responses: [
+            .init(origin: .artwork, endpoint: .resources, status: 401),
+            .init(origin: .artwork, endpoint: .directory, body: macHomeFixtureDirectory),
+            .init(origin: .browse, endpoint: .resources)
+        ])
+        try await transport.prepare()
+        await #expect(throws: MacHomeFixtureFailure.undeclaredRequest) {
+            try await send(transport, scope: scope, origin: .browse, endpoint: .directory)
+        }
+        #expect(try await send(transport, scope: scope, origin: .browse, endpoint: .resources).status == 200)
+        #expect(try await send(transport, scope: scope, origin: .artwork, endpoint: .resources).status == 401)
+        #expect(try await send(transport, scope: scope, origin: .artwork, endpoint: .directory).status == 200)
+        await #expect(throws: MacHomeFixtureFailure.undeclaredRequest) {
+            try await send(transport, scope: scope, origin: .artwork, endpoint: .resources)
+        }
+        #expect(await transport.deliveredCount(origin: .artwork, endpoint: .resources) == 1)
+        await #expect(throws: MacHomeFixtureFailure.planNotConsumed) { try await transport.verifyConsumed() }
+    }
+    @Test func scopeAndUnlabelledRequestsCannotConsumeAPlan() async throws {
+        let scope = UUID()
+        let transport = try MacHomeFixtureTransport(scope: scope, responses: [.init(origin: .setup, endpoint: .resources)])
+        try await transport.prepare()
+        await #expect(throws: MacHomeFixtureFailure.undeclaredRequest) {
+            try await transport.send(request(.resources), maximumBytes: 1024)
+        }
+        await #expect(throws: MacHomeFixtureFailure.undeclaredRequest) {
+            try await send(transport, scope: UUID(), origin: .setup, endpoint: .resources)
+        }
+        #expect(try await send(transport, scope: scope, origin: .setup, endpoint: .resources).status == 200)
+        #expect(await transport.deliveredCount(origin: .setup, endpoint: .resources) == 1)
+    }
+    @Test func gateRejectsForeignAndDuplicateOwnershipAndClosePreventsDelivery() async throws {
+        let scope = UUID(), gate = MacHomeFixtureGate()
+        let route = MacHomeFixtureRoute(scope: scope, origin: .artwork, endpoint: .resources)
+        let transport = try MacHomeFixtureTransport(scope: scope, responses: [.init(origin: .artwork, endpoint: .resources, status: 401, gate: gate)])
+        try await transport.prepare()
+        await #expect(throws: MacHomeFixtureFailure.duplicateGate) { try await gate.bind(route) }
+        await #expect(throws: MacHomeFixtureFailure.foreignGate) {
+            try await gate.wait(request: UUID(), route: .init(scope: UUID(), origin: .artwork, endpoint: .resources))
+        }
+        let pending = Task { try await send(transport, scope: scope, origin: .artwork, endpoint: .resources) }
+        // This is a pure actor rendezvous, not an extra native fixture deadline or model wait.
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while !(await gate.isHolding(scope: scope, origin: .artwork, endpoint: .resources)) {
+            if ContinuousClock.now >= deadline {
+                await transport.close(); _ = try? await pending.value
+                throw MacHomeFixtureFailure.planNotConsumed
+            }
+            await Task.yield()
+        }
+        await #expect(throws: MacHomeFixtureFailure.duplicateGate) { try await gate.wait(request: UUID(), route: route) }
+        await transport.close()
+        await #expect(throws: CancellationError.self) { try await pending.value }
+        #expect(await transport.deliveredCount(origin: .artwork, endpoint: .resources) == 0)
+        await #expect(throws: CancellationError.self) { try await send(transport, scope: scope, origin: .artwork, endpoint: .resources) }
+    }
+    @Test func finitePlansRejectDuplicateGatesAndUnboundedAdmission() throws {
+        let gate = MacHomeFixtureGate()
+        #expect(throws: MacHomeFixtureFailure.duplicateGate) {
+            try MacHomeFixtureTransport(scope: UUID(), responses: [
+                .init(origin: .artwork, endpoint: .resources, gate: gate),
+                .init(origin: .browse, endpoint: .resources, gate: gate)
+            ])
+        }
+        #expect(throws: MacHomeFixtureFailure.invalidPlan) {
+            try MacHomeFixtureTransport(scope: UUID(), responses: (0..<5).map { _ in .init(origin: .setup, endpoint: .resources) })
+        }
+    }
+    @Test func realLifetimeHelperAwaitsCleanupForSetupBodyFailureAndSuccess() async throws {
+        enum Failure: Error, Equatable { case setup, body }
+        var events: [String] = []
+        await #expect(throws: Failure.setup) {
+            try await withMacHomeFixtureLifetime(setup: { events.append("setup"); throw Failure.setup },
+                body: { (_: Int) in events.append("body") }, teardown: { events.append("cleanup") })
+        }
+        #expect(events == ["setup", "cleanup"])
+        events = []
+        await #expect(throws: Failure.body) {
+            try await withMacHomeFixtureLifetime(setup: { events.append("setup"); return 1 },
+                body: { _ in events.append("body"); throw Failure.body }, teardown: { events.append("cleanup") })
+        }
+        #expect(events == ["setup", "body", "cleanup"])
+        events = []
+        try await withMacHomeFixtureLifetime(setup: { events.append("setup"); return 1 },
+            body: { _ in events.append("body") }, teardown: { events.append("cleanup") })
+        #expect(events == ["setup", "body", "cleanup"])
+    }
+    @Test func taskLocalIsInheritedAncestryAndNeverAnExactCallerIdentity() async throws {
+        let scope = UUID()
+        let transport = try MacHomeFixtureTransport(scope: scope, responses: [.init(origin: .setup, endpoint: .resources)])
+        try await transport.prepare()
+        let result = try await MacHomeFixtureContext.$current.withValue(.init(scope: scope, origin: .setup)) {
+            let descendant = Task { try await transport.send(request(.resources), maximumBytes: 1024) }
+            return try await descendant.value
+        }
+        #expect(result.status == 200)
+        try await transport.verifyConsumed()
+    }
+}

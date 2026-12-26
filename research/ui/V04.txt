@@ -1,0 +1,2 @@
+The current thermal state of the system.
+DiscussionAt higher thermal states your app should reduce usage of system resources. For more information, see ProcessInfo.ThermalState.

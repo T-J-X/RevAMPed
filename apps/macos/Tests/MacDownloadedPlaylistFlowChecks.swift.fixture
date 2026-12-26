@@ -1,0 +1,1367 @@
+import Darwin
+import Foundation
+import CoreFoundation
+import Synchronization
+import Testing
+import RevAMPedDomain
+@testable import LibraryStore
+@testable import PlexKit
+@testable import ArtworkKit
+@testable import MacNative
+
+// ROOT ONLY: genuine model/player constructors, Store transactions and native WAV inspection.
+// No play/resolve commands, default Client, external HTTP, valuable media or manufactured jobs.
+private enum DownloadedFlowFailure: Error { case rootAdmission, unexpectedRequest, timeout, diskFailure }
+private enum DownloadedFlowAwait: String, CaseIterable, Sendable { case membership, transfer, metadata }
+private enum DownloadedFlowRead: String, CaseIterable, Sendable { case empty, malformed, rejected, changedPagination }
+private enum DownloadedFlowWrite: String, CaseIterable, Sendable { case snapshot, ready }
+private enum DownloadedFlowRemovalWrite: String, CaseIterable, Sendable { case beforePublication, afterPublication }
+private enum DownloadedFlowRemovalRetirement: String, CaseIterable, Sendable { case publicCancellation, libraryABA }
+
+private final class DownloadedFlowCredentials: CredentialStore {
+    private let value: Mutex<Data?>
+    init(account: String) throws {
+        var credentials = DeviceCredentials.make()
+        credentials.accountID = account
+        credentials.accountToken = "synthetic-bootstrap-grant"
+        credentials.tokenExpiresAt = .distantFuture
+        credentials.requiresHomeSelection = true
+        value = Mutex(try JSONEncoder().encode(credentials))
+    }
+    func read() throws -> Data? { value.withLock { $0 } }
+    func write(_ data: Data) throws { value.withLock { $0 = data } }
+    func remove() throws { value.withLock { $0 = nil } }
+}
+
+/// Intentionally ignores caller cancellation until release; its owned timeout is always joined.
+private actor DownloadedFlowGate {
+    private var continuation: CheckedContinuation<Void, Never>?
+    private(set) var entered = false
+    private var released = false
+    private var expired = false
+    func hold() async throws {
+        guard !entered else { throw DownloadedFlowFailure.unexpectedRequest }
+        entered = true
+        if released { return }
+        let timeout = Task {
+            try? await Task.sleep(for: .seconds(5))
+            if !Task.isCancelled { self.expire() }
+        }
+        await withCheckedContinuation { continuation = $0 }
+        timeout.cancel()
+        await timeout.value
+        guard !expired else { throw DownloadedFlowFailure.timeout }
+    }
+    private func expire() { expired = true; release() }
+    func release() { released = true; continuation?.resume(); continuation = nil }
+}
+
+private final class DownloadedFlowWriter: Sendable {
+    private struct State: Sendable {
+        var failure: DownloadedFlowWrite?
+        var rejected = 0
+        var calls = 0
+        var removalFailure: DownloadedFlowRemovalWrite?
+        var removalID: String?
+        var removalAccount: String?
+        var successfulRemovalCommits = 0
+    }
+    private let state = Mutex(State())
+    var rejectionCount: Int { state.withLock { $0.rejected } }
+    var successfulRemovalCommits: Int { state.withLock { $0.successfulRemovalCommits } }
+    func failNext(_ point: DownloadedFlowWrite) { state.withLock { $0.failure = point } }
+    func failRemoval(_ point: DownloadedFlowRemovalWrite, collectionID: String, account: String) {
+        state.withLock {
+            $0.removalFailure = point; $0.removalID = collectionID; $0.removalAccount = account
+            $0.successfulRemovalCommits = 0
+        }
+    }
+    func write(_ data: Data, to url: URL) throws {
+        let envelope = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        let collections = envelope?["collections"] as? [[String: Any]] ?? []
+        let jobs = envelope?["jobs"] as? [[String: Any]] ?? []
+        let rejection = state.withLock { value -> Bool in
+            value.calls += 1
+            var matches: Bool
+            switch value.failure {
+            case .snapshot: matches = collections.contains { $0["kind"] as? String == "playlist" }
+            case .ready: matches = jobs.contains { $0["state"] as? String == "ready" }
+            case nil: matches = false
+            }
+            if let point = value.removalFailure, let id = value.removalID, let account = value.removalAccount,
+               !collections.contains(where: { $0["id"] as? String == id && $0["account"] as? String == account }) {
+                // Reject the exact collection-removal commit, or its subsequent collector commit.
+                matches = matches || point == .beforePublication || value.successfulRemovalCommits == 1
+                if matches { value.removalFailure = nil }
+            }
+            if matches { value.failure = nil; value.rejected += 1 }
+            return matches
+        }
+        if rejection { throw DownloadedFlowFailure.diskFailure }
+        try data.write(to: url, options: .atomic)
+        state.withLock { value in
+            if let id = value.removalID, let account = value.removalAccount,
+               !collections.contains(where: { $0["id"] as? String == id && $0["account"] as? String == account }) {
+                value.successfulRemovalCommits += 1
+            }
+        }
+    }
+}
+
+private final class DownloadedFlowArtworkLoader: Sendable {
+    private struct State: Sendable { var calls = 0; var denied = 0; var deniesAll = false }
+    private let state = Mutex(State())
+    var calls: Int { state.withLock { $0.calls } }
+    var denied: Int { state.withLock { $0.denied } }
+    func denyAll() { state.withLock { $0.deniesAll = true } }
+    func load(_ request: AuthorizedRequest, pixels: Int) -> Data? {
+        let rejected = state.withLock { value -> Bool in
+            value.calls += 1
+            if value.deniesAll { value.denied += 1 }
+            return value.deniesAll || value.calls > 120
+        }
+        guard !rejected, request.url.scheme == "https", request.url.host == "music.example.test",
+              request.url.path.hasPrefix("/library/metadata/"), (32...2048).contains(pixels)
+        else { Issue.record("Unexpected artwork loader admission"); return nil }
+        // Genuine ArtworkStore observes an unavailable peer. No fabricated image/cache entry.
+        return nil
+    }
+}
+
+/// Strict synthetic protocol peer; only membership is paginated and it never mutates playlists.
+private actor DownloadedFlowTransport: PlexTransport {
+    struct Event: Codable, Sendable, Equatable {
+        let sequence: Int
+        let method: String
+        let path: String
+        let start: Int?
+    }
+    private let account: String
+    private let waveBytes: Int
+    private var lists: [String: [String]] = ["9": ["101", "101", "102"], "10": ["101"]]
+    private var read: DownloadedFlowRead?
+    private var held: (path: String, gate: DownloadedFlowGate)?
+    private var events: [Event] = []
+    private var denied = 0
+    private var deniesAll = false
+    private var closed = false
+    init(account: String, waveBytes: Int) { self.account = account; self.waveBytes = waveBytes }
+    func ledger() -> [Event] { events }
+    func denialCount() -> Int { denied }
+    func denyAll() { deniesAll = true }
+    func setRows(_ keys: [String], playlist: String = "9") { lists[playlist] = keys }
+    func setRead(_ mode: DownloadedFlowRead?) { read = mode }
+    func holdMembership(_ gate: DownloadedFlowGate, playlist: String = "9") {
+        held = ("/playlists/" + playlist + "/items", gate)
+    }
+    func close() async { closed = true; await held?.gate.release(); held = nil }
+    private func encode(_ value: [String: Any], status: Int = 200) throws -> HTTPResult {
+        .init(data: try JSONSerialization.data(withJSONObject: value, options: [.sortedKeys]), status: status, headers: [:])
+    }
+    private func metadata(_ key: String) -> [String: Any] {
+        ["type": "playlist", "ratingKey": key, "title": "Saved fixture " + key,
+         "playlistType": "audio", "smart": false, "leafCount": lists[key]?.count ?? 0, "updatedAt": 1_700_000_000]
+    }
+    private func track(_ key: String, section: String = "7", occurrence: String? = nil) -> [String: Any] {
+        var row: [String: Any] = [
+            "type": "track", "ratingKey": key, "librarySectionID": section,
+            "title": "Generated recording " + key, "grandparentTitle": "Fixture artist",
+            "parentTitle": "Generated PCM", "duration": 100,
+            "thumb": "/library/metadata/" + key + "/thumb/1700000000",
+            "Media": [["container": "wav", "audioCodec": "pcm", "audioChannels": 1,
+                "Part": [["id": "part-" + key, "key": "/library/parts/" + key + "/fixture.wav",
+                          "size": waveBytes, "container": "wav"]]]]
+        ]
+        if let occurrence { row["playlistItemID"] = occurrence }
+        return row
+    }
+    private func page(_ rows: [[String: Any]], element: String = "Metadata", start: Int = 0, total: Int? = nil) throws -> HTTPResult {
+        try encode(["MediaContainer": ["size": rows.count, "offset": start,
+                                      "totalSize": total ?? rows.count, element: rows]])
+    }
+    func send(_ request: URLRequest, maximumBytes: Int) async throws -> HTTPResult {
+        if deniesAll { denied += 1; throw DownloadedFlowFailure.unexpectedRequest }
+        guard !closed, events.count < 400, maximumBytes > 0, let url = request.url,
+              url.scheme == "https", ["plex.tv", "clients.plex.tv", "music.example.test"].contains(url.host ?? "")
+        else { throw DownloadedFlowFailure.unexpectedRequest }
+        let method = request.httpMethod ?? "GET"
+        let path = url.path
+        let start = request.value(forHTTPHeaderField: "X-Plex-Container-Start").flatMap(Int.init)
+        events.append(.init(sequence: events.count + 1, method: method, path: path, start: start))
+        if let hold = held, method == "GET", path == hold.path {
+            held = nil
+            try await hold.gate.hold()
+        }
+        if path == "/api/home/users", method == "GET", url.host == "plex.tv" {
+            return .init(data: Data("<MediaContainer size=\"1\"><User id=\"\(account)\" title=\"Fixture person\" protected=\"0\" admin=\"1\" restricted=\"0\"/></MediaContainer>".utf8), status: 200, headers: [:])
+        }
+        if path == "/api/home/users/\(account)/switch", method == "POST", url.host == "plex.tv" {
+            return .init(data: Data("<user id=\"\(account)\" authenticationToken=\"synthetic-selected-grant\"/>".utf8), status: 200, headers: [:])
+        }
+        if path == "/api/v2/user", method == "GET", url.host == "plex.tv" {
+            return try encode(["id": Int64(account)!, "username": "Fixture person"])
+        }
+        if path == "/api/v2/resources", method == "GET", url.host == "plex.tv" {
+            let data = try JSONSerialization.data(withJSONObject: [[
+                "clientIdentifier": "fixture-server", "name": "Fixture server", "provides": "server",
+                "accessToken": "synthetic-server-grant",
+                "connections": [["uri": "https://music.example.test:32400", "local": true, "relay": false]]
+            ]])
+            return .init(data: data, status: 200, headers: [:])
+        }
+        guard url.host == "music.example.test", method == "GET" else { throw DownloadedFlowFailure.unexpectedRequest }
+        if path == "/identity" { return try encode(["MediaContainer": ["machineIdentifier": "fixture-server", "version": "fixture"]]) }
+        if path == "/library/sections" {
+            return try page(["7", "8"].map { ["key": $0, "title": "Fixture " + $0, "type": "artist"] }, element: "Directory")
+        }
+        if path == "/library/sections/7/all" || path == "/library/sections/8/all" {
+            return try page(["101", "102"].map { track($0, section: path.contains("/7/") ? "7" : "8") })
+        }
+        if path == "/playlists" { return try page(lists.keys.sorted().map { metadata($0) }) }
+        let parts = path.split(separator: "/").map(String.init)
+        if parts.count == 3, parts[0] == "library", parts[1] == "metadata",
+           ["101", "102"].contains(parts[2]) {
+            return try page([track(parts[2])])
+        }
+        if parts.count == 2, parts[0] == "playlists", lists[parts[1]] != nil {
+            return try page([metadata(parts[1])])
+        }
+        if parts.count == 3, parts[0] == "playlists", parts[2] == "items", let keys = lists[parts[1]] {
+            guard let start, start >= 0, start <= keys.count,
+                  request.value(forHTTPHeaderField: "X-Plex-Container-Size") == "250"
+            else { throw DownloadedFlowFailure.unexpectedRequest }
+            if parts[1] == "9" {
+                if read == .malformed { return try encode([:]) }
+                if read == .rejected { return .init(data: Data(), status: 503, headers: [:]) }
+                if read == .empty { return try page([], total: 0) }
+                if read == .changedPagination, start > 0 {
+                    return try page([], start: start, total: keys.count + 1)
+                }
+            }
+            let end = min(start + 2, keys.count)
+            let rows = (start..<end).map { track(keys[$0], occurrence: String(11 + $0)) }
+            return try page(rows, start: start, total: keys.count)
+        }
+        throw DownloadedFlowFailure.unexpectedRequest
+    }
+}
+
+/// Only acquisition and wait points are injected; the actual Store owns validation and jobs.
+private actor DownloadedFlowAcquisition {
+    struct Event: Codable, Sendable, Equatable { let phase: String; let key: String }
+    private let root: URL
+    private let wave: Data
+    private var hold: (point: DownloadedFlowAwait, gate: DownloadedFlowGate)?
+    private var failKey: String?
+    private var events: [Event] = []
+    private var transferFiles: [URL] = []
+    init(root: URL, wave: Data) { self.root = root; self.wave = wave }
+    func holdNext(_ point: DownloadedFlowAwait, gate: DownloadedFlowGate) { hold = (point, gate) }
+    func failNext(key: String) { failKey = key }
+    func ledger() -> [Event] { events }
+    func operation(key: String) { events.append(.init(phase: "operation", key: key)) }
+    func release() async { await hold?.gate.release(); hold = nil }
+    func transfer(_ request: AuthorizedRequest, wifiOnly: Bool, maximumBytes: Int64,
+                  progress: (@Sendable (Int64, Int64?) -> Void)?, key: String) async throws -> (URL, URLResponse) {
+        guard events.count < 120, request.url.scheme == "https", request.url.host == "music.example.test",
+              request.url.path == "/library/parts/" + key + "/fixture.wav",
+              wifiOnly, maximumBytes >= Int64(wave.count)
+        else { throw DownloadedFlowFailure.unexpectedRequest }
+        events.append(.init(phase: "transfer", key: key))
+        progress?(0, Int64(wave.count))
+        if let value = hold, value.point == .transfer { hold = nil; try await value.gate.hold() }
+        if failKey == key { failKey = nil; throw URLError(.networkConnectionLost) }
+        let temporary = root.appending(path: UUID().uuidString.lowercased() + ".wav")
+        try wave.write(to: temporary, options: .withoutOverwriting)
+        transferFiles.append(temporary)
+        progress?(Int64(wave.count), Int64(wave.count))
+        guard let response = HTTPURLResponse(url: request.url, statusCode: 200, httpVersion: nil,
+                                            headerFields: ["Content-Length": String(wave.count)])
+        else { throw DownloadedFlowFailure.unexpectedRequest }
+        return (temporary, response)
+    }
+    func inspect(_ url: URL, key: String) async throws -> AudioQuality {
+        events.append(.init(phase: "metadata", key: key))
+        if let value = hold, value.point == .metadata { hold = nil; try await value.gate.hold() }
+        return try await LibraryStore.inspectManagedOriginalMetadata(url)
+    }
+    func everyReturnedTemporaryRemoved() -> Bool {
+        transferFiles.allSatisfy { !FileManager.default.fileExists(atPath: $0.path) }
+    }
+}
+
+@Suite(.serialized) @MainActor
+struct MacDownloadedPlaylistFlowChecks {
+    @MainActor
+    private final class Fixture {
+        let root: URL
+        let suite: String
+        let account: String
+        let wave: Data
+        let waveURL: URL
+        let writer: DownloadedFlowWriter
+        let transport: DownloadedFlowTransport
+        let acquisition: DownloadedFlowAcquisition
+        let artwork: ArtworkStore
+        let artworkLoader: DownloadedFlowArtworkLoader
+        let client: PlexClient
+        let store: LibraryStore
+        let model: MacAppModel
+        let standardKeys: [(String, Any?)]
+        var tasks: [Task<Void, Never>] = []
+        var cancellations: [@MainActor () -> Void] = []
+        var gates: [DownloadedFlowGate] = []
+        var leases: [UUID] = []
+        init(root: URL, suite: String, account: String, wave: Data, waveURL: URL,
+             writer: DownloadedFlowWriter, transport: DownloadedFlowTransport,
+             acquisition: DownloadedFlowAcquisition, artwork: ArtworkStore,
+             artworkLoader: DownloadedFlowArtworkLoader, client: PlexClient, store: LibraryStore,
+             model: MacAppModel, keys: [(String, Any?)]) {
+            self.root = root; self.suite = suite; self.account = account; self.wave = wave; self.waveURL = waveURL
+            self.writer = writer; self.transport = transport; self.acquisition = acquisition
+            self.artwork = artwork; self.artworkLoader = artworkLoader
+            self.client = client; self.store = store; self.model = model; standardKeys = keys
+        }
+        func context() throws -> MacDownloadedPlaylistContext { try #require(model.captureDownloadedPlaylistContext()) }
+        func playlist(_ key: String = "9") -> MusicPlaylist {
+            .init(id: .init(account: account, server: "fixture-server", library: "playlists", key: key),
+                  title: "Saved fixture " + key)
+        }
+        func track(_ key: String = "101", account: String? = nil) -> Track {
+            .init(id: .init(account: account ?? self.account, server: "fixture-server", library: "7", key: key),
+                  title: "Generated recording " + key, artist: "Fixture artist", album: "Generated PCM", duration: 0.1,
+                  artworkPath: "/library/metadata/" + key + "/thumb/1700000000",
+                  parts: [.init(id: "part-" + key, path: "/library/parts/" + key + "/fixture.wav", size: Int64(wave.count))])
+        }
+        func saved(_ id: String) async throws -> DownloadedPlaylistSnapshot {
+            try #require(try await store.downloadedPlaylistSnapshots(account: account).first { $0.id == id })
+        }
+        func onlySaved() async throws -> DownloadedPlaylistSnapshot {
+            let values = try await store.downloadedPlaylistSnapshots(account: account)
+            #expect(values.count == 1)
+            return try #require(values.first)
+        }
+        func trackTask<Value: Sendable>(_ task: Task<Value, any Error>) -> Task<Value, any Error> {
+            cancellations.append { task.cancel() }
+            tasks.append(Task { _ = try? await task.value })
+            return task
+        }
+        func gate(_ point: DownloadedFlowAwait) async -> DownloadedFlowGate {
+            let value = DownloadedFlowGate()
+            gates.append(value)
+            if point == .membership { await transport.holdMembership(value) }
+            else { await acquisition.holdNext(point, gate: value) }
+            return value
+        }
+        func seedManual(_ key: String = "101") async throws -> OfflineTrack {
+            let recording = track(key)
+            return try await store.importOriginalFile(waveURL, track: recording, part: recording.parts[0], retentionID: "manual")
+        }
+        private func restoreStoredSelectionScopes() throws {
+            let file = root.appending(path: "defaults-rollback.plist")
+            let values = try file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+            guard values.isRegularFile == true, values.isSymbolicLink != true,
+                  (values.fileSize ?? 0) <= 1_048_576,
+                  let receipt = try PropertyListSerialization.propertyList(from: Data(contentsOf: file),
+                    options: [], format: nil) as? [String: Any],
+                  let domain = receipt["applicationDomain"] as? String,
+                  domain == Bundle.main.bundleIdentifier,
+                  receipt["injectedPreferenceSuite"] as? String == suite,
+                  let rows = receipt["keys"] as? [[String: Any]],
+                  Set(rows.compactMap { $0["key"] as? String }) == Set(standardKeys.map(\.0)),
+                  rows.count == standardKeys.count
+            else { throw DownloadedFlowFailure.rootAdmission }
+            func entry(_ value: Any?) -> [String: Any] {
+                var result: [String: Any] = ["present": value != nil]
+                if let value { result["value"] = value }
+                return result
+            }
+            for row in rows {
+                guard let key = row["key"] as? String else { throw DownloadedFlowFailure.rootAdmission }
+                for (name, host) in [("currentUserAnyHost", kCFPreferencesAnyHost),
+                                     ("currentUserCurrentHost", kCFPreferencesCurrentHost)] {
+                    guard let saved = row[name] as? [String: Any], let present = saved["present"] as? Bool,
+                          present == (saved["value"] != nil)
+                    else { throw DownloadedFlowFailure.rootAdmission }
+                    CFPreferencesSetValue(key as CFString, saved["value"] as CFPropertyList?,
+                        kCFPreferencesCurrentApplication, kCFPreferencesCurrentUser, host)
+                    guard CFPreferencesSynchronize(kCFPreferencesCurrentApplication, kCFPreferencesCurrentUser, host)
+                    else { throw DownloadedFlowFailure.rootAdmission }
+                    let actual = CFPreferencesCopyValue(key as CFString, kCFPreferencesCurrentApplication,
+                        kCFPreferencesCurrentUser, host)
+                    let named = CFPreferencesCopyValue(key as CFString, domain as CFString,
+                        kCFPreferencesCurrentUser, host)
+                    guard NSDictionary(dictionary: entry(actual)).isEqual(to: saved),
+                          NSDictionary(dictionary: entry(named)).isEqual(to: saved)
+                    else { throw DownloadedFlowFailure.rootAdmission }
+                    if let expected = saved["value"], let actual {
+                        guard CFGetTypeID(expected as CFTypeRef) == CFGetTypeID(actual)
+                        else { throw DownloadedFlowFailure.rootAdmission }
+                    }
+                }
+            }
+        }
+        func clean() async {
+            cancellations.forEach { $0() }
+            for gate in gates { await gate.release() }
+            await acquisition.release()
+            for task in tasks { await task.value }
+            await model.settleDownloadedPlaylistFlowChecks()
+            // Join current bootstrap/navigation work before cancelConnection releases its handle.
+            await model.settleRemotePlaylistFlowChecks()
+            model.cancelConnection()
+            await model.selectDeviceLibrary()
+            await model.settleRemotePlaylistFlowChecks()
+            await model.settleDownloadedPlaylistFlowChecks()
+            for id in leases {
+                do { try await store.releasePlaybackLease(id) }
+                catch { Issue.record("Owned Store lease cleanup failed") }
+            }
+            leases = []
+            await transport.close()
+            do { try await client.signOut() }
+            catch { Issue.record("Injected Client cleanup failed") }
+            for (key, value) in standardKeys {
+                if let value { UserDefaults.standard.set(value, forKey: key) }
+                else { UserDefaults.standard.removeObject(forKey: key) }
+            }
+            do { try restoreStoredSelectionScopes() }
+            catch { Issue.record("Exact typed protected selection preference restoration failed") }
+            for (key, value) in standardKeys {
+                #expect(NSDictionary(dictionary: ["value": UserDefaults.standard.object(forKey: key) ?? NSNull()])
+                    .isEqual(to: ["value": value ?? NSNull()]))
+            }
+            UserDefaults.standard.removePersistentDomain(forName: suite)
+            #expect(await acquisition.everyReturnedTemporaryRemoved())
+            #expect(!model.transport.isPlaying)
+            do {
+                try JSONEncoder().encode(await transport.ledger()).write(to: root.appending(path: "transport-ledger.json"), options: .withoutOverwriting)
+                try JSONEncoder().encode(await acquisition.ledger()).write(to: root.appending(path: "acquisition-ledger.json"), options: .withoutOverwriting)
+                try JSONSerialization.data(withJSONObject: ["calls": artworkLoader.calls, "denied": artworkLoader.denied], options: [.sortedKeys])
+                    .write(to: root.appending(path: "artwork-loader-ledger.json"), options: .withoutOverwriting)
+                try Data("Owned tasks, finite gates, genuine transfer/retirement, queue-save, profile/auth cancellation handles joined before protected selection-key restoration. Exact stored presence/value/type at current-user any-host and current-host scopes restored and verified against the durable protected rollback receipt. Injected Client signed out; no HTTP fallback, media play or audio resolution. Native model/player and real WAV metadata constructors were Root-only.\n".utf8)
+                    .write(to: root.appending(path: "teardown.txt"), options: .withoutOverwriting)
+            } catch { Issue.record("Downloaded playlist fixture teardown receipt failed") }
+        }
+    }
+
+    private func waitUntil(_ condition: @MainActor () async -> Bool) async throws {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while ContinuousClock.now < deadline {
+            if await condition() { return }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        throw DownloadedFlowFailure.timeout
+    }
+
+    private func generatedWave() -> Data {
+        var bytes = Data()
+        func text(_ value: String) { bytes.append(contentsOf: value.utf8) }
+        func little<T: FixedWidthInteger>(_ value: T) {
+            var value = value.littleEndian
+            withUnsafeBytes(of: &value) { bytes.append(contentsOf: $0) }
+        }
+        let samples: UInt32 = 4_410
+        text("RIFF"); little(UInt32(36) + samples * 2); text("WAVEfmt "); little(UInt32(16))
+        little(UInt16(1)); little(UInt16(1)); little(UInt32(44_100)); little(UInt32(88_200))
+        little(UInt16(2)); little(UInt16(16)); text("data"); little(samples * 2)
+        for index in 0..<samples { little(Int16(sin(Double(index) * 2 * .pi * 440 / 44_100) * 4_000)) }
+        return bytes
+    }
+    private func persistDefaultsRollback(root: URL, suite: String, keys: [(String, Any?)]) throws {
+        guard let domain = Bundle.main.bundleIdentifier, !domain.isEmpty,
+              let executable = Bundle.main.executableURL else { throw DownloadedFlowFailure.rootAdmission }
+        func value(_ value: Any?) -> [String: Any] {
+            var entry: [String: Any] = ["present": value != nil]
+            if let value { entry["value"] = value }
+            return entry
+        }
+        func equal(_ lhs: Any?, _ rhs: Any?) -> Bool {
+            NSDictionary(dictionary: value(lhs)).isEqual(to: value(rhs))
+        }
+        var rows: [[String: Any]] = []
+        for (key, effective) in keys {
+            guard !CFPreferencesAppValueIsForced(key as CFString, kCFPreferencesCurrentApplication) else {
+                throw DownloadedFlowFailure.rootAdmission
+            }
+            let anyHost = CFPreferencesCopyValue(key as CFString, kCFPreferencesCurrentApplication,
+                kCFPreferencesCurrentUser, kCFPreferencesAnyHost)
+            let namedAnyHost = CFPreferencesCopyValue(key as CFString, domain as CFString,
+                kCFPreferencesCurrentUser, kCFPreferencesAnyHost)
+            let currentHost = CFPreferencesCopyValue(key as CFString, kCFPreferencesCurrentApplication,
+                kCFPreferencesCurrentUser, kCFPreferencesCurrentHost)
+            let namedCurrentHost = CFPreferencesCopyValue(key as CFString, domain as CFString,
+                kCFPreferencesCurrentUser, kCFPreferencesCurrentHost)
+            guard equal(anyHost, namedAnyHost), equal(currentHost, namedCurrentHost),
+                  equal(effective, UserDefaults.standard.object(forKey: key)) else {
+                throw DownloadedFlowFailure.rootAdmission
+            }
+            rows.append(["key": key, "effective": value(effective),
+                "currentUserAnyHost": value(anyHost), "currentUserCurrentHost": value(currentHost)])
+        }
+        let receipt: [String: Any] = ["schemaVersion": 1, "applicationDomain": domain,
+            "bundleIdentifier": domain, "processName": ProcessInfo.processInfo.processName,
+            "bundleExecutablePath": executable.path, "argumentZero": CommandLine.arguments.first ?? "",
+            "domainValidation": "Foundation current-application bundle identifier; exact two current-application and explicit-domain stored-value reads agree at both host scopes",
+            "injectedPreferenceSuite": suite, "keys": rows]
+        let bytes = try PropertyListSerialization.data(fromPropertyList: receipt, format: .binary, options: 0)
+        guard bytes.count <= 1_048_576 else { throw DownloadedFlowFailure.rootAdmission }
+        let file = root.appending(path: "defaults-rollback.plist")
+        let descriptor = open(file.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, mode_t(0o600))
+        guard descriptor >= 0 else { throw DownloadedFlowFailure.rootAdmission }
+        defer { _ = close(descriptor) }
+        try bytes.withUnsafeBytes { buffer in
+            guard let base = buffer.baseAddress else { throw DownloadedFlowFailure.rootAdmission }
+            var offset = 0
+            while offset < buffer.count {
+                let count = Darwin.write(descriptor, base.advanced(by: offset), buffer.count - offset)
+                if count < 0 && errno == EINTR { continue }
+                guard count > 0 else { throw DownloadedFlowFailure.rootAdmission }
+                offset += count
+            }
+        }
+        guard fsync(descriptor) == 0 else { throw DownloadedFlowFailure.rootAdmission }
+        let directory = open(root.path, O_RDONLY | O_NOFOLLOW)
+        guard directory >= 0 else { throw DownloadedFlowFailure.rootAdmission }
+        defer { _ = close(directory) }
+        guard fsync(directory) == 0, try Data(contentsOf: file) == bytes,
+              let decoded = try PropertyListSerialization.propertyList(from: bytes, options: [], format: nil) as? [String: Any],
+              NSDictionary(dictionary: receipt).isEqual(to: decoded) else { throw DownloadedFlowFailure.rootAdmission }
+    }
+
+    private func withFixture(_ body: (Fixture) async throws -> Void) async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard env["REVAMPED_DOWNLOADED_PLAYLIST_ROOT_ONLY"] == "AUTHORIZED",
+              let run = env["REVAMPED_DOWNLOADED_PLAYLIST_RUN_ID"], UUID(uuidString: run) != nil,
+              let path = env["REVAMPED_DOWNLOADED_PLAYLIST_RUNTIME_ROOT"], path.hasPrefix("/"),
+              !path.contains(".."), path.contains("/artifacts/polish/")
+        else { throw DownloadedFlowFailure.rootAdmission }
+        let parent = URL(fileURLWithPath: path, isDirectory: true).standardizedFileURL
+        let marker = parent.appending(path: "root-admission.txt")
+        let values = try marker.resourceValues(forKeys: [.isSymbolicLinkKey, .isRegularFileKey])
+        guard parent.path == path, parent.resolvingSymlinksInPath().path == parent.path,
+              parent.lastPathComponent.lowercased() == run.lowercased(),
+              values.isSymbolicLink != true, values.isRegularFile == true,
+              try String(contentsOf: marker, encoding: .utf8) == run
+        else { throw DownloadedFlowFailure.rootAdmission }
+        let id = UUID().uuidString.lowercased()
+        let root = parent.appending(path: id, directoryHint: .isDirectory)
+        guard mkdir(root.path, 0o700) == 0 else { throw DownloadedFlowFailure.rootAdmission }
+        let suite = "com.terry.RevAMPed.mac.downloadedplaylist.fixture." + id
+        let account = String(UInt32.random(in: 600_000_000...699_999_999))
+        let prefix = "revamped.mac.selection." + Data(account.utf8).base64EncodedString() + "."
+        let keys = [prefix + "server", prefix + "library:fixture-server"].map { ($0, UserDefaults.standard.object(forKey: $0)) }
+        // The protected typed receipt is durable before any model/Client/Store constructors.
+        try persistDefaultsRollback(root: root, suite: suite, keys: keys)
+        let wave = generatedWave(), waveURL = root.appending(path: "fixture-master.wav")
+        try wave.write(to: waveURL, options: .withoutOverwriting)
+        let transfers = root.appending(path: "Transfers", directoryHint: .isDirectory)
+        guard mkdir(transfers.path, 0o700) == 0 else { throw DownloadedFlowFailure.rootAdmission }
+        let writer = DownloadedFlowWriter()
+        let transport = DownloadedFlowTransport(account: account, waveBytes: wave.count)
+        let acquisition = DownloadedFlowAcquisition(root: transfers, wave: wave)
+        let artworkLoader = DownloadedFlowArtworkLoader()
+        let artwork = ArtworkStore(root: root.appending(path: "Artwork", directoryHint: .isDirectory),
+            maxMemoryBytes: 1_048_576, maxDiskBytes: 1_048_576, maxRetainedBytes: 1_048_576,
+            loader: { request, pixels in artworkLoader.load(request, pixels: pixels) })
+        let credentials = try DownloadedFlowCredentials(account: account)
+        let client = PlexClient(transport: transport, credentialStore: credentials)
+        let store = try LibraryStore(root: root, manifestWriter: { try writer.write($0, to: $1) })
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defaults.set(false, forKey: "com.revamped.mac.automatic-lyrics.v1")
+        let model = MacAppModel(visualizerDefaults: defaults, store: store, observesAudioOutput: false,
+            plexClient: client, artworkStore: artwork, originalDownloadOperation: { store, track, part, request, retention, progress in
+                await acquisition.operation(key: track.id.key)
+                return try await store.downloadOriginal(track: track, part: part, request: request,
+                    retentionID: retention, maximumBytes: 1_048_576, minimumFreeBytes: 2_147_483_648,
+                    progress: progress,
+                    transfer: { request, wifiOnly, maximumBytes, progress in
+                        try await acquisition.transfer(request, wifiOnly: wifiOnly, maximumBytes: maximumBytes,
+                                                       progress: progress, key: track.id.key)
+                    },
+                    metadataInspector: { url in try await acquisition.inspect(url, key: track.id.key) })
+            })
+        let fixture = Fixture(root: root, suite: suite, account: account, wave: wave, waveURL: waveURL,
+            writer: writer, transport: transport, acquisition: acquisition, artwork: artwork, artworkLoader: artworkLoader,
+            client: client, store: store, model: model, keys: keys)
+        var activationRecorded = false
+        func recordActivation(_ outcome: String) throws {
+            let context = model.captureDownloadedPlaylistContext()
+            let receipt: [String: Any] = [
+                "outcome": outcome, "stage": String(describing: model.connectionStage),
+                "signedIn": model.signedIn, "profileMatches": model.currentProfileID == account,
+                "homeLocked": model.isHomeProfileLocked, "pickerVisible": model.showProfilePicker,
+                "contextPresent": context != nil,
+                "bootstrapMatches": context?.authorizationAccountID == account,
+                "personMatches": context?.accountID == account && context?.profileID == account,
+                "server": model.selectedServerID ?? "", "library": model.selectedLibraryID ?? "",
+                "audioOutputObserver": false, "mediaPlayRequested": false
+            ]
+            try JSONSerialization.data(withJSONObject: receipt, options: [.sortedKeys])
+                .write(to: root.appending(path: "activation-state.json"), options: .withoutOverwriting)
+            activationRecorded = true
+        }
+        do {
+            UserDefaults.standard.set("fixture-server", forKey: prefix + "server")
+            UserDefaults.standard.set("7", forKey: prefix + "library:fixture-server")
+            await model.presentProfilePicker()
+            let bootstrap = try await client.restoredAuthorizationAccountID()
+            _ = try #require(model.showProfilePicker && model.hasLinkedPlexAccount && bootstrap == account)
+            _ = try #require(model.homeProfiles.first { $0.id == account })
+            try await model.selectHomeProfile(id: account)
+            let profile = try #require(await client.activeProfileSession())
+            #expect(profile.authorizationAccountID == account && profile.profileID == account)
+            try await waitUntil { model.connectionStage == .failed || (!model.isBusy && model.captureDownloadedPlaylistContext() != nil) }
+            guard model.connectionStage != .failed else { throw DownloadedFlowFailure.unexpectedRequest }
+            let context = try fixture.context()
+            #expect(model.signedIn && model.currentProfileID == account)
+            #expect(context.accountID == account && context.authorizationAccountID == account && context.profileID == account)
+            #expect(context.serverID == "fixture-server" && context.libraryID == "7")
+            #expect(model.outputRouting == nil && !model.transport.isPlaying)
+            #expect(!model.findsLyricsAutomatically)
+            #expect(model.transport.queueEntries.isEmpty)
+            try recordActivation("ready")
+            try await body(fixture)
+            await fixture.clean()
+        } catch {
+            if !activationRecorded {
+                do { try recordActivation("failed") }
+                catch { Issue.record("Downloaded fixture activation receipt failed") }
+            }
+            await fixture.clean()
+            throw error
+        }
+    }
+
+    @Test func paginatedCaptureKeepsDuplicatesAndNativeOriginalsAcrossColdReopen() async throws {
+        try await withFixture { f in
+            let context = try f.context()
+            let saved = try await f.model.captureDownloadedPlaylist(f.playlist(), expectedContext: context)
+            let snapshot = try await f.saved(saved.id)
+            #expect(saved.kind == .playlist && saved.playlistOrigin == .plex(f.playlist().id))
+            #expect(snapshot.occurrences.map(\.track.id.key) == ["101", "101", "102"])
+            #expect(Set(snapshot.occurrences.map(\.id)).count == 3)
+            #expect(snapshot.totalOccurrenceCount == 3 && snapshot.availableOccurrenceCount == 3)
+            #expect(snapshot.availableOriginalCount == 2)
+            #expect(f.model.downloadedPlaylistOperation?.phase == .ready)
+            #expect(!f.model.isTransferringDownloads && !f.model.downloadedPlaylistFlowHasTransfer)
+            #expect(f.model.downloadedPlaylistPresentationContext == context)
+            let reads = await f.transport.ledger().filter { $0.path == "/playlists/9/items" }
+            #expect(reads.map(\.start) == [0, 2])
+            let acquisitions = await f.acquisition.ledger()
+            #expect(acquisitions.filter { $0.phase == "transfer" }.map(\.key) == ["101", "102"])
+            for item in await f.store.downloads(account: f.account) {
+                #expect(item.quality == .original && item.bytes == Int64(f.wave.count))
+                #expect(item.storedAudioQuality.sampleRate == 44_100 && item.storedAudioQuality.channels == 1)
+                #expect(item.storedAudioQuality.codec == "lpcm" && item.storedAudioQuality.bitDepth == 16)
+                let url = try #require(try await f.store.localURL(for: item.id))
+                #expect(try Data(contentsOf: url) == f.wave)
+            }
+            let beforeQueue = await f.store.queue(account: f.account)
+            for _ in 0..<2 {
+                let reopened = try LibraryStore(root: f.root)
+                let copy = try #require(try await reopened.downloadedPlaylistSnapshots(account: f.account).first { $0.id == saved.id })
+                #expect(copy.occurrences == snapshot.occurrences)
+                #expect(copy.collection.savedAt == saved.savedAt && copy.collection.playlistOrigin == saved.playlistOrigin)
+                #expect(copy.availableOccurrenceCount == 3 && copy.availableOriginalCount == 2)
+                #expect(await reopened.queue(account: f.account) == beforeQueue)
+            }
+            #expect(try Data(contentsOf: f.waveURL) == f.wave)
+        }
+    }
+
+    @Test func partialRetryKeepsFixedIDsAndNeverRefetchesChangedRemoteMembership() async throws {
+        try await withFixture { f in
+            let context = try f.context()
+            await f.acquisition.failNext(key: "102")
+            await #expect(throws: LibraryStoreError.transferFailed) {
+                try await f.model.captureDownloadedPlaylist(f.playlist(), expectedContext: context)
+            }
+            let partial = try await f.onlySaved()
+            #expect(partial.occurrences.map(\.track.id.key) == ["101", "101", "102"])
+            #expect(partial.availableOccurrenceCount == 2 && partial.availableOriginalCount == 1)
+            #expect(f.model.downloadedPlaylistOperation?.phase == .partial)
+            let reads = await f.transport.ledger().filter { $0.path.hasPrefix("/playlists/") }.count
+            await f.transport.setRows(["102"])
+            try await f.model.retryDownloadedPlaylist(partial.id, expectedContext: context)
+            let ready = try await f.saved(partial.id)
+            #expect(ready.occurrences == partial.occurrences && ready.collection.savedAt == partial.collection.savedAt)
+            #expect(ready.availableOccurrenceCount == 3 && ready.availableOriginalCount == 2)
+            #expect(f.model.downloadedPlaylistOperation?.phase == .ready)
+            #expect(await f.transport.ledger().filter { $0.path.hasPrefix("/playlists/") }.count == reads)
+            let transfers = await f.acquisition.ledger().filter { $0.phase == "transfer" }.map(\.key)
+            #expect(transfers == ["101", "102", "102"])
+            #expect(await f.store.downloadJobs(account: f.account).filter { $0.state == .ready }.count == 2)
+            #expect(!f.model.transport.isPlaying)
+        }
+    }
+
+    @Test(arguments: DownloadedFlowRead.allCases)
+    fileprivate func emptyIsSavedButFailedMembershipNeverCreatesAnEmptyCopy(read: DownloadedFlowRead) async throws {
+        try await withFixture { f in
+            let context = try f.context()
+            await f.transport.setRows(["101"], playlist: "10")
+            let previous = try await f.model.captureDownloadedPlaylist(f.playlist("10"), expectedContext: context)
+            let prior = try await f.saved(previous.id)
+            let beforeAcquisition = await f.acquisition.ledger().count
+            await f.transport.setRead(read)
+            if read == .empty {
+                let empty = try await f.model.captureDownloadedPlaylist(f.playlist(), expectedContext: context)
+                let copy = try await f.saved(empty.id)
+                #expect(copy.occurrences.isEmpty && copy.totalOccurrenceCount == 0 && copy.availableOriginalCount == 0)
+                #expect(f.model.downloadedPlaylistOperation?.phase == .ready)
+                #expect(try await f.store.downloadedPlaylistSnapshots(account: f.account).count == 2)
+            } else {
+                await #expect(throws: (any Error).self) {
+                    try await f.model.captureDownloadedPlaylist(f.playlist(), expectedContext: context)
+                }
+                #expect(try await f.store.downloadedPlaylistSnapshots(account: f.account).map(\.id) == [previous.id])
+                #expect(try await f.saved(previous.id).occurrences == prior.occurrences)
+                #expect(f.model.downloadedPlaylistError != nil)
+            }
+            #expect(await f.acquisition.ledger().count == beforeAcquisition)
+            #expect(f.model.downloadedPlaylistSnapshots.contains { $0.id == previous.id })
+        }
+    }
+
+    @Test(arguments: DownloadedFlowWrite.allCases)
+    fileprivate func manifestFailurePreservesPriorMusicAndNeverPublishesFalseReady(point: DownloadedFlowWrite) async throws {
+        try await withFixture { f in
+            let context = try f.context()
+            let original = try await f.seedManual()
+            await f.transport.setRows(["102"])
+            let before = try Data(contentsOf: f.root.appending(path: "library-v1.json"))
+            f.writer.failNext(point)
+            await #expect(throws: (any Error).self) {
+                try await f.model.captureDownloadedPlaylist(f.playlist(), expectedContext: context)
+            }
+            #expect(f.writer.rejectionCount == 1)
+            #expect(f.model.downloadedPlaylistOperation?.phase != .ready)
+            #expect(f.model.downloadedPlaylistError != nil)
+            let local = try #require(try await f.store.localURL(for: original.id))
+            #expect(try Data(contentsOf: local) == f.wave)
+            if point == .snapshot {
+                #expect(try Data(contentsOf: f.root.appending(path: "library-v1.json")) == before)
+                #expect(try await f.store.downloadedPlaylistSnapshots(account: f.account).isEmpty)
+                #expect(await f.acquisition.ledger().isEmpty)
+            } else {
+                let partial = try await f.onlySaved()
+                #expect(partial.occurrences.map(\.track.id.key) == ["102"] && partial.availableOccurrenceCount == 0)
+                #expect(f.model.downloadedPlaylistOperation?.phase == .partial)
+                #expect(await f.store.downloadJobs(account: f.account).allSatisfy { $0.state != .ready })
+                let reopened = try LibraryStore(root: f.root)
+                #expect(try await reopened.downloadedPlaylistSnapshots(account: f.account).first?.occurrences == partial.occurrences)
+                #expect(await reopened.downloads(account: f.account).map(\.artifactID) == [original.artifactID])
+                try await f.model.retryDownloadedPlaylist(partial.id, expectedContext: context)
+                #expect(try await f.saved(partial.id).availableOccurrenceCount == 1)
+            }
+        }
+    }
+
+    @Test(arguments: DownloadedFlowAwait.allCases)
+    fileprivate func cancellationJoinsNoncooperativeAwaitAndKeepsOnlyCommittedSnapshot(point: DownloadedFlowAwait) async throws {
+        try await withFixture { f in
+            let context = try f.context()
+            let gate = await f.gate(point)
+            let capture = f.trackTask(Task { @MainActor in
+                try await f.model.captureDownloadedPlaylist(f.playlist(), expectedContext: context)
+            })
+            try await waitUntil { await gate.entered }
+            let savedBefore = try await f.store.downloadedPlaylistSnapshots(account: f.account)
+            #expect(savedBefore.count == (point == .membership ? 0 : 1))
+            var cancelFinished = false
+            let cancel = f.trackTask(Task { @MainActor in
+                defer { cancelFinished = true }
+                try await f.model.cancelDownloadedPlaylistOperation(expectedContext: context)
+            })
+            try await waitUntil { !f.model.downloadedPlaylistFlowHasTransfer }
+            #expect(!cancelFinished)
+            #expect(f.model.downloadedPlaylistOperation?.phase == .cancelling)
+            await gate.release()
+            await #expect(throws: (any Error).self) { try await capture.value }
+            try await cancel.value
+            await f.model.settleDownloadedPlaylistFlowChecks()
+            #expect(cancelFinished && !f.model.isTransferringDownloads && !f.model.downloadedPlaylistFlowHasTransfer)
+            #expect(f.model.downloadedPlaylistOperation?.phase == .cancelled)
+            let after = try await f.store.downloadedPlaylistSnapshots(account: f.account)
+            #expect(after.map(\.id) == savedBefore.map(\.id))
+            #expect(after.first?.occurrences == savedBefore.first?.occurrences)
+            #expect(after.allSatisfy { $0.availableOccurrenceCount == 0 })
+            #expect(await f.store.downloads(account: f.account).isEmpty)
+            #expect(await f.store.downloadJobs(account: f.account).allSatisfy { $0.state == .cancelled })
+            #expect(await f.acquisition.everyReturnedTemporaryRemoved())
+            #expect(f.model.downloadedPlaylistPresentationContext == context)
+            #expect(!f.model.transport.isPlaying)
+        }
+    }
+
+    @Test(arguments: DownloadedFlowAwait.allCases)
+    fileprivate func equalLibraryABARejectsOldPublicationAndNewProducerWaitsForRetirement(point: DownloadedFlowAwait) async throws {
+        try await withFixture { f in
+            let old = try f.context()
+            let gate = await f.gate(point)
+            let capture = f.trackTask(Task { @MainActor in
+                try await f.model.captureDownloadedPlaylist(f.playlist(), expectedContext: old)
+            })
+            try await waitUntil { await gate.entered }
+            let previousSaved = try await f.store.downloadedPlaylistSnapshots(account: f.account)
+            let transportBefore = await f.transport.ledger()
+            let acquisitionsBefore = await f.acquisition.ledger()
+            let first = try #require(f.model.libraries.first { $0.id == "7" })
+            let other = try #require(f.model.libraries.first { $0.id == "8" })
+            f.model.selectLibrary(other)
+            #expect(f.model.isBusy && f.model.captureDownloadedPlaylistContext()?.libraryID == "8")
+            #expect(f.model.downloadedPlaylistPresentationContext == nil && f.model.downloadedPlaylistSnapshots.isEmpty)
+            #expect(!f.model.matchesDownloadedPlaylistContext(old))
+            f.model.selectLibrary(first)
+            #expect(f.model.isBusy && f.model.captureDownloadedPlaylistContext()?.libraryID == "7")
+            let current = try f.context()
+            #expect(current.id != old.id && current.accountID == old.accountID && current.serverID == old.serverID && current.libraryID == old.libraryID)
+            #expect(!f.model.matchesDownloadedPlaylistContext(old))
+            await #expect(throws: MacDownloadedPlaylistError.busy) {
+                try await f.model.captureDownloadedPlaylist(f.playlist("10"), expectedContext: current)
+            }
+            try await Task.sleep(for: .milliseconds(25))
+            #expect(f.model.isBusy)
+            #expect(await f.acquisition.ledger() == acquisitionsBefore)
+            #expect(await f.transport.ledger() == transportBefore)
+            await gate.release()
+            await #expect(throws: (any Error).self) { try await capture.value }
+            try await waitUntil { !f.model.isBusy && f.model.captureDownloadedPlaylistContext()?.libraryID == "7" }
+            let navigation = Array((await f.transport.ledger()).dropFirst(transportBefore.count))
+            #expect(navigation.contains { $0.path == "/library/sections/7/all" })
+            #expect(navigation.allSatisfy { $0.path != "/library/sections/8/all" && $0.path != "/playlists/10/items" })
+            let ready = try f.context()
+            #expect(ready.id != old.id && ready.accountID == old.accountID && ready.libraryID == old.libraryID)
+            let replacement = try await f.model.captureDownloadedPlaylist(f.playlist("10"), expectedContext: ready)
+            await f.model.settleDownloadedPlaylistFlowChecks()
+            #expect(!f.model.downloadedPlaylistFlowHasTransfer)
+            #expect(f.model.downloadedPlaylistPresentationContext == ready)
+            #expect(f.model.downloadedPlaylistOperation?.collectionID == replacement.id)
+            #expect(f.model.downloadedPlaylistOperation?.phase == .ready)
+            let durable = try await f.store.downloadedPlaylistSnapshots(account: f.account)
+            #expect(durable.count == previousSaved.count + 1)
+            for before in previousSaved {
+                #expect(durable.first { $0.id == before.id }?.occurrences == before.occurrences)
+            }
+            #expect(try await f.saved(replacement.id).occurrences.map(\.track.id.key) == ["101"])
+            await #expect(throws: MacDownloadedPlaylistError.contextChanged) {
+                try await f.model.retryDownloadedPlaylist(replacement.id, expectedContext: old)
+            }
+            #expect(!f.model.transport.isPlaying)
+        }
+    }
+
+    @Test(arguments: DownloadedFlowAwait.allCases)
+    fileprivate func sameLibraryRefreshWaitsForWholeOldProducerBeforeServerDiscovery(point: DownloadedFlowAwait) async throws {
+        try await withFixture { f in
+            let old = try f.context()
+            let gate = await f.gate(point)
+            let capture = f.trackTask(Task { @MainActor in
+                try await f.model.captureDownloadedPlaylist(f.playlist(), expectedContext: old)
+            })
+            try await waitUntil { await gate.entered }
+            let savedBefore = try await f.store.downloadedPlaylistSnapshots(account: f.account)
+            let transportBefore = await f.transport.ledger()
+            let acquisitionsBefore = await f.acquisition.ledger()
+            f.model.refresh()
+            #expect(f.model.isBusy)
+            #expect(f.model.downloadedPlaylistPresentationContext == nil && f.model.downloadedPlaylistSnapshots.isEmpty)
+            #expect(!f.model.matchesDownloadedPlaylistContext(old))
+            let waiting = try f.context()
+            #expect(waiting.id != old.id && waiting.accountID == old.accountID && waiting.libraryID == old.libraryID)
+            await #expect(throws: MacDownloadedPlaylistError.busy) {
+                try await f.model.captureDownloadedPlaylist(f.playlist("10"), expectedContext: waiting)
+            }
+            try await Task.sleep(for: .milliseconds(25))
+            #expect(f.model.isBusy)
+            #expect(await f.transport.ledger() == transportBefore)
+            #expect(await f.acquisition.ledger() == acquisitionsBefore)
+            await gate.release()
+            await #expect(throws: (any Error).self) { try await capture.value }
+            try await waitUntil { !f.model.isBusy && f.model.captureDownloadedPlaylistContext()?.libraryID == "7" }
+            let after = Array((await f.transport.ledger()).dropFirst(transportBefore.count))
+            #expect(after.contains { $0.path == "/api/v2/resources" })
+            #expect(after.contains { $0.path == "/library/sections/7/all" })
+            #expect(after.allSatisfy { $0.path != "/playlists/10/items" })
+            let ready = try f.context()
+            #expect(ready.id != old.id && !f.model.matchesDownloadedPlaylistContext(old))
+            let durable = try await f.store.downloadedPlaylistSnapshots(account: f.account)
+            #expect(durable.map(\.id) == savedBefore.map(\.id))
+            #expect(durable.first?.occurrences == savedBefore.first?.occurrences)
+            #expect(f.model.downloadedPlaylistPresentationContext == ready)
+            #expect(!f.model.transport.isPlaying)
+        }
+    }
+
+    @Test(arguments: DownloadedFlowAwait.allCases)
+    fileprivate func profilePickerClearsPresentationButDefersActualClientLockUntilOldProducerDrains(point: DownloadedFlowAwait) async throws {
+        try await withFixture { f in
+            let old = try f.context()
+            let profile = try #require(await f.client.activeProfileSession())
+            let enrollment = try #require(await f.client.currentVerifiedHomeEnrollment())
+            let gate = await f.gate(point)
+            let capture = f.trackTask(Task { @MainActor in
+                try await f.model.captureDownloadedPlaylist(f.playlist(), expectedContext: old)
+            })
+            try await waitUntil { await gate.entered }
+            let savedBefore = try await f.store.downloadedPlaylistSnapshots(account: f.account)
+            let transportBefore = await f.transport.ledger()
+            let acquisitionsBefore = await f.acquisition.ledger()
+            var pickerFinished = false
+            let picker = f.trackTask(Task { @MainActor in
+                try Task.checkCancellation()
+                defer { pickerFinished = true }
+                await f.model.presentProfilePicker()
+            })
+            try await waitUntil { f.model.showProfilePicker && f.model.isLoadingHomeProfiles }
+            #expect(f.model.captureDownloadedPlaylistContext() == nil && !f.model.matchesDownloadedPlaylistContext(old))
+            #expect(f.model.downloadedPlaylistPresentationContext == nil && f.model.downloadedPlaylistSnapshots.isEmpty)
+            #expect(!pickerFinished)
+            // Clearing model metadata is not proof that the genuine Client has locked its profile.
+            #expect(await f.client.activeProfileSession() == profile)
+            #expect(await f.client.currentVerifiedHomeEnrollment() == enrollment)
+            try await Task.sleep(for: .milliseconds(25))
+            #expect(await f.transport.ledger() == transportBefore)
+            #expect(await f.acquisition.ledger() == acquisitionsBefore)
+            #expect(await f.client.activeProfileSession() == profile)
+            #expect(await f.client.currentVerifiedHomeEnrollment() == enrollment)
+            await gate.release()
+            await #expect(throws: (any Error).self) { try await capture.value }
+            try await picker.value
+            await f.model.settleDownloadedPlaylistFlowChecks()
+            #expect(pickerFinished && f.model.showProfilePicker && !f.model.isLoadingHomeProfiles)
+            #expect(await f.client.activeProfileSession() == nil)
+            #expect(await f.client.currentVerifiedHomeEnrollment() == nil)
+            let after = Array((await f.transport.ledger()).dropFirst(transportBefore.count))
+            #expect(after.map(\.path) == ["/api/home/users"])
+            #expect(f.model.homeProfiles.map(\.id) == [f.account])
+            #expect(f.model.captureDownloadedPlaylistContext() == nil && f.model.downloadedPlaylistSnapshots.isEmpty)
+            let durable = try await f.store.downloadedPlaylistSnapshots(account: f.account)
+            #expect(durable.map(\.id) == savedBefore.map(\.id))
+            #expect(durable.first?.occurrences == savedBefore.first?.occurrences)
+            #expect(!f.model.transport.isPlaying)
+        }
+    }
+
+    @Test(arguments: [DownloadedFlowAwait.transfer, .metadata])
+    fileprivate func removalDrainsHeldProducerBeforeDeletingAndTombstoneRejectsResurrection(point: DownloadedFlowAwait) async throws {
+        try await withFixture { f in
+            let context = try f.context()
+            await f.transport.setRows(["101"])
+            let gate = await f.gate(point)
+            let capture = f.trackTask(Task { @MainActor in
+                try await f.model.captureDownloadedPlaylist(f.playlist(), expectedContext: context)
+            })
+            try await waitUntil { await gate.entered }
+            let saved = try await f.onlySaved()
+            var removalFinished = false
+            let remove = f.trackTask(Task { @MainActor in
+                defer { removalFinished = true }
+                try await f.model.removeDownloadedPlaylist(saved.id, expectedContext: context)
+            })
+            try await waitUntil { f.model.isRemovingDownloads && f.model.downloadedPlaylistFlowHasTransfer }
+            #expect(!removalFinished)
+            #expect(try await f.store.downloadedPlaylistSnapshots(account: f.account).map(\.id) == [saved.id])
+            await #expect(throws: MacDownloadedPlaylistError.busy) {
+                try await f.model.retryDownloadedPlaylist(saved.id, expectedContext: context)
+            }
+            await gate.release()
+            await #expect(throws: (any Error).self) { try await capture.value }
+            try await remove.value
+            await f.model.settleDownloadedPlaylistFlowChecks()
+            #expect(removalFinished && !f.model.isRemovingDownloads && !f.model.isTransferringDownloads)
+            #expect(f.model.downloadedPlaylistOperation == nil)
+            #expect(f.model.downloadedPlaylistSnapshots.isEmpty)
+            #expect(try await f.store.downloadedPlaylistSnapshots(account: f.account).isEmpty)
+            #expect(await f.store.downloads(account: f.account).isEmpty)
+            #expect(await f.acquisition.everyReturnedTemporaryRemoved())
+            await #expect(throws: MacDownloadedPlaylistError.removed) {
+                try await f.model.retryDownloadedPlaylist(saved.id, expectedContext: context)
+            }
+            await #expect(throws: MacDownloadedPlaylistError.removed) {
+                try await f.model.downloadedPlaylistQueueEntries(saved.id, expectedContext: context)
+            }
+            let reopened = try LibraryStore(root: f.root)
+            #expect(try await reopened.downloadedPlaylistSnapshots(account: f.account).isEmpty)
+            #expect(await reopened.downloads(account: f.account).isEmpty)
+            #expect(await f.transport.ledger().allSatisfy { $0.method == "GET" || $0.path.hasSuffix("/switch") })
+            #expect(try Data(contentsOf: f.waveURL) == f.wave)
+        }
+    }
+
+    @Test(arguments: DownloadedFlowRemovalWrite.allCases)
+    fileprivate func failedRemovalUsesDurableMembershipRatherThanTreatingEveryWriteFailureAsDeletion(point: DownloadedFlowRemovalWrite) async throws {
+        try await withFixture { f in
+            let context = try f.context()
+            await f.transport.setRows(["101", "101"])
+            let saved = try await f.model.captureDownloadedPlaylist(f.playlist(), expectedContext: context)
+            let before = try await f.saved(saved.id)
+            let original = try #require(await f.store.downloads(account: f.account).first)
+            let originalURL = try #require(try await f.store.localURL(for: original.id))
+            let manifest = f.root.appending(path: "library-v1.json")
+            let manifestBefore = try Data(contentsOf: manifest)
+            let transportBefore = await f.transport.ledger()
+            let acquisitionsBefore = await f.acquisition.ledger()
+            f.writer.failRemoval(point, collectionID: saved.id, account: f.account)
+            await #expect(throws: (any Error).self) {
+                try await f.model.removeDownloadedPlaylist(saved.id, expectedContext: context)
+            }
+            await f.model.settleDownloadedPlaylistFlowChecks()
+            #expect(f.writer.rejectionCount == 1)
+            #expect(f.writer.successfulRemovalCommits == (point == .beforePublication ? 0 : 1))
+            #expect(!f.model.isRemovingDownloads && !f.model.downloadedPlaylistFlowHasTransfer)
+            #expect(f.model.downloadedPlaylistError != nil)
+            #expect(f.model.downloadedPlaylistOperation?.phase == .failed)
+            #expect(await f.transport.ledger() == transportBefore)
+            #expect(await f.acquisition.ledger() == acquisitionsBefore)
+            #expect(try Data(contentsOf: originalURL) == f.wave)
+            if point == .beforePublication {
+                #expect(try Data(contentsOf: manifest) == manifestBefore)
+                let current = try await f.saved(saved.id)
+                #expect(current.occurrences == before.occurrences && current.collection.savedAt == before.collection.savedAt)
+                #expect(current.availableOccurrenceCount == 2 && current.availableOriginalCount == 1)
+                #expect(f.model.downloadedPlaylistSnapshots.first?.occurrences == before.occurrences)
+                let reopened = try LibraryStore(root: f.root)
+                let durable = try #require(try await reopened.downloadedPlaylistSnapshots(account: f.account).first)
+                #expect(durable.id == saved.id && durable.occurrences == before.occurrences)
+                #expect(await reopened.downloads(account: f.account).map(\.artifactID) == [original.artifactID])
+                // A failed prepublication removal releases its process tombstone only on genuine read proof.
+                try await f.client.signOut()
+                await f.transport.denyAll()
+                f.artworkLoader.denyAll()
+                let artworkCalls = f.artworkLoader.calls
+                let entries = try await f.model.downloadedPlaylistQueueEntries(saved.id, expectedContext: context)
+                #expect(entries.map(\.track) == before.occurrences.map(\.track))
+                #expect(entries.allSatisfy { $0.playbackPolicy == .downloadedOnly })
+                try await f.model.enqueueDownloadedPlaylist(saved.id, expectedContext: context)
+                try await f.model.retryDownloadedPlaylist(saved.id, expectedContext: context)
+                await f.model.settleDownloadedPlaylistFlowChecks()
+                let retried = try await f.saved(saved.id)
+                #expect(retried.occurrences == before.occurrences && retried.collection.savedAt == before.collection.savedAt)
+                #expect(f.model.downloadedPlaylistOperation?.phase == .ready)
+                #expect(await f.store.downloads(account: f.account).map(\.artifactID) == [original.artifactID])
+                #expect(f.model.transport.queueEntries.map(\.track) == before.occurrences.map(\.track))
+                #expect(await f.store.queue(account: f.account).entries == f.model.transport.queueEntries)
+                #expect(await f.transport.denialCount() == 0)
+                #expect(f.artworkLoader.calls == artworkCalls && f.artworkLoader.denied == 0)
+            } else {
+                // The first commit removed membership. The collector's second commit failed before deleting bytes.
+                #expect(try Data(contentsOf: manifest) != manifestBefore)
+                #expect(try await f.store.downloadedPlaylistSnapshots(account: f.account).isEmpty)
+                #expect(f.model.downloadedPlaylistSnapshots.isEmpty)
+                #expect(await f.store.downloads(account: f.account).isEmpty)
+                let reopened = try LibraryStore(root: f.root)
+                #expect(try await reopened.downloadedPlaylistSnapshots(account: f.account).isEmpty)
+                #expect(await reopened.downloads(account: f.account).isEmpty)
+                #expect(try Data(contentsOf: originalURL) == f.wave)
+                await #expect(throws: MacDownloadedPlaylistError.removed) {
+                    try await f.model.retryDownloadedPlaylist(saved.id, expectedContext: context)
+                }
+                await #expect(throws: MacDownloadedPlaylistError.removed) {
+                    try await f.model.downloadedPlaylistQueueEntries(saved.id, expectedContext: context)
+                }
+            }
+            #expect(await f.transport.ledger() == transportBefore)
+            #expect(await f.acquisition.ledger() == acquisitionsBefore)
+            #expect(try Data(contentsOf: originalURL) == f.wave)
+            #expect(!f.model.transport.isPlaying)
+        }
+    }
+
+    @Test(arguments: [DownloadedFlowAwait.transfer, .metadata])
+    fileprivate func callerCancellationOfRemovalWaitingOnOldProducerReconcilesSurvivingSavedCopy(point: DownloadedFlowAwait) async throws {
+        try await withFixture { f in
+            let context = try f.context()
+            let original = try await f.seedManual()
+            let originalURL = try #require(try await f.store.localURL(for: original.id))
+            let gate = await f.gate(point)
+            let capture = f.trackTask(Task { @MainActor in
+                try await f.model.captureDownloadedPlaylist(f.playlist(), expectedContext: context)
+            })
+            try await waitUntil { await gate.entered }
+            let saved = try await f.onlySaved()
+            #expect(saved.availableOccurrenceCount == 2 && saved.availableOriginalCount == 1)
+            try await f.model.refreshDownloadedPlaylists(expectedContext: context)
+            let transportBefore = await f.transport.ledger()
+            let acquisitionsBefore = await f.acquisition.ledger()
+            let membershipsBefore = transportBefore.filter { $0.path == "/playlists/9/items" }.count
+            var removalFinished = false
+            let removal = f.trackTask(Task { @MainActor in
+                defer { removalFinished = true }
+                try await f.model.removeDownloadedPlaylist(saved.id, expectedContext: context)
+            })
+            try await waitUntil { f.model.isRemovingDownloads && f.model.downloadedPlaylistOperation?.phase == .removing }
+            #expect(f.model.downloadedPlaylistOperation?.collectionID == saved.id && !removalFinished)
+            removal.cancel()
+            try await Task.sleep(for: .milliseconds(25))
+            #expect(!removalFinished && f.model.isRemovingDownloads)
+            #expect(await f.transport.ledger() == transportBefore)
+            #expect(await f.acquisition.ledger() == acquisitionsBefore)
+            #expect(try await f.store.downloadedPlaylistSnapshots(account: f.account).map(\.id) == [saved.id])
+            await gate.release()
+            await #expect(throws: (any Error).self) { try await capture.value }
+            await #expect(throws: CancellationError.self) { try await removal.value }
+            await f.model.settleDownloadedPlaylistFlowChecks()
+            #expect(removalFinished && !f.model.isRemovingDownloads && !f.model.downloadedPlaylistFlowHasTransfer)
+            #expect(f.model.downloadedPlaylistOperation?.phase == .cancelled)
+            let current = try await f.saved(saved.id)
+            #expect(current.occurrences == saved.occurrences && current.collection.savedAt == saved.collection.savedAt)
+            #expect(current.availableOccurrenceCount == 2 && current.availableOriginalCount == 1)
+            #expect(f.model.downloadedPlaylistSnapshots.first?.occurrences == saved.occurrences)
+            let reopened = try LibraryStore(root: f.root)
+            #expect(try await reopened.downloadedPlaylistSnapshots(account: f.account).first?.occurrences == saved.occurrences)
+            #expect(await reopened.downloads(account: f.account).map(\.artifactID) == [original.artifactID])
+            let entries = try await f.model.downloadedPlaylistQueueEntries(saved.id, expectedContext: context)
+            #expect(entries.map(\.track) == saved.occurrences.prefix(2).map(\.track))
+            #expect(entries.count == 2 && entries.allSatisfy { $0.playbackPolicy == .downloadedOnly })
+            try await f.model.retryDownloadedPlaylist(saved.id, expectedContext: context)
+            let retried = try await f.saved(saved.id)
+            #expect(retried.occurrences == saved.occurrences && retried.collection.savedAt == saved.collection.savedAt)
+            #expect(retried.availableOccurrenceCount == 3 && retried.availableOriginalCount == 2)
+            #expect(await f.transport.ledger().filter { $0.path == "/playlists/9/items" }.count == membershipsBefore)
+            #expect(await f.store.downloads(account: f.account).first { $0.id == original.id }?.artifactID == original.artifactID)
+            #expect(try Data(contentsOf: originalURL) == f.wave)
+            #expect(!f.model.transport.isPlaying)
+        }
+    }
+
+    @Test(arguments: [DownloadedFlowAwait.transfer, .metadata], DownloadedFlowRemovalRetirement.allCases)
+    fileprivate func retiredPendingRemovalKeepsSurvivingCopyUsableAfterPublicCancelOrSourceABA(
+        point: DownloadedFlowAwait, retirement: DownloadedFlowRemovalRetirement
+    ) async throws {
+        try await withFixture { f in
+            let old = try f.context()
+            let original = try await f.seedManual()
+            let originalURL = try #require(try await f.store.localURL(for: original.id))
+            let gate = await f.gate(point)
+            let capture = f.trackTask(Task { @MainActor in
+                try await f.model.captureDownloadedPlaylist(f.playlist(), expectedContext: old)
+            })
+            try await waitUntil { await gate.entered }
+            let saved = try await f.onlySaved()
+            try await f.model.refreshDownloadedPlaylists(expectedContext: old)
+            var removalFinished = false
+            let removal = f.trackTask(Task { @MainActor in
+                defer { removalFinished = true }
+                try await f.model.removeDownloadedPlaylist(saved.id, expectedContext: old)
+            })
+            try await waitUntil { f.model.isRemovingDownloads && f.model.downloadedPlaylistOperation?.phase == .removing }
+            let transportBefore = await f.transport.ledger()
+            let acquisitionsBefore = await f.acquisition.ledger()
+            let membershipsBefore = transportBefore.filter { $0.path == "/playlists/9/items" }.count
+            var cancellationFinished = false
+            let cancellation: Task<Void, any Error>?
+            if retirement == .publicCancellation {
+                cancellation = f.trackTask(Task { @MainActor in
+                    defer { cancellationFinished = true }
+                    try await f.model.cancelDownloadedPlaylistOperation(expectedContext: old)
+                })
+                try await waitUntil { f.model.downloadedPlaylistOperation?.phase == .cancelling && !f.model.downloadedPlaylistFlowHasTransfer }
+                #expect(!cancellationFinished && !f.model.isRemovingDownloads)
+                #expect(f.model.matchesDownloadedPlaylistContext(old))
+            } else {
+                cancellation = nil
+                let first = try #require(f.model.libraries.first { $0.id == "7" })
+                let other = try #require(f.model.libraries.first { $0.id == "8" })
+                f.model.selectLibrary(other)
+                #expect(f.model.isBusy && !f.model.isRemovingDownloads)
+                #expect(f.model.downloadedPlaylistPresentationContext == nil && f.model.downloadedPlaylistSnapshots.isEmpty)
+                f.model.selectLibrary(first)
+                let waiting = try f.context()
+                #expect(waiting.id != old.id && !f.model.matchesDownloadedPlaylistContext(old))
+                await #expect(throws: MacDownloadedPlaylistError.busy) {
+                    try await f.model.captureDownloadedPlaylist(f.playlist("10"), expectedContext: waiting)
+                }
+            }
+            try await Task.sleep(for: .milliseconds(25))
+            #expect(!removalFinished && !cancellationFinished)
+            #expect(await f.transport.ledger() == transportBefore)
+            #expect(await f.acquisition.ledger() == acquisitionsBefore)
+            #expect(try await f.store.downloadedPlaylistSnapshots(account: f.account).map(\.id) == [saved.id])
+            await gate.release()
+            await #expect(throws: (any Error).self) { try await capture.value }
+            await #expect(throws: (any Error).self) { try await removal.value }
+            if let cancellation {
+                try await cancellation.value
+                #expect(cancellationFinished && f.model.downloadedPlaylistOperation?.phase == .cancelled)
+            } else {
+                try await waitUntil { !f.model.isBusy && f.model.captureDownloadedPlaylistContext()?.libraryID == "7" }
+                let navigation = Array((await f.transport.ledger()).dropFirst(transportBefore.count))
+                #expect(navigation.contains { $0.path == "/library/sections/7/all" })
+                #expect(navigation.allSatisfy { $0.path != "/library/sections/8/all" && $0.path != "/playlists/10/items" })
+            }
+            await f.model.settleDownloadedPlaylistFlowChecks()
+            #expect(removalFinished && !f.model.isRemovingDownloads && !f.model.downloadedPlaylistFlowHasTransfer)
+            let current = try f.context()
+            if retirement == .libraryABA { #expect(current.id != old.id && !f.model.matchesDownloadedPlaylistContext(old)) }
+            // This actual read joins retirement and reconciles only the current account's surviving IDs.
+            let requestsBeforeRead = await f.transport.ledger()
+            try await f.model.refreshDownloadedPlaylists(expectedContext: current)
+            #expect(await f.transport.ledger() == requestsBeforeRead)
+            #expect(f.model.downloadedPlaylistPresentationContext == current)
+            let surviving = try await f.saved(saved.id)
+            #expect(surviving.occurrences == saved.occurrences && surviving.collection.savedAt == saved.collection.savedAt)
+            #expect(surviving.availableOccurrenceCount == 2 && surviving.availableOriginalCount == 1)
+            let reopened = try LibraryStore(root: f.root)
+            #expect(try await reopened.downloadedPlaylistSnapshots(account: f.account).first?.occurrences == saved.occurrences)
+            #expect(await reopened.downloads(account: f.account).map(\.artifactID) == [original.artifactID])
+            let entries = try await f.model.downloadedPlaylistQueueEntries(saved.id, expectedContext: current)
+            #expect(entries.map(\.track) == saved.occurrences.prefix(2).map(\.track))
+            #expect(entries.count == 2 && entries.allSatisfy { $0.playbackPolicy == .downloadedOnly })
+            try await f.model.enqueueDownloadedPlaylist(saved.id, expectedContext: current)
+            try await f.model.retryDownloadedPlaylist(saved.id, expectedContext: current)
+            await f.model.settleDownloadedPlaylistFlowChecks()
+            let retried = try await f.saved(saved.id)
+            #expect(retried.occurrences == saved.occurrences && retried.collection.savedAt == saved.collection.savedAt)
+            #expect(retried.availableOccurrenceCount == 3 && retried.availableOriginalCount == 2)
+            #expect(await f.transport.ledger().filter { $0.path == "/playlists/9/items" }.count == membershipsBefore)
+            #expect(f.model.transport.queueEntries.map(\.track) == saved.occurrences.prefix(2).map(\.track))
+            #expect(await f.store.queue(account: f.account).entries == f.model.transport.queueEntries)
+            #expect(await f.store.downloads(account: f.account).first { $0.id == original.id }?.artifactID == original.artifactID)
+            #expect(try Data(contentsOf: originalURL) == f.wave)
+            #expect(!f.model.transport.isPlaying)
+        }
+    }
+
+    @Test func verifiedSavedOriginalRetrySucceedsWithNoClientAuthorizationOrTransport() async throws {
+        try await withFixture { f in
+            let context = try f.context()
+            let original = try await f.seedManual()
+            await f.transport.setRows(["101", "101"])
+            let saved = try await f.model.captureDownloadedPlaylist(f.playlist(), expectedContext: context)
+            let before = try await f.saved(saved.id)
+            let local = try #require(try await f.store.localURL(for: original.id))
+            let clientCalls = await f.transport.ledger().count
+            let acquisitions = await f.acquisition.ledger().count
+            try await f.client.signOut()
+            #expect(await f.client.activeProfileSession() == nil)
+            #expect(try await f.client.restoredAuthorizationAccountID() == nil)
+            await f.transport.denyAll()
+            f.artworkLoader.denyAll()
+            #expect(f.artworkLoader.calls == 0)
+            // The genuine Client is signed out; mediaRequest would reject before transport.
+            try await f.model.retryDownloadedPlaylist(saved.id, expectedContext: context)
+            try await f.model.refreshDownloadedPlaylists(expectedContext: context)
+            let coverTrack = try #require(before.occurrences.first?.track)
+            #expect(coverTrack.artworkPath != nil)
+            #expect(try await f.model.downloadedPlaylistArtworkData(for: coverTrack, expectedContext: context) == nil)
+            await #expect(throws: MacDownloadedPlaylistError.unavailable) {
+                try await f.model.downloadedPlaylistArtworkData(for: f.track(account: "fixture-other-person"), expectedContext: context)
+            }
+            let after = try await f.saved(saved.id)
+            #expect(after.occurrences == before.occurrences && after.collection.savedAt == before.collection.savedAt)
+            #expect(after.availableOccurrenceCount == 2 && after.availableOriginalCount == 1)
+            #expect(f.model.downloadedPlaylistOperation?.phase == .ready)
+            #expect(await f.transport.ledger().count == clientCalls)
+            #expect(await f.transport.denialCount() == 0)
+            #expect(f.artworkLoader.calls == 0 && f.artworkLoader.denied == 0)
+            #expect(await f.acquisition.ledger().count == acquisitions)
+            #expect(await f.store.downloads(account: f.account).first?.artifactID == original.artifactID)
+            #expect(try Data(contentsOf: local) == f.wave)
+            let queue = try await f.model.downloadedPlaylistQueueEntries(saved.id, expectedContext: context)
+            #expect(queue.count == 2 && queue.allSatisfy { $0.playbackPolicy == .downloadedOnly })
+            #expect(!f.model.transport.isPlaying)
+        }
+    }
+
+    @Test func removingSavedCopiesPreservesManualSharedOriginalAndActiveStoreLease() async throws {
+        try await withFixture { f in
+            let context = try f.context()
+            let original = try await f.seedManual()
+            await f.transport.setRows(["101", "101"])
+            let first = try await f.model.captureDownloadedPlaylist(f.playlist(), expectedContext: context)
+            let second = try await f.model.captureDownloadedPlaylist(f.playlist("10"), expectedContext: context)
+            #expect(first.id != second.id)
+            #expect(await f.acquisition.ledger().isEmpty)
+            let storage = try await f.store.downloadsSnapshot(account: f.account)
+            #expect(storage.offlineTracks.count == 1 && storage.protectedBytes == Int64(f.wave.count))
+            let lease = try #require(try await f.store.acquirePlaybackLease(for: original.id))
+            f.leases.append(lease.id)
+            try await f.model.removeDownloadedPlaylist(first.id, expectedContext: context)
+            #expect(try await f.store.downloadedPlaylistSnapshots(account: f.account).map(\.id) == [second.id])
+            #expect(try await f.saved(second.id).availableOccurrenceCount == 1)
+            #expect(await f.store.downloads(account: f.account).first?.artifactID == original.artifactID)
+            try await f.model.removeDownloadedPlaylist(second.id, expectedContext: context)
+            #expect(try await f.store.downloadedPlaylistSnapshots(account: f.account).isEmpty)
+            #expect(await f.store.downloads(account: f.account).first?.artifactID == original.artifactID)
+            try await f.store.removeRetention("manual", account: f.account)
+            #expect(await f.store.downloads(account: f.account).isEmpty)
+            #expect(FileManager.default.fileExists(atPath: lease.url.path))
+            #expect(try Data(contentsOf: lease.url) == f.wave)
+            try await f.store.releasePlaybackLease(lease.id)
+            f.leases.removeAll { $0 == lease.id }
+            #expect(!FileManager.default.fileExists(atPath: lease.url.path))
+            #expect(try Data(contentsOf: f.waveURL) == f.wave)
+            #expect(await f.transport.ledger().allSatisfy { $0.method == "GET" || $0.path.hasSuffix("/switch") })
+        }
+    }
+
+    @Test func scopedSnapshotsAndCanonicalQueueSelectionKeepFreshOfflineOccurrenceIDs() async throws {
+        try await withFixture { f in
+            let context = try f.context()
+            _ = try await f.seedManual()
+            await f.acquisition.failNext(key: "102")
+            await #expect(throws: LibraryStoreError.transferFailed) {
+                try await f.model.captureDownloadedPlaylist(f.playlist(), expectedContext: context)
+            }
+            let partial = try await f.onlySaved()
+            let beforeQueue = await f.store.queue(account: f.account)
+            let selected = Set(partial.occurrences.prefix(2).reversed().map(\.id))
+            let first = try await f.model.downloadedPlaylistQueueEntries(partial.id, selectedOccurrenceIDs: selected, expectedContext: context)
+            let second = try await f.model.downloadedPlaylistQueueEntries(partial.id, selectedOccurrenceIDs: selected, expectedContext: context)
+            #expect(first.map(\.track) == partial.occurrences.prefix(2).map(\.track))
+            #expect(first.allSatisfy { $0.playbackPolicy == .downloadedOnly })
+            #expect(Set(first.map(\.id)).count == 2)
+            #expect(Set(first.map(\.id)).isDisjoint(with: partial.occurrences.map(\.id)))
+            #expect(Set(first.map(\.id)).isDisjoint(with: second.map(\.id)))
+            #expect(await f.store.queue(account: f.account) == beforeQueue)
+            let unavailable = Set([try #require(partial.occurrences.last?.id)])
+            #expect(try await f.model.downloadedPlaylistQueueEntries(partial.id, selectedOccurrenceIDs: unavailable, expectedContext: context).isEmpty)
+            await #expect(throws: MacDownloadedPlaylistError.invalidSelection) {
+                try await f.model.enqueueDownloadedPlaylist(partial.id, selectedOccurrenceIDs: unavailable, expectedContext: context)
+            }
+            await #expect(throws: MacDownloadedPlaylistError.invalidSelection) {
+                try await f.model.downloadedPlaylistQueueEntries(partial.id, selectedOccurrenceIDs: [UUID()], expectedContext: context)
+            }
+            try await f.model.enqueueDownloadedPlaylist(partial.id, selectedOccurrenceIDs: selected, expectedContext: context)
+            await f.model.settleDownloadedPlaylistFlowChecks()
+            let queued = f.model.transport.queueEntries
+            #expect(queued.map(\.track) == partial.occurrences.prefix(2).map(\.track))
+            #expect(queued.allSatisfy { $0.playbackPolicy == .downloadedOnly })
+            #expect(Set(queued.map(\.id)).isDisjoint(with: partial.occurrences.map(\.id)))
+            #expect(await f.store.queue(account: f.account).entries == queued)
+            #expect(!f.model.transport.isPlaying)
+            _ = try await f.store.saveDownloadedPlaylistSnapshot(collectionID: "foreign-person", account: "fixture-other-person",
+                title: "Other person's empty saved copy", occurrences: [])
+            try await f.model.refreshDownloadedPlaylists(expectedContext: context)
+            #expect(f.model.downloadedPlaylistSnapshots.map(\.id) == [partial.id])
+            #expect(f.model.downloadedPlaylistPresentationContext == context)
+            let revision = f.model.downloadedPlaylistRevision
+            let cancelledRead = f.trackTask(Task { @MainActor in
+                try await f.model.refreshDownloadedPlaylists(expectedContext: context)
+            })
+            cancelledRead.cancel()
+            await #expect(throws: CancellationError.self) { try await cancelledRead.value }
+            #expect(f.model.downloadedPlaylistRevision == revision)
+            #expect(f.model.downloadedPlaylistSnapshots.first?.occurrences == partial.occurrences)
+            let originalLibrary = try #require(f.model.libraries.first { $0.id == "7" })
+            let other = try #require(f.model.libraries.first { $0.id == "8" })
+            f.model.selectLibrary(other)
+            try await waitUntil { !f.model.isBusy && f.model.captureDownloadedPlaylistContext()?.libraryID == "8" }
+            f.model.selectLibrary(originalLibrary)
+            try await waitUntil { !f.model.isBusy && f.model.captureDownloadedPlaylistContext()?.libraryID == "7" }
+            let current = try f.context()
+            #expect(current.id != context.id)
+            let beforeStaleQueue = f.model.transport.queueEntries
+            await #expect(throws: MacDownloadedPlaylistError.contextChanged) {
+                try await f.model.enqueueDownloadedPlaylist(partial.id, expectedContext: context)
+            }
+            #expect(f.model.transport.queueEntries == beforeStaleQueue)
+            try await f.model.refreshDownloadedPlaylists(expectedContext: current)
+            #expect(f.model.downloadedPlaylistPresentationContext == current)
+            #expect(f.model.downloadedPlaylistSnapshots.map(\.id) == [partial.id])
+            #expect(try await f.saved(partial.id).occurrences == partial.occurrences)
+        }
+    }
+}

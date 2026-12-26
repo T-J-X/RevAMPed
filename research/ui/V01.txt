@@ -1,0 +1,85 @@
+Energy Efficiency Guide for iOS Apps: Avoid Extraneous Graphics and Animations
+Documentation Archive
+Developer
+Energy Efficiency Guide for iOS Apps
+Energy Essentials
+Energy Efficiency and the User Experience
+Fundamental Concepts
+Reduce and Prioritize Work
+Work Less in the Background
+Prioritize Work with Quality of Service Classes
+Minimize Timer Use
+Minimize I/O
+React to Low Power Mode on iPhones
+Minimize and Defer Networking
+Energy and Networking
+Minimize Networking
+Defer Networking
+Voice Over IP (VoIP) Best Practices
+Use Graphics, Animations, and Video Efficiently
+Avoid Extraneous Graphics and Animations
+Restrict UI When Playing Full-Screen Video
+Optimize Location and Motion
+Reduce Location Accuracy and Duration
+Reduce the Frequency of Motion Updates
+Optimize Notifications
+Notification Best Practices
+Minimize Peripheral Interaction
+Bluetooth Best Practices
+Apple Watch and Energy
+Apple Watch Best Practices
+Monitor Energy Use
+Observe Signs of Energy Leaks
+Measure Energy Impact with Xcode
+Measure Energy Impact with Instruments
+Test Performance
+Related Resources
+Related Documents
+WWDC Videos
+Revision History
+Document Revision History
+Avoid Extraneous Graphics and Animations
+If your app uses only standard windows and controls, you probably don’t need to worry much about extraneous content updates, as the system APIs are designed to maximize energy efficiency. However, if you have custom windows and controls, be sure your drawing code performs efficiently. Your app shouldn’t refresh content unnecessarily, such as in obscured areas on screen, or through excessive use of animations.
+Every time your app updates (or “draws”) content to screen, it requires the CPU, GPU, and screen to be active. Extraneous or inefficient drawing can pull system resources out of low-power states or prevent them from powering down altogether, resulting in significant energy use.
+Follow these guidelines to optimize content refreshes:
+Reduce the number of views your app uses.
+Reduce the use of opacity, such as in views that exhibit a translucent blur. If you need to use opacity, avoid using it over content that changes frequently. Otherwise, energy cost is magnified, as both the background view and the translucent view must be updated whenever content changes.
+Eliminate drawing when your app or its content is not visible, such as when your app's content is obscured by other views, clipped, or offscreen.
+Use lower frame rates for animations whenever possible. For example, a high frame rate may make sense during game play, but a lower frame rate may be sufficient for a menu screen. Use a high frame rate only when the user experience calls for it.
+Use a consistent frame rate when performing an animation. For example, if your app displays 60 frames per second, maintain that frame rate throughout the lifetime of the animation.
+Avoid using multiple frame rates at once on screen. For example, don’t have a character in your game moving at 60 frames per second, while the clouds in the sky are moving at 30 frames per second. Use the same frame rate for both, even if it means raising one of the frame rates.
+Use recommended frameworks when developing games. These frameworks are optimized to provide great performance and optimal energy efficiency:
+Use SpriteKit for 2D games. See SpriteKit Programming Guide and SpriteKit Framework Reference.
+Use SceneKit for casual 3D games. See Scene Kit Framework Reference and Scene Kit Functions Reference.
+Use Metal for highly immersive games. See Metal Programming Guide, Metal Framework Reference, and Metal Functions Reference.
+Note
+For guidelines on implementing windows and views, see View Programming Guide for iOS and View Controller Programming Guide for iOS.
+Voice Over IP (VoIP) Best Practices
+Restrict UI When Playing Full-Screen Video
+Copyright © 2018 Apple Inc. All rights reserved.
+Terms of Use |
+Privacy Policy |
+Updated: 2016-09-13
+Sending feedback…
+We’re sorry, an error has occurred.
+Please try submitting your feedback later.
+Thank you for providing feedback!
+Your input helps improve our developer documentation.
+How helpful is this document?
+*
+Very helpful
+Somewhat helpful
+Not helpful
+How can we improve this document?
+Fix typos or links
+Fix incorrect information
+Add or update code samples
+Add or update illustrations
+Add information about...
+*
+* Required information
+To submit a product bug or enhancement request, please visit the
+Bug Reporter
+page.
+Please read Apple's Unsolicited Idea Submission Policy
+before you send us your feedback.

@@ -1,0 +1,362 @@
+import Foundation
+import Synchronization
+import RevAMPedDomain
+@testable import LibraryStore
+@testable import PlexKit
+
+private func check(_ condition: Bool, _ message: String = "Actual model invariant failed") {
+    precondition(condition, message)
+}
+
+// Fictional credentials, private defaults and temporary storage only. No live constructors.
+private final class HomeCredentials: CredentialStore {
+    private let data: Mutex<Data?>
+    init() throws {
+        let credentials = DeviceCredentials(clientID: "home-lock-fixture", keyID: "fixture-key",
+            privateKey: Data(repeating: 0, count: 32), accountID: "fixture-bootstrap",
+            accountToken: "fictional-bootstrap-grant", tokenExpiresAt: .distantFuture)
+        data = Mutex(try JSONEncoder().encode(credentials))
+    }
+    func read() throws -> Data? { data.withLock { $0 } }
+    func write(_ value: Data) throws { data.withLock { $0 = value } }
+    func remove() throws { data.withLock { $0 = nil } }
+    func retainedBootstrap() throws -> Bool {
+        try data.withLock { value in
+            guard let value else { return false }
+            let credentials = try JSONDecoder().decode(DeviceCredentials.self, from: value)
+            return credentials.accountID == "fixture-bootstrap" && credentials.accountToken == "fictional-bootstrap-grant"
+        }
+    }
+}
+
+private final class ResponseGate: Sendable {
+    private struct State {
+        var entered = false
+        var released = false
+        var continuation: CheckedContinuation<Void, Never>?
+    }
+    private let state = Mutex(State())
+    var entered: Bool { state.withLock { $0.entered } }
+    func wait() async {
+        await withCheckedContinuation { continuation in
+            let released = state.withLock { state in
+                state.entered = true
+                if state.released { return true }
+                state.continuation = continuation
+                return false
+            }
+            if released { continuation.resume() }
+        }
+    }
+    func release() {
+        let continuation = state.withLock { state in
+            state.released = true
+            let continuation = state.continuation
+            state.continuation = nil
+            return continuation
+        }
+        continuation?.resume()
+    }
+}
+
+private actor HomeTransport: PlexTransport {
+    struct Fault: Sendable {
+        var status: Int?
+        var timeout = false
+        var gate: ResponseGate?
+    }
+    private var faults: [String: [Fault]] = [:]
+    private var selectedID = "1"
+    private(set) var unexpectedRequests = 0
+    func arm(_ path: String, _ fault: Fault, count: Int = 1) {
+        faults[path] = Array(repeating: fault, count: count)
+    }
+    func send(_ request: URLRequest, maximumBytes: Int) async throws -> HTTPResult {
+        guard let url = request.url, ["plex.tv", "clients.plex.tv", "music.example.test"].contains(url.host ?? "") else {
+            unexpectedRequests += 1
+            throw MusicError.serverUnavailable
+        }
+        let path = url.path
+        if path.hasSuffix("/switch") {
+            check(request.httpMethod == "POST" && url.query == nil)
+            selectedID = path.split(separator: "/").dropLast().last.map(String.init)!
+        }
+        let verifiedID = selectedID
+        if var queued = faults[path], !queued.isEmpty {
+            let fault = queued.removeFirst()
+            faults[path] = queued
+            await fault.gate?.wait() // Intentionally ignores task cancellation to exercise actual Client fencing.
+            if fault.timeout { throw URLError(.timedOut) }
+            if let status = fault.status { return HTTPResult(data: Data("{}".utf8), status: status, headers: [:]) }
+        }
+        let wire: String
+        switch path {
+        case "/api/home/users":
+            wire = #"<MediaContainer size="2"><User id="1" title="Fixture protected person" protected="1" admin="1" restricted="0"/><User id="2" title="Fixture second person" protected="0" admin="0" restricted="0"/></MediaContainer>"#
+        case "/api/home/users/1/switch", "/api/home/users/2/switch":
+            wire = "<user id=\"\(verifiedID)\" authenticationToken=\"fictional-profile-grant\"/>"
+        case "/api/v2/user":
+            wire = "{\"id\":\"\(verifiedID)\",\"title\":\"Fixture verified person\"}"
+        case "/api/v2/resources":
+            wire = #"[{"clientIdentifier":"fixture-server","name":"Fixture music","provides":"server","accessToken":"fictional-server-grant","connections":[{"uri":"https://music.example.test:32400","local":true,"relay":false}]}]"#
+        case "/identity":
+            wire = #"{"MediaContainer":{"machineIdentifier":"fixture-server","version":"fixture-version"}}"#
+        case "/library/sections":
+            wire = #"{"MediaContainer":{"size":1,"Directory":[{"key":"7","type":"artist","title":"Fixture music"}]}}"#
+        case "/library/sections/7/all":
+            let start = request.value(forHTTPHeaderField: "X-Plex-Container-Start") ?? "0"
+            let key = start == "0" ? "1" : "2"
+            wire = "{\"MediaContainer\":{\"offset\":\(start),\"size\":1,\"totalSize\":2,\"Metadata\":[\(Self.row(key))]}}"
+        case "/playlists":
+            wire = #"{"MediaContainer":{"size":1,"Metadata":[{"ratingKey":"90","title":"Fixture playlist","leafCount":1}]}}"#
+        case "/playlists/90/items":
+            wire = "{\"MediaContainer\":{\"size\":1,\"Metadata\":[\(Self.row("2", occurrence: true))]}}"
+        default:
+            // Never authorize media/image URLSession access, transcode decisions or progress.
+            unexpectedRequests += 1
+            throw MusicError.serverUnavailable
+        }
+        return HTTPResult(data: Data(wire.utf8), status: path.hasSuffix("/switch") ? 201 : 200, headers: [:])
+    }
+    private static func row(_ key: String, occurrence: Bool = false) -> String {
+        "{\"ratingKey\":\"\(key)\",\"librarySectionID\":\"7\",\"title\":\"Fixture track \(key)\",\"grandparentTitle\":\"Fixture artist\",\"parentTitle\":\"Fixture album\",\"thumb\":\"/library/metadata/\(key)/thumb/1\",\"Media\":[{\"audioCodec\":\"pcm\",\"container\":\"wav\",\"Part\":[{\"id\":\"part-\(key)\",\"key\":\"/library/parts/\(key)/file.wav\",\"size\":32}]}]\(occurrence ? ",\"playlistItemID\":\"501\"" : "")}"
+    }
+}
+
+@MainActor private final class HomeFixture {
+    let root: URL
+    let suite: String
+    let defaults: UserDefaults
+    let credentials: HomeCredentials
+    let transport = HomeTransport()
+    let client: PlexClient
+    let store: LibraryStore
+    let model: AppModel
+    let retainedTrack: Track
+    let remoteTrack: Track
+    var storedQueue: QueueSnapshot?
+    var protectedURL: URL?
+    let protectedBytes = Data(repeating: 0x5a, count: 32)
+
+    init() throws {
+        root = FileManager.default.temporaryDirectory.appending(path: "revamped-home-lock-\(UUID().uuidString)")
+        suite = "dev.revamped.home-lock-fixture.\(UUID().uuidString)"
+        defaults = UserDefaults(suiteName: suite)!
+        credentials = try HomeCredentials()
+        client = PlexClient(transport: transport, credentialStore: credentials)
+        store = try LibraryStore(root: root.appending(path: "Library"))
+        model = AppModel(preferences: defaults, plex: client, storageRoot: root, libraryStore: store,
+                         audioSessionAdmission: { preconditionFailure("Home lock fixture attempted audio admission") })
+        func track(_ key: String) -> Track {
+            Track(id: .init(account: "1", server: "fixture-server", library: "7", key: key),
+                title: "Fixture track \(key)", artist: "Fixture artist", album: "Fixture album",
+                artworkPath: "/library/metadata/\(key)/thumb/1",
+                parts: [.init(id: "part-\(key)", path: "/library/parts/\(key)/file.wav", size: 32,
+                              quality: .init(codec: "pcm", container: "wav"))])
+        }
+        retainedTrack = track("1")
+        remoteTrack = track("2")
+    }
+    func cleanUp() {
+        defaults.removePersistentDomain(forName: suite)
+        try? FileManager.default.removeItem(at: root)
+    }
+    func seedProtectedState() async throws {
+        let input = root.appending(path: "fixture-original.wav")
+        try protectedBytes.write(to: input)
+        _ = try await store.importOriginalFile(input, track: retainedTrack, part: retainedTrack.parts[0],
+            retentionID: "fixture-retention", metadataInspector: { _ in .init(codec: "pcm", container: "wav") })
+        protectedURL = try await store.localURL(for: retainedTrack.id)
+        let first = QueueEntry(track: remoteTrack), duplicate = QueueEntry(track: remoteTrack)
+        storedQueue = QueueSnapshot(entries: [first, duplicate], currentID: duplicate.id, position: 0.04)
+        try await store.saveQueue(storedQueue!, account: "1")
+    }
+    func preparePicker() async throws {
+        await model.restore()
+        check(model.requiresProfileSelection && model.homeMembers.count == 2 && model.accountID == nil)
+        check(try credentials.retainedBootstrap())
+    }
+    func unlock(_ id: String = "1") async {
+        let member = model.homeMembers.first { $0.id == id }!
+        await model.unlockHomeProfile(member, pin: member.isProtected ? "2468" : nil)
+    }
+    func selected() async throws {
+        try await seedProtectedState()
+        try await preparePicker()
+        await unlock()
+        check(model.accountID == "1" && model.canUseSelectedLibrary && !model.requiresProfileSelection)
+        check(model.offlineTracks.count == 1 && model.hasMoreTracks && !model.playlists.isEmpty)
+        check(model.playback.phase == .paused && model.playback.snapshot == storedQueue)
+    }
+    func assertLocked() async throws {
+        try await waitFor("fresh profile directory") {
+            self.model.requiresProfileSelection && self.model.accountID == nil && self.model.homeMembers.count == 2 && !self.model.isLoadingProfiles
+        }
+        check(!model.canUseSelectedLibrary && !model.canPlay(retainedTrack))
+        check(model.tracks.isEmpty && model.offlineTracks.isEmpty && model.playlists.isEmpty && model.queue.isEmpty)
+        check(model.selectedServer == nil && model.selectedLibrary == nil && model.profileError == nil)
+        check(try await client.homeSelectionRequired())
+        check(await client.activeProfileSession() == nil)
+        check(try credentials.retainedBootstrap())
+        if let storedQueue {
+            check(await store.queue(account: "1") == storedQueue)
+            check(try Data(contentsOf: protectedURL!) == protectedBytes)
+            check(await store.downloads(account: "1").count == 1)
+        }
+        check(await transport.unexpectedRequests == 0)
+    }
+}
+
+@MainActor private func waitFor(_ label: String, condition: @MainActor () async -> Bool) async throws {
+    let deadline = ContinuousClock.now + .seconds(3)
+    while !(await condition()) {
+        guard ContinuousClock.now < deadline else { preconditionFailure("Timed out: \(label)") }
+        try await Task.sleep(for: .milliseconds(5))
+    }
+}
+
+@main struct HomeProfileLockChecks {
+    @MainActor static func main() async throws {
+        guard ProcessInfo.processInfo.environment["REVAMPED_APP_MODEL_FIXTURE_EXECUTION"] == "1" else {
+            print("NOT RUN: sole native driver's explicit execution marker required")
+            return
+        }
+        let cases = ["initial401", "initial498", "refresh", "server", "library", "more", "playlist", "download", "artwork", "palette", "resolver", "timeout", "pms", "staleLibrary", "staleTimeout", "newProfile", "device", "commitCancel", "commitRetry"]
+        let requested = ProcessInfo.processInfo.environment["REVAMPED_HOME_LOCK_CASE"]
+        check(requested == nil || cases.contains(requested!))
+        for name in cases where requested == nil || requested == name {
+            try await run(name)
+            print("PASS: actual Home profile lock case \(name)")
+        }
+        print("PASS: selected actual Client/AppModel fixtures; no real credentials, network, media item or audio admission")
+    }
+    @MainActor private static func run(_ name: String) async throws {
+        let fixture = try HomeFixture()
+        defer { fixture.cleanUp() }
+        if name.hasPrefix("initial") {
+            try await fixture.preparePicker()
+            await fixture.transport.arm("/api/v2/resources", .init(status: name == "initial401" ? 401 : 498))
+            await fixture.unlock()
+            try await fixture.assertLocked()
+            return
+        }
+        if name.hasPrefix("commit") {
+            try await fixture.preparePicker()
+            let gate = ResponseGate()
+            await fixture.transport.arm("/api/v2/user", .init(gate: gate))
+            let unlock = Task { await fixture.unlock() }
+            try await waitFor("verification response gate") { gate.entered }
+            try committedButUnpublishedCancel(fixture, gate: gate)
+            if name == "commitRetry" {
+                // A new selection must wait for all prior cancellation/re-lock operations.
+                await fixture.unlock("2")
+                await unlock.value
+                check(fixture.model.accountID == "2" && fixture.model.canUseSelectedLibrary)
+                check(await fixture.client.activeProfileSession()?.profileID == "2")
+                check(!(try await fixture.client.homeSelectionRequired()))
+            } else {
+                await unlock.value
+                try await waitFor("canonical Client re-lock") { (try? await fixture.client.homeSelectionRequired()) == true }
+                check(fixture.model.requiresProfileSelection && !fixture.model.canUseSelectedLibrary)
+                check(await fixture.client.activeProfileSession() == nil)
+            }
+            check(try fixture.credentials.retainedBootstrap())
+            check(await fixture.transport.unexpectedRequests == 0)
+            return
+        }
+        try await fixture.selected()
+        if ["staleLibrary", "staleTimeout", "newProfile", "device"].contains(name) {
+            let gate = ResponseGate()
+            await fixture.transport.arm("/playlists/90/items", .init(status: name == "staleTimeout" ? nil : 401, timeout: name == "staleTimeout", gate: gate))
+            let playlist = fixture.model.playlists[0]
+            let oldRead = Task { await fixture.model.loadPlaylist(playlist) }
+            try await waitFor("obsolete playlist gate") { gate.entered }
+            if name == "staleLibrary" || name == "staleTimeout" {
+                let previous = fixture.model.libraryPresentationID
+                await fixture.model.chooseLibrary(fixture.model.libraries[0])
+                check(fixture.model.libraryPresentationID != previous)
+                if name == "staleLibrary" { await fixture.transport.arm("/api/v2/resources", .init(status: 401)) }
+                gate.release()
+                _ = await oldRead.value
+                // Old library publication is stale, but its revocation still locks this same person.
+                if name == "staleLibrary" {
+                    try await fixture.assertLocked()
+                } else {
+                    check(fixture.model.accountID == "1" && fixture.model.canUseSelectedLibrary && fixture.model.error == nil)
+                    check(!(try await fixture.client.homeSelectionRequired()))
+                    check(await fixture.store.queue(account: "1") == fixture.storedQueue)
+                }
+            } else if name == "newProfile" {
+                await fixture.model.beginHomeProfileSelection()
+                await fixture.unlock("2")
+                gate.release()
+                _ = await oldRead.value
+                check(fixture.model.accountID == "2" && fixture.model.canUseSelectedLibrary && fixture.model.error == nil)
+                check(await fixture.client.activeProfileSession()?.profileID == "2")
+            } else {
+                await fixture.model.selectDeviceLibrary()
+                let library = fixture.model.deviceLibraryID
+                gate.release()
+                _ = await oldRead.value
+                check(library != nil && fixture.model.deviceLibraryID == library && fixture.model.canImportMusic)
+                check(!fixture.model.requiresProfileSelection && fixture.model.error == nil)
+            }
+            return
+        }
+        if name == "timeout" || name == "pms" {
+            if name == "timeout" {
+                await fixture.transport.arm("/api/v2/resources", .init(timeout: true))
+                await fixture.model.refresh()
+            } else {
+                await fixture.transport.arm("/playlists/90/items", .init(status: 401), count: 2)
+                _ = await fixture.model.loadPlaylist(fixture.model.playlists[0])
+            }
+            check(fixture.model.error != nil && fixture.model.accountID == "1" && fixture.model.canUseSelectedLibrary)
+            check(fixture.model.canPlay(fixture.retainedTrack) && fixture.model.offlineTracks.count == 1)
+            check(fixture.model.playback.snapshot == fixture.storedQueue)
+            check(!(try await fixture.client.homeSelectionRequired()))
+            check(try Data(contentsOf: fixture.protectedURL!) == fixture.protectedBytes)
+            return
+        }
+        if name == "refresh" {
+            await fixture.transport.arm("/api/v2/resources", .init(status: 401))
+        } else {
+            // Real Client lock, rather than a model-policy imitation, exposes each boundary.
+            try await fixture.client.requireHomeProfileSelection()
+        }
+        switch name {
+        case "refresh": await fixture.model.refresh()
+        case "server": await fixture.model.chooseServer(fixture.model.servers[0])
+        case "library": await fixture.model.chooseLibrary(fixture.model.libraries[0])
+        case "more": await fixture.model.loadMore()
+        case "playlist": _ = await fixture.model.loadPlaylist(fixture.model.playlists[0])
+        case "download": await fixture.model.download(fixture.remoteTrack)
+        case "artwork": _ = await fixture.model.artworkData(for: fixture.remoteTrack)
+        case "palette": await fixture.model.selectArtwork(for: fixture.remoteTrack)
+        case "resolver":
+            // Restored queue owns the real model resolver. Locked Client fails before any asset/item.
+            fixture.model.playback.resume()
+        default: preconditionFailure("Unknown fixture case")
+        }
+        try await fixture.assertLocked()
+    }
+
+    /// ONLY fixture scheduling: hold MainActor for at most two seconds while Client commits.
+    /// Production code has no blocking hook. Detached observer never needs MainActor.
+    @MainActor private static func committedButUnpublishedCancel(_ fixture: HomeFixture, gate: ResponseGate) throws {
+        let committed = DispatchSemaphore(value: 0)
+        let client = fixture.client
+        let observer = Task.detached {
+            let deadline = ContinuousClock.now + .seconds(2)
+            while ContinuousClock.now < deadline, !Task.isCancelled {
+                if await client.activeProfileSession()?.profileID == "1" { committed.signal(); return }
+                try? await Task.sleep(for: .milliseconds(1))
+            }
+        }
+        defer { observer.cancel(); gate.release() }
+        gate.release()
+        check(committed.wait(timeout: .now() + 2) == .success, "Client did not commit within bounded fixture rendezvous")
+        check(fixture.model.accountID == nil && fixture.model.requiresProfileSelection && fixture.model.isUnlockingProfile)
+        fixture.model.cancelProfileUnlock()
+    }
+}

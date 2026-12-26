@@ -1,0 +1,457 @@
+import Foundation
+import RevAMPedDomain
+import Testing
+@testable import PlaybackKit
+
+/// Actual loader/admission studies with finite injected replies. No asset/player/default send or media.
+@MainActor
+@Suite
+struct AuthorizedMediaLoaderTests {
+    @Test func strongRangesUseTheActualSafeConditionalRequest() async throws {
+        let transport = ScriptedRangeReplies([
+            rangeReply(offset: 0, total: 8, tag: "\"edition-A\"", bytes: [1, 2, 3, 4]),
+            rangeReply(offset: 4, total: 8, tag: "\"edition-A\"", bytes: [5, 6, 7, 8])
+        ])
+        let loader = try fixtureLoader { request, limit in try await transport.send(request, limit: limit) }
+        defer { loader.cancel() }
+        let sink = RangeSink()
+        #expect(loader.rangeConsistency == .notStarted)
+        try await loader.readRange(offset: 0, count: 4, deliver: sink.append)
+        try await loader.readRange(offset: 4, count: 4, deliver: sink.append)
+        #expect(sink.bytes == Data([1, 2, 3, 4, 5, 6, 7, 8]))
+        #expect(loader.rangeConsistency == .strongValidator)
+        let requests = await transport.requests
+        #expect(requests.count == 2)
+        #expect(requests.map { $0.value(forHTTPHeaderField: "Range") } == ["bytes=0-3", "bytes=4-7"])
+        #expect(requests.map { $0.value(forHTTPHeaderField: "If-Range") } == [nil, "\"edition-A\""])
+        #expect(requests.allSatisfy { $0.value(forHTTPHeaderField: "Accept-Encoding") == "identity" })
+        #expect(requests.allSatisfy { $0.value(forHTTPHeaderField: "X-RevAMPed-Fixture") == "finite-only" })
+        #expect(await transport.limits == [4, 4])
+    }
+
+    @Test func equalLengthChangedValidatorNeverDeliversSplicedBytes() async throws {
+        let transport = ScriptedRangeReplies([
+            rangeReply(offset: 0, total: 8, tag: "\"edition-A\"", bytes: [1, 2, 3, 4]),
+            rangeReply(offset: 4, total: 8, tag: "\"edition-B\"", bytes: [91, 92, 93, 94])
+        ])
+        let loader = try fixtureLoader { request, limit in try await transport.send(request, limit: limit) }
+        defer { loader.cancel() }
+        let sink = RangeSink()
+        try await loader.readRange(offset: 0, count: 4, deliver: sink.append)
+        let result = await attempt(loader, sink: sink, offset: 4)
+        #expect(result == .failure(.invalidResponse))
+        #expect(sink.deliveries.count == 1)
+        #expect(sink.bytes == Data([1, 2, 3, 4]))
+        #expect(loader.rangeConsistency == .strongValidator)
+    }
+
+    @Test func sameValidatorWithChangedLengthPreservesTheAcceptedRepresentation() async throws {
+        let transport = ScriptedRangeReplies([
+            rangeReply(offset: 0, total: 8, tag: "\"A\"", bytes: [1, 2, 3, 4]),
+            rangeReply(offset: 4, total: 12, tag: "\"A\"", bytes: [5, 6, 7, 8]),
+            rangeReply(offset: 4, total: 8, tag: "\"A\"", bytes: [5, 6, 7, 8])
+        ])
+        let loader = try fixtureLoader { request, limit in try await transport.send(request, limit: limit) }
+        defer { loader.cancel() }
+        let sink = RangeSink()
+        try await loader.readRange(offset: 0, count: 4, deliver: sink.append)
+        #expect(await attempt(loader, sink: sink, offset: 4) == .failure(.invalidResponse))
+        #expect(sink.deliveries.count == 1)
+        try await loader.readRange(offset: 4, count: 4, deliver: sink.append)
+        #expect(sink.bytes == Data([1, 2, 3, 4, 5, 6, 7, 8]))
+    }
+
+    @Test(arguments: CanonicallyEquivalentTagPair.allCases)
+    private func distinctOpaqueValidatorOctetsCannotUseUnicodeCanonicalEquality(_ pair: CanonicallyEquivalentTagPair) async throws {
+        let transport = ScriptedRangeReplies([
+            rangeReply(offset: 0, total: 8, tag: pair.pinned, bytes: [1, 2, 3, 4]),
+            rangeReply(offset: 4, total: 8, tag: pair.other, bytes: [91, 92, 93, 94]),
+            rangeReply(offset: 4, total: 8, tag: pair.pinned, bytes: [5, 6, 7, 8])
+        ])
+        let loader = try fixtureLoader { request, limit in try await transport.send(request, limit: limit) }
+        defer { loader.cancel() }
+        let sink = RangeSink()
+        try await loader.readRange(offset: 0, count: 4, deliver: sink.append)
+        #expect(await attempt(loader, sink: sink, offset: 4) == .failure(.invalidResponse))
+        #expect(sink.bytes == Data([1, 2, 3, 4]))
+        #expect(sink.deliveries.count == 1)
+        #expect(loader.rangeConsistency == .strongValidator)
+        try await loader.readRange(offset: 4, count: 4, deliver: sink.append)
+        #expect(sink.bytes == Data([1, 2, 3, 4, 5, 6, 7, 8]))
+        let requests = await transport.requests
+        #expect(requests.count == 3)
+        #expect(requests.dropFirst().allSatisfy { request in
+            request.value(forHTTPHeaderField: "If-Range")?.utf8.elementsEqual(pair.pinned.utf8) == true
+        })
+    }
+
+    @Test(arguments: PinnedTagFault.allCases)
+    private func pinnedRangesCannotLoseOrDowngradeTheirValidator(_ fault: PinnedTagFault) async throws {
+        let transport = ScriptedRangeReplies([
+            rangeReply(offset: 0, total: 8, tag: "\"A\"", bytes: [1, 2, 3, 4]),
+            rangeReply(offset: 4, total: 8, tag: fault.value, bytes: [9, 9, 9, 9]),
+            rangeReply(offset: 4, total: 8, tag: "\"A\"", bytes: [5, 6, 7, 8])
+        ])
+        let loader = try fixtureLoader { request, limit in try await transport.send(request, limit: limit) }
+        defer { loader.cancel() }
+        let sink = RangeSink()
+        try await loader.readRange(offset: 0, count: 4, deliver: sink.append)
+        #expect(await attempt(loader, sink: sink, offset: 4) == .failure(.invalidResponse))
+        #expect(sink.deliveries.count == 1)
+        #expect(loader.rangeConsistency == .strongValidator)
+        try await loader.readRange(offset: 4, count: 4, deliver: sink.append)
+        #expect(sink.bytes == Data([1, 2, 3, 4, 5, 6, 7, 8]))
+    }
+
+    @Test(arguments: UnverifiedTag.allCases)
+    private func laterStrongValidationNeverUpgradesEarlierUnverifiedCoverage(_ initial: UnverifiedTag) async throws {
+        let transport = ScriptedRangeReplies([
+            rangeReply(offset: 0, total: 12, tag: initial.value, bytes: [1, 2, 3, 4]),
+            rangeReply(offset: 4, total: 12, tag: "\"later\"", bytes: [5, 6, 7, 8]),
+            rangeReply(offset: 8, total: 12, tag: "\"later\"", bytes: [9, 10, 11, 12])
+        ])
+        let loader = try fixtureLoader { request, limit in try await transport.send(request, limit: limit) }
+        defer { loader.cancel() }
+        let sink = RangeSink()
+        for offset in [Int64(0), 4, 8] {
+            try await loader.readRange(offset: offset, count: 4, deliver: sink.append)
+            #expect(loader.rangeConsistency == .unverified)
+        }
+        #expect(sink.bytes == Data((1...12).map { UInt8($0) }))
+        #expect(await transport.requests.map { $0.value(forHTTPHeaderField: "If-Range") } == [nil, nil, "\"later\""])
+    }
+
+    @Test(arguments: MalformedTag.allCases)
+    private func malformedPresentInitialTagsCannotMasqueradeAsMissing(_ tag: MalformedTag) async throws {
+        let transport = ScriptedRangeReplies([
+            rangeReply(offset: 0, total: 4, tag: tag.value, bytes: [1, 2, 3, 4]),
+            rangeReply(offset: 0, total: 4, tag: "\"valid\"", bytes: [1, 2, 3, 4])
+        ])
+        let loader = try fixtureLoader { request, limit in try await transport.send(request, limit: limit) }
+        defer { loader.cancel() }
+        let sink = RangeSink()
+        #expect(await attempt(loader, sink: sink) == .failure(.invalidResponse))
+        #expect(sink.deliveries.isEmpty)
+        #expect(loader.rangeConsistency == .notStarted)
+        try await loader.readRange(offset: 0, count: 4, deliver: sink.append)
+        #expect(loader.rangeConsistency == .strongValidator)
+    }
+
+    @Test(arguments: ValidStrongTag.allCases)
+    private func validOpaqueStrongTagsAreComparedWithoutNormalizingTheirContent(_ tag: ValidStrongTag) async throws {
+        let transport = ScriptedRangeReplies([
+            rangeReply(offset: 0, total: 8, tag: tag.value, bytes: [1, 2, 3, 4]),
+            rangeReply(offset: 4, total: 8, tag: tag.value, bytes: [5, 6, 7, 8])
+        ])
+        let loader = try fixtureLoader { request, limit in try await transport.send(request, limit: limit) }
+        defer { loader.cancel() }
+        let sink = RangeSink()
+        try await loader.readRange(offset: 0, count: 4, deliver: sink.append)
+        try await loader.readRange(offset: 4, count: 4, deliver: sink.append)
+        #expect(loader.rangeConsistency == .strongValidator)
+        #expect(sink.deliveries.count == 2)
+        #expect(await transport.requests.last?.value(forHTTPHeaderField: "If-Range") == tag.conditionalValue)
+    }
+
+    @Test func alreadyDispatchedParallelRangeCannotReplaceTheFirstAcceptedPin() async throws {
+        let first = HeldRangeReply(), second = HeldRangeReply()
+        let loader = try fixtureLoader { request, limit in
+            if request.value(forHTTPHeaderField: "Range") == "bytes=0-3" { return try await first.send(request, limit: limit) }
+            return try await second.send(request, limit: limit)
+        }
+        defer { loader.cancel() }
+        let sink = RangeSink()
+        let firstTask = Task { await attempt(loader, sink: sink) }
+        let secondTask = Task { await attempt(loader, sink: sink, offset: 4) }
+        await first.waitUntilHeld(); await second.waitUntilHeld()
+        try await first.respond(rangeReply(offset: 0, total: 8, tag: "\"first\"", bytes: [1, 2, 3, 4]))
+        #expect(await firstTask.value == .success)
+        try await second.respond(rangeReply(offset: 4, total: 8, tag: "\"other\"", bytes: [8, 8, 8, 8]))
+        #expect(await secondTask.value == .failure(.invalidResponse))
+        #expect(sink.bytes == Data([1, 2, 3, 4]))
+        #expect(await second.request?.value(forHTTPHeaderField: "If-Range") == nil)
+        #expect(loader.rangeConsistency == .strongValidator)
+    }
+
+    @Test func reverseParallelCompletionUsesTheActualFirstAcceptedReply() async throws {
+        let first = HeldRangeReply(), second = HeldRangeReply()
+        let loader = try fixtureLoader { request, limit in
+            if request.value(forHTTPHeaderField: "Range") == "bytes=0-3" { return try await first.send(request, limit: limit) }
+            return try await second.send(request, limit: limit)
+        }
+        defer { loader.cancel() }
+        let sink = RangeSink()
+        let a = Task { await attempt(loader, sink: sink) }, b = Task { await attempt(loader, sink: sink, offset: 4) }
+        await first.waitUntilHeld(); await second.waitUntilHeld()
+        try await second.respond(rangeReply(offset: 4, total: 8, tag: "\"same\"", bytes: [5, 6, 7, 8]))
+        #expect(await b.value == .success)
+        try await first.respond(rangeReply(offset: 0, total: 8, tag: "\"same\"", bytes: [1, 2, 3, 4]))
+        #expect(await a.value == .success)
+        #expect(sink.deliveries.map(\.range.start) == [4, 0])
+        #expect(loader.rangeConsistency == .strongValidator)
+    }
+
+    @Test func cancelledTaskCannotPublishAReplyFromCancellationIgnoringTransport() async throws {
+        let held = HeldRangeReply()
+        let loader = try fixtureLoader { request, limit in try await held.send(request, limit: limit) }
+        defer { loader.cancel() }
+        let sink = RangeSink(), task = Task { await attempt(loader, sink: sink) }
+        await held.waitUntilHeld()
+        task.cancel()
+        try await held.respond(rangeReply(offset: 0, total: 4, tag: "\"late\"", bytes: [1, 2, 3, 4]))
+        #expect(await task.value == .cancelled)
+        #expect(sink.deliveries.isEmpty)
+        #expect(loader.rangeConsistency == .notStarted)
+    }
+
+    @Test func synchronousRetirementRejectsHeldReplyAndEveryNewRead() async throws {
+        let held = HeldRangeReply()
+        let loader = try fixtureLoader { request, limit in try await held.send(request, limit: limit) }
+        let sink = RangeSink(), task = Task { await attempt(loader, sink: sink) }
+        await held.waitUntilHeld()
+        loader.cancel()
+        try await held.respond(rangeReply(offset: 0, total: 4, tag: "\"late\"", bytes: [1, 2, 3, 4]))
+        #expect(await task.value == .cancelled)
+        #expect(await attempt(loader, sink: sink) == .cancelled)
+        #expect(await held.requestCount == 1)
+        #expect(sink.deliveries.isEmpty)
+        #expect(loader.rangeConsistency == .notStarted)
+        loader.cancel()
+    }
+
+    @Test func currentRequestCancellationIsCheckedAfterTheFetchAwait() async throws {
+        let held = HeldRangeReply()
+        let loader = try fixtureLoader { request, limit in try await held.send(request, limit: limit) }
+        defer { loader.cancel() }
+        let sink = RangeSink()
+        let task = Task { await attempt(loader, sink: sink, requestIsCancelled: { sink.requestIsCancelled }) }
+        await held.waitUntilHeld()
+        sink.requestIsCancelled = true
+        try await held.respond(rangeReply(offset: 0, total: 4, tag: "\"late\"", bytes: [1, 2, 3, 4]))
+        #expect(await task.value == .cancelled)
+        #expect(sink.deliveries.isEmpty)
+        #expect(loader.rangeConsistency == .notStarted)
+    }
+
+    @Test func retirementSuppressesAnObsoleteThrownTransportError() async throws {
+        let held = HeldRangeReply()
+        let loader = try fixtureLoader { request, limit in try await held.send(request, limit: limit) }
+        let sink = RangeSink(), task = Task { await attempt(loader, sink: sink) }
+        await held.waitUntilHeld()
+        loader.cancel()
+        try await held.fail(.serverUnavailable)
+        #expect(await task.value == .cancelled)
+        #expect(sink.deliveries.isEmpty)
+        #expect(loader.rangeConsistency == .notStarted)
+    }
+
+    @Test(arguments: [200, 302, 401, 403, 500])
+    func unsuccessfulStatusCannotDeliverOrPin(_ status: Int) async throws {
+        let transport = ScriptedRangeReplies([.init(statusCode: status, contentRange: "bytes 0-3/4", entityTag: "\"A\"", mimeType: "audio/wav", data: Data([1, 2, 3, 4]))])
+        let loader = try fixtureLoader { request, limit in try await transport.send(request, limit: limit) }
+        defer { loader.cancel() }
+        let sink = RangeSink()
+        let expected: MusicError = status == 401 ? .authenticationRequired : (status == 403 ? .forbidden : .invalidResponse)
+        #expect(await attempt(loader, sink: sink) == .failure(expected))
+        #expect(sink.deliveries.isEmpty)
+        #expect(loader.rangeConsistency == .notStarted)
+        #expect(await transport.requests.count == 1)
+    }
+
+    @Test func conditionalFullBodyResponseCannotBeSplicedIntoPinnedRanges() async throws {
+        let transport = ScriptedRangeReplies([
+            rangeReply(offset: 0, total: 8, tag: "\"A\"", bytes: [1, 2, 3, 4]),
+            .init(statusCode: 200, contentRange: nil, entityTag: "\"B\"", mimeType: "audio/wav", data: Data([9, 9, 9, 9, 9, 9, 9, 9]))
+        ])
+        let loader = try fixtureLoader { request, limit in try await transport.send(request, limit: limit) }
+        defer { loader.cancel() }
+        let sink = RangeSink()
+        try await loader.readRange(offset: 0, count: 4, deliver: sink.append)
+        #expect(await attempt(loader, sink: sink, offset: 4) == .failure(.invalidResponse))
+        #expect(sink.bytes == Data([1, 2, 3, 4]))
+        #expect(await transport.requests.last?.value(forHTTPHeaderField: "If-Range") == "\"A\"")
+    }
+
+    @Test(arguments: RangeReplyFault.allCases)
+    private func malformedRangeOrBodyCannotReachDelivery(_ fault: RangeReplyFault) async throws {
+        let transport = ScriptedRangeReplies([fault.reply,
+            rangeReply(offset: 0, total: 4, tag: "\"A\"", bytes: [1, 2, 3, 4])])
+        let loader = try fixtureLoader { request, limit in try await transport.send(request, limit: limit) }
+        defer { loader.cancel() }
+        let sink = RangeSink()
+        #expect(await attempt(loader, sink: sink) == .failure(.invalidResponse))
+        #expect(sink.deliveries.isEmpty)
+        #expect(loader.rangeConsistency == .notStarted)
+        try await loader.readRange(offset: 0, count: 4, deliver: sink.append)
+        #expect(sink.bytes == Data([1, 2, 3, 4]))
+        #expect(loader.rangeConsistency == .strongValidator)
+    }
+
+    @Test(arguments: InvalidRangeBounds.allCases)
+    private func invalidArithmeticNeverDispatchesTransport(_ bounds: InvalidRangeBounds) async throws {
+        let transport = ScriptedRangeReplies([])
+        let loader = try fixtureLoader { request, limit in try await transport.send(request, limit: limit) }
+        defer { loader.cancel() }
+        let sink = RangeSink()
+        #expect(await attempt(loader, sink: sink, offset: bounds.offset, count: bounds.count) == .failure(.invalidResponse))
+        #expect(await transport.requests.isEmpty)
+        #expect(sink.deliveries.isEmpty)
+    }
+
+    @Test(arguments: UnsafeMediaURL.allCases)
+    private func injectedTransportCannotBypassTheActualConstructorSafetyGate(_ unsafe: UnsafeMediaURL) {
+        #expect(throws: MusicError.unsafeURL) {
+            _ = try AuthorizedMediaLoader(authorization: .init(url: unsafe.url, headers: [:]), transport: { _, _ in throw MusicError.serverUnavailable })
+        }
+    }
+
+    private func fixtureLoader(_ transport: @escaping MediaRangeTransport) throws -> AuthorizedMediaLoader {
+        // Deliberately synthetic non-credential header; there is never a default transport send.
+        try AuthorizedMediaLoader(authorization: .init(url: URL(string: "https://range-fixture.invalid/original")!, headers: ["X-RevAMPed-Fixture": "finite-only", "If-Range": "untrusted-caller-value"]), transport: transport)
+    }
+
+    private func attempt(_ loader: AuthorizedMediaLoader, sink: RangeSink, offset: Int64 = 0, count: Int64 = 4,
+                         requestIsCancelled: @MainActor () -> Bool = { false }) async -> RangeAttempt {
+        do {
+            try await loader.readRange(offset: offset, count: count, requestIsCancelled: requestIsCancelled, deliver: sink.append)
+            return .success
+        } catch is CancellationError { return .cancelled }
+        catch let error as MusicError { return .failure(error) }
+        catch { return .unexpected }
+    }
+}
+
+private enum RangeAttempt: Equatable, Sendable { case success, cancelled, failure(MusicError), unexpected }
+
+@MainActor
+private final class RangeSink {
+    var deliveries: [MediaRangeDelivery] = []
+    var requestIsCancelled = false
+    var bytes: Data { deliveries.reduce(into: Data()) { $0.append($1.data) } }
+    func append(_ reply: MediaRangeDelivery) { deliveries.append(reply) }
+}
+
+private actor ScriptedRangeReplies {
+    private let replies: [MediaRangeResponse]
+    private(set) var requests: [URLRequest] = []
+    private(set) var limits: [Int64] = []
+    init(_ replies: [MediaRangeResponse]) { self.replies = replies }
+    func send(_ request: URLRequest, limit: Int64) throws -> MediaRangeResponse {
+        guard requests.count < 16 else { throw MusicError.invalidResponse }
+        requests.append(request); limits.append(limit)
+        guard requests.count <= replies.count else { throw MusicError.serverUnavailable }
+        return replies[requests.count - 1]
+    }
+}
+
+/// Deliberately ignores task cancellation until the test supplies one finite result.
+private actor HeldRangeReply {
+    private var pending: CheckedContinuation<MediaRangeResponse, any Error>?
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    private(set) var request: URLRequest?
+    private(set) var requestCount = 0
+    func send(_ request: URLRequest, limit: Int64) async throws -> MediaRangeResponse {
+        guard requestCount == 0, limit <= 256 * 1024 else { throw MusicError.invalidResponse }
+        self.request = request; requestCount += 1
+        return try await withCheckedThrowingContinuation { continuation in
+            pending = continuation
+            let ready = waiters; waiters.removeAll()
+            ready.forEach { $0.resume() }
+        }
+    }
+    func waitUntilHeld() async {
+        if pending != nil { return }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+    func respond(_ reply: MediaRangeResponse) throws {
+        guard let continuation = pending else { throw MusicError.invalidResponse }
+        pending = nil; continuation.resume(returning: reply)
+    }
+    func fail(_ error: MusicError) throws {
+        guard let continuation = pending else { throw MusicError.invalidResponse }
+        pending = nil; continuation.resume(throwing: error)
+    }
+}
+
+private func rangeReply(offset: Int64, total: Int64, tag: String?, bytes: [UInt8]) -> MediaRangeResponse {
+    .init(statusCode: 206, contentRange: "bytes \(offset)-\(offset + Int64(bytes.count) - 1)/\(total)", entityTag: tag, mimeType: "audio/wav", data: Data(bytes))
+}
+
+private enum PinnedTagFault: CaseIterable, Sendable {
+    case absent, weak, malformed
+    var value: String? { switch self { case .absent: nil; case .weak: "W/\"A\""; case .malformed: "unquoted" } }
+}
+private enum UnverifiedTag: CaseIterable, Sendable {
+    case absent, weak
+    var value: String? { self == .absent ? nil : "W/\"initial\"" }
+}
+private enum CanonicallyEquivalentTagPair: CaseIterable, Sendable {
+    case composedFirst, decomposedFirst
+    var pinned: String { self == .composedFirst ? "\"é\"" : "\"e\u{301}\"" }
+    var other: String { self == .composedFirst ? "\"e\u{301}\"" : "\"é\"" }
+}
+private enum MalformedTag: CaseIterable, Sendable {
+    case empty, bare, lowercaseWeak, innerQuote, innerSpace, control, delete, overlong
+    var value: String {
+        switch self {
+        case .empty: ""
+        case .bare: "A"
+        case .lowercaseWeak: "w/\"A\""
+        case .innerQuote: "\"A\"B\""
+        case .innerSpace: "\"A B\""
+        case .control: "\"A\nB\""
+        case .delete: "\"A\u{7f}B\""
+        case .overlong: "\"" + String(repeating: "a", count: 1_025) + "\""
+        }
+    }
+}
+private enum ValidStrongTag: CaseIterable, Sendable {
+    case emptyOpaque, backslash, caseSensitive, opaqueUTF8, outerWhitespace
+    var value: String { switch self { case .outerWhitespace: " \t\"A\"\t "; default: conditionalValue } }
+    var conditionalValue: String {
+        switch self {
+        case .emptyOpaque: "\"\""
+        case .backslash: "\"a\\b\""
+        case .caseSensitive: "\"MiXeD\""
+        case .opaqueUTF8: "\"é\""
+        case .outerWhitespace: "\"A\""
+        }
+    }
+}
+private enum RangeReplyFault: CaseIterable, Sendable {
+    case missingRange, repeatedSlash, trailingSlash, signedStart, wrongOffset, excessiveSpan, unknownTotal, zeroTotal, shortBody, extraBody, oversizedBody
+    var reply: MediaRangeResponse {
+        let range: String?
+        let bytes: Data
+        switch self {
+        case .missingRange: range = nil; bytes = Data([1, 2, 3, 4])
+        case .repeatedSlash: range = "bytes 0-3//4"; bytes = Data([1, 2, 3, 4])
+        case .trailingSlash: range = "bytes 0-3/4/"; bytes = Data([1, 2, 3, 4])
+        case .signedStart: range = "bytes +0-3/4"; bytes = Data([1, 2, 3, 4])
+        case .wrongOffset: range = "bytes 1-4/8"; bytes = Data([1, 2, 3, 4])
+        case .excessiveSpan: range = "bytes 0-4/8"; bytes = Data([1, 2, 3, 4, 5])
+        case .unknownTotal: range = "bytes 0-3/*"; bytes = Data([1, 2, 3, 4])
+        case .zeroTotal: range = "bytes 0-3/0"; bytes = Data([1, 2, 3, 4])
+        case .shortBody: range = "bytes 0-3/4"; bytes = Data([1, 2, 3])
+        case .extraBody: range = "bytes 0-3/4"; bytes = Data([1, 2, 3, 4, 5])
+        case .oversizedBody: range = "bytes 0-3/4"; bytes = Data(repeating: 1, count: 256 * 1024 + 1)
+        }
+        return .init(statusCode: 206, contentRange: range, entityTag: "\"A\"", mimeType: "audio/wav", data: bytes)
+    }
+}
+private enum InvalidRangeBounds: CaseIterable, Sendable {
+    case negativeOffset, zeroCount, negativeCount, oversizedCount, overflowingEnd
+    var offset: Int64 { switch self { case .negativeOffset: -1; case .overflowingEnd: .max; default: 0 } }
+    var count: Int64 { switch self { case .zeroCount: 0; case .negativeCount: -1; case .oversizedCount: 256 * 1024 + 1; case .overflowingEnd: 2; default: 4 } }
+}
+private enum UnsafeMediaURL: CaseIterable, Sendable {
+    case insecure, tokenQuery, userInfo, fragment
+    var url: URL {
+        switch self {
+        case .insecure: URL(string: "http://range-fixture.invalid/original")!
+        case .tokenQuery: URL(string: "https://range-fixture.invalid/original?token=synthetic-not-a-credential")!
+        case .userInfo: URL(string: "https://fixture-user@range-fixture.invalid/original")!
+        case .fragment: URL(string: "https://range-fixture.invalid/original#fragment")!
+        }
+    }
+}

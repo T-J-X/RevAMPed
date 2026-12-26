@@ -1,0 +1,226 @@
+import DesignSystem
+import Foundation
+import Testing
+@testable import NativeIconControllers
+
+@MainActor
+struct AppIconControllerChecks {
+    @MainActor private final class Fake {
+        struct Request {
+            let name: String?
+            let completion: @Sendable (Bool) -> Void
+        }
+        var name: String?
+        var supported = true
+        var active = true
+        var previews = Set(PrismAppIconChoice.allCases)
+        var registered = Set(PrismAppIconChoice.allCases)
+        var reads = 0
+        var requests: [Request] = []
+        var completesSynchronously = false
+        func native() -> AppIconController.Native {
+            .init(supportsAlternateIcons: { self.reads += 1; return self.supported },
+                  currentAlternateIconName: { self.reads += 1; return self.name },
+                  isActive: { self.reads += 1; return self.active },
+                  isRegistered: { self.registered.contains($0) }, hasPreview: { self.previews.contains($0) },
+                  apply: { name, completion in
+                      self.requests.append(.init(name: name, completion: completion))
+                      if self.completesSynchronously { self.name = name; completion(true) }
+                  })
+        }
+    }
+    private func preferences() throws -> (String, UserDefaults) {
+        let suite = "dev.revamped.icon-controller-unit.\(UUID().uuidString)"
+        return (suite, try #require(UserDefaults(suiteName: suite)))
+    }
+    private func settle(_ controller: AppIconController) async throws {
+        for _ in 0..<100 {
+            await Task.yield()
+            if !controller.isPending { return }
+        }
+        try #require(!controller.isPending)
+    }
+
+    @Test func constructionAndReconcileNeverApplyASavedPreference() throws {
+        let (suite, defaults) = try preferences()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set("electric", forKey: AppIconController.preferenceKey)
+        let fake = Fake(); fake.name = "PrismPearl"
+        let controller = AppIconController(defaults: defaults, native: fake.native())
+        #expect(fake.reads == 0 && fake.requests.isEmpty && !controller.hasReconciled)
+        controller.reconcile()
+        #expect(controller.currentChoice == .pearl)
+        #expect(defaults.string(forKey: AppIconController.preferenceKey) == "electric")
+        #expect(fake.requests.isEmpty)
+        fake.name = "AnUnknownSystemIcon"
+        controller.reconcile()
+        #expect(controller.currentChoice == nil && fake.requests.isEmpty)
+        fake.name = nil
+        controller.reconcile()
+        #expect(controller.currentChoice == .prismPulse && fake.requests.isEmpty)
+    }
+
+    @Test func everyChoiceUsesItsRealNameAndPrimaryResetUsesNil() async throws {
+        let (suite, defaults) = try preferences()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let fake = Fake()
+        let actual = AppIconController(defaults: defaults, native: fake.native())
+        actual.reconcile()
+        for choice in PrismAppIconChoice.allCases.dropFirst() {
+            #expect(actual.choose(choice) && actual.canApply && actual.applyDraft())
+            let request = try #require(fake.requests.last)
+            #expect(request.name == choice.alternateIconName)
+            #expect(actual.currentChoice != choice && actual.isPending)
+            fake.name = request.name
+            request.completion(true)
+            try await settle(actual)
+            #expect(actual.currentChoice == choice && actual.draftChoice == nil)
+            #expect(defaults.string(forKey: AppIconController.preferenceKey) == choice.rawValue)
+        }
+        #expect(actual.choose(.prismPulse) && actual.applyDraft())
+        let reset = try #require(fake.requests.last)
+        #expect(reset.name == nil)
+        fake.name = nil; reset.completion(true)
+        try await settle(actual)
+        #expect(actual.currentChoice == .prismPulse)
+        #expect(defaults.string(forKey: AppIconController.preferenceKey) == "prism-pulse")
+        #expect(fake.requests.count == 6)
+    }
+
+    @Test func pendingCannotBeCancelledResampledOrPoisonedByOldCallbacks() async throws {
+        let (suite, defaults) = try preferences()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let fake = Fake(), controller = AppIconController(defaults: defaults, native: fake.native())
+        controller.reconcile(); controller.choose(.aurora)
+        #expect(controller.applyDraft())
+        let old = try #require(fake.requests.first)
+        #expect(!controller.choose(.ember) && !controller.choose(.aurora))
+        #expect(!controller.cancelDraft() && !controller.applyDraft() && !controller.canApply)
+        #expect(fake.requests.count == 1 && controller.currentChoice == .prismPulse)
+        old.completion(false); try await settle(controller)
+        #expect(controller.issue == .changeFailed && controller.draftChoice == .aurora)
+        controller.choose(.ember); #expect(controller.applyDraft())
+        let new = try #require(fake.requests.last)
+        old.completion(true)
+        for _ in 0..<5 { await Task.yield() }
+        #expect(controller.isPending && controller.pendingChoice == .ember && controller.issue == nil)
+        fake.name = new.name; new.completion(true); try await settle(controller)
+        old.completion(false); new.completion(false)
+        for _ in 0..<5 { await Task.yield() }
+        #expect(controller.currentChoice == .ember && controller.issue == nil)
+        #expect(defaults.string(forKey: AppIconController.preferenceKey) == "ember")
+        #expect(fake.requests.count == 2)
+    }
+
+    @Test func failureAndSuccessNameMismatchPreserveActualIconAndRetryDraft() async throws {
+        let (suite, defaults) = try preferences()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set("prism-pulse", forKey: AppIconController.preferenceKey)
+        let fake = Fake(), controller = AppIconController(defaults: defaults, native: fake.native())
+        controller.choose(.midnight); #expect(controller.applyDraft())
+        try #require(fake.requests.last).completion(false)
+        try await settle(controller)
+        #expect(controller.issue == .changeFailed && controller.currentChoice == .prismPulse)
+        #expect(controller.draftChoice == .midnight && controller.canApply)
+        #expect(defaults.string(forKey: AppIconController.preferenceKey) == "prism-pulse")
+        #expect(controller.applyDraft())
+        try #require(fake.requests.last).completion(true)
+        try await settle(controller)
+        #expect(controller.issue == .unconfirmedChange && controller.currentChoice == .prismPulse)
+        #expect(controller.draftChoice == .midnight)
+        #expect(defaults.string(forKey: AppIconController.preferenceKey) == "prism-pulse")
+        #expect(fake.requests.count == 2) // No automatic retry after either result.
+    }
+
+    @Test func admissionRechecksCapabilityActivityAndResourcesBeforeEveryWrite() throws {
+        let (suite, defaults) = try preferences()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let fake = Fake(), controller = AppIconController(defaults: defaults, native: fake.native())
+        controller.reconcile(); controller.choose(.pearl)
+        #expect(controller.canApply)
+        fake.supported = false
+        #expect(!controller.applyDraft() && controller.issue == .unsupported && !controller.canApply)
+        fake.supported = true; fake.active = false
+        #expect(!controller.applyDraft() && controller.issue == .inactive && !controller.canApply)
+        fake.active = true; fake.registered.remove(.pearl)
+        #expect(!controller.applyDraft() && controller.issue == .unavailableResource && !controller.canApply)
+        fake.registered.insert(.pearl); fake.previews.remove(.pearl)
+        #expect(!controller.applyDraft() && controller.issue == .unavailableResource && !controller.canApply)
+        #expect(fake.requests.isEmpty && defaults.object(forKey: AppIconController.preferenceKey) == nil)
+    }
+
+    @Test func draftCancelAndAlreadyCurrentChoiceCauseNoNativeWrite() throws {
+        let (suite, defaults) = try preferences()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let fake = Fake(), controller = AppIconController(defaults: defaults, native: fake.native())
+        controller.reconcile(); controller.choose(.electric)
+        #expect(controller.cancelDraft() && controller.draftChoice == nil && !controller.canApply)
+        #expect(!controller.applyDraft())
+        controller.choose(.prismPulse)
+        #expect(controller.canApply && controller.applyDraft())
+        #expect(fake.requests.isEmpty && defaults.object(forKey: AppIconController.preferenceKey) == nil)
+    }
+
+    @Test func dismissalAndNewControllerReadbackKeepTheApplicationOwnedRequestHonest() async throws {
+        let (suite, defaults) = try preferences()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let fake = Fake(), appOwned = AppIconController(defaults: defaults, native: fake.native())
+        var presented: AppIconController? = appOwned
+        presented?.choose(.electric); #expect(presented?.applyDraft() == true)
+        presented = nil // No view-owned task is responsible for the actual pending native operation.
+        let request = try #require(fake.requests.last)
+        fake.name = request.name
+        let completion = request.completion
+        await Task.detached { completion(true) }.value
+        try await settle(appOwned)
+        #expect(appOwned.currentChoice == .electric)
+        let reopened = AppIconController(defaults: defaults, native: fake.native())
+        reopened.reconcile()
+        #expect(reopened.currentChoice == .electric && !reopened.isPending)
+        #expect(fake.requests.count == 1 && defaults.string(forKey: AppIconController.preferenceKey) == "electric")
+    }
+
+    @Test func synchronousCallbackIsAdmittedOnlyAfterTicketInstallation() async throws {
+        let (suite, defaults) = try preferences()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let fake = Fake(); fake.completesSynchronously = true
+        let controller = AppIconController(defaults: defaults, native: fake.native())
+        controller.choose(.aurora); #expect(controller.applyDraft())
+        try await settle(controller)
+        #expect(controller.currentChoice == .aurora && controller.issue == nil)
+        #expect(defaults.string(forKey: AppIconController.preferenceKey) == "aurora" && fake.requests.count == 1)
+    }
+
+    @Test func missingNativeRegistrationWithARealPreviewExplainsTheDraftBeforeApply() throws {
+        let (suite, defaults) = try preferences()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let fake = Fake(); fake.registered.remove(.pearl)
+        let controller = AppIconController(defaults: defaults, native: fake.native())
+        controller.reconcile() // Match a Settings surface that already read native availability.
+        #expect(controller.choose(.pearl))
+        #expect(controller.previewChoices.contains(.pearl) && !controller.availableChoices.contains(.pearl))
+        #expect(controller.draftChoice == .pearl && controller.issue == .unavailableResource && !controller.canApply)
+        #expect(controller.currentChoice == .prismPulse && fake.requests.isEmpty)
+        #expect(defaults.object(forKey: AppIconController.preferenceKey) == nil)
+        #expect(controller.cancelDraft() && controller.issue == nil)
+        fake.registered.insert(.pearl); controller.choose(.pearl)
+        #expect(controller.canApply && controller.issue == nil)
+        fake.registered.remove(.pearl); controller.reconcile()
+        #expect(!controller.canApply && controller.issue == .unavailableResource && fake.requests.isEmpty)
+    }
+
+    @Test func genuinelyCurrentIconRemainsANoOpWhenItsResourcesOrCapabilityAreUnavailable() throws {
+        let (suite, defaults) = try preferences()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let fake = Fake(); fake.name = "PrismAurora"
+        fake.registered.remove(.aurora); fake.previews.remove(.aurora)
+        fake.supported = false; fake.active = false
+        let controller = AppIconController(defaults: defaults, native: fake.native())
+        controller.reconcile()
+        #expect(controller.choose(.aurora))
+        #expect(controller.currentChoice == .aurora && controller.issue == nil && controller.canApply)
+        controller.reconcile()
+        #expect(controller.issue == nil && controller.applyDraft() && controller.draftChoice == nil)
+        #expect(fake.requests.isEmpty && defaults.object(forKey: AppIconController.preferenceKey) == nil)
+    }
+}

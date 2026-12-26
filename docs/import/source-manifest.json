@@ -1,0 +1,2790 @@
+{
+  "scope": "Curated historical Drive source",
+  "source_count": 464,
+  "source_files": [
+    {
+      "path": ".agents/skills/revamped-audio-fidelity/SKILL.md",
+      "target": ".agents/skills/revamped-audio-fidelity/SKILL.md",
+      "bytes": 5505,
+      "sha256": "82f34d301c0f1ee3d0d9379a4960e255d8b46baf6e6025c4b2a8f6f67f007031"
+    },
+    {
+      "path": ".agents/skills/revamped-native-typography/SKILL.md",
+      "target": ".agents/skills/revamped-native-typography/SKILL.md",
+      "bytes": 4248,
+      "sha256": "8f526fa942d2b5c224615d78f5b0e2217696e7cf13e90255fcacc5c0773b7aaf"
+    },
+    {
+      "path": ".agents/skills/revamped-native-typography/references/native-recipes.md",
+      "target": ".agents/skills/revamped-native-typography/references/native-recipes.md",
+      "bytes": 5622,
+      "sha256": "7bb9e00affe81f58bd5a1a5a2d75bf7017280779a2e24c181697fe9d40459f32"
+    },
+    {
+      "path": ".agents/skills/revamped-native-typography/references/sources-and-font-options.md",
+      "target": ".agents/skills/revamped-native-typography/references/sources-and-font-options.md",
+      "bytes": 4173,
+      "sha256": "216169cda03fc0427da893856d2b568f1551873f99f2d19dfd7391f6f6d9ecee"
+    },
+    {
+      "path": ".agents/skills/revamped-player-experience/SKILL.md",
+      "target": ".agents/skills/revamped-player-experience/SKILL.md",
+      "bytes": 10106,
+      "sha256": "a007365fe8621ac0c27c0619a0ae01ab2e5b752550ce2a325406a5c1909dd2bb"
+    },
+    {
+      "path": ".agents/skills/revamped-playlist-sync/SKILL.md",
+      "target": ".agents/skills/revamped-playlist-sync/SKILL.md",
+      "bytes": 3652,
+      "sha256": "131d6c2eeffc3975ee0831f2e3552efa5a4bbceb246c888e992b3cf73322488e"
+    },
+    {
+      "path": ".agents/skills/revamped-plex-integration/SKILL.md",
+      "target": ".agents/skills/revamped-plex-integration/SKILL.md",
+      "bytes": 3262,
+      "sha256": "641446655a326030de2c146c40e11c89270fd0eb845bf9b029f39f7f0b8c6a75"
+    },
+    {
+      "path": ".agents/skills.lock.json",
+      "target": ".agents/skills.lock.json",
+      "bytes": 32085,
+      "sha256": "d6f7240812def8bd01b1002242b5202199a823b0c95fc4d2678c771240cb94f1"
+    },
+    {
+      "path": ".gitignore",
+      "target": ".gitignore",
+      "bytes": 184,
+      "sha256": "5be2093d6540dfb3392883a566566924fdbcb1d8f43aaeb576a792659557509a"
+    },
+    {
+      "path": "AGENTS.md",
+      "target": "AGENTS.md",
+      "bytes": 14263,
+      "sha256": "c67aba4499e7a1c585fea6da6ca0a8072ed13e2508aea31e33894c389de4520e"
+    },
+    {
+      "path": "README.md",
+      "target": "README.recovered.md",
+      "bytes": 9405,
+      "sha256": "656799e73b1b7e04d7e88d847310082e16f2d431a91922acfdebf1615027238a"
+    },
+    {
+      "path": "RevAMPed.xcodeproj/project.pbxproj",
+      "target": "RevAMPed.xcodeproj/project.pbxproj",
+      "bytes": 48783,
+      "sha256": "36e26e90f0f3354fc43a617df499c6f9e7b24cac61f5cc6b1265c2310c6b0f37"
+    },
+    {
+      "path": "RevAMPed.xcodeproj/project.xcworkspace/contents.xcworkspacedata",
+      "target": "RevAMPed.xcodeproj/project.xcworkspace/contents.xcworkspacedata",
+      "bytes": 135,
+      "sha256": "7f3b00b5c3fdb45242d7b87e1e5c4e25d1fa8129a16c94295ecc4e8ea2235c5f"
+    },
+    {
+      "path": "RevAMPed.xcodeproj/xcshareddata/xcschemes/RevAMPed-DesignStudy.xcscheme",
+      "target": "RevAMPed.xcodeproj/xcshareddata/xcschemes/RevAMPed-DesignStudy.xcscheme",
+      "bytes": 3523,
+      "sha256": "d9a86d25f5adb954d4e6b62f5a8a0400da83ba94ac7f17b1a295730fb2e02ae2"
+    },
+    {
+      "path": "RevAMPed.xcodeproj/xcshareddata/xcschemes/RevAMPed-Provisional27.xcscheme",
+      "target": "RevAMPed.xcodeproj/xcshareddata/xcschemes/RevAMPed-Provisional27.xcscheme",
+      "bytes": 4513,
+      "sha256": "615bec4931ca30f196753be3935f725268504f4c5e9c743c7722e43a25a62995"
+    },
+    {
+      "path": "RevAMPed.xcodeproj/xcshareddata/xcschemes/RevAMPed-Release27_2.xcscheme",
+      "target": "RevAMPed.xcodeproj/xcshareddata/xcschemes/RevAMPed-Release27_2.xcscheme",
+      "bytes": 3388,
+      "sha256": "d90fd9915ab52ec43e0ad41cdadf9a1fc7dec39faeb6dabe195013db9c98a458"
+    },
+    {
+      "path": "apps/ios/AGENTS.md",
+      "target": "apps/ios/AGENTS.md",
+      "bytes": 13744,
+      "sha256": "4143a3335ddd9ba0bbd432b229d3ccb465ebd91a0b1f042e4c841cc226151ad6"
+    },
+    {
+      "path": "apps/ios/Audio/SystemPlaybackAdapter.swift",
+      "target": "apps/ios/Audio/SystemPlaybackAdapter.swift",
+      "bytes": 11413,
+      "sha256": "e2b6730ee135dfce98899b65d0380ae920e8c9c96bf221c2ed57f612ab877fc2"
+    },
+    {
+      "path": "apps/ios/Authentication/HomePINValidation.swift",
+      "target": "apps/ios/Authentication/HomePINValidation.swift",
+      "bytes": 256,
+      "sha256": "396e82e474e9c47d1c0897fb4cfc856bbca18facbbcc60305b61a5eca3d50ae4"
+    },
+    {
+      "path": "apps/ios/Authentication/HomeProfilePINView.swift",
+      "target": "apps/ios/Authentication/HomeProfilePINView.swift",
+      "bytes": 5817,
+      "sha256": "57680fd83be811aa288eea2c229f921db0146f8c889933d759d09f54b1fbc641"
+    },
+    {
+      "path": "apps/ios/Authentication/HomeProfileView.swift",
+      "target": "apps/ios/Authentication/HomeProfileView.swift",
+      "bytes": 7676,
+      "sha256": "b7e82c23aaf16c72d6bb19b076963dd03cc1c1b967921c97a849e3bcb514d213"
+    },
+    {
+      "path": "apps/ios/Authentication/README.md",
+      "target": "apps/ios/Authentication/README.md",
+      "bytes": 3567,
+      "sha256": "f1d30ed62c08eee802a0364a51cef342827c284cf7aa7d5ce17ceefa4ad069c2"
+    },
+    {
+      "path": "apps/ios/Authentication/Tests/HomePINValidationChecks.swift.fixture",
+      "target": "apps/ios/Authentication/Tests/HomePINValidationChecks.swift.fixture",
+      "bytes": 578,
+      "sha256": "57a88524a6d04f00ad4e01f4e4abfd8a2c1d8a91146026839410f3fbb89e7df4"
+    },
+    {
+      "path": "apps/ios/Collection/DeviceCollectionModel.swift",
+      "target": "apps/ios/Collection/DeviceCollectionModel.swift",
+      "bytes": 15257,
+      "sha256": "a069ad7eca48a04984bcd0e7bd8eb9c25a849df74b3aa3f95f0134c878859b1f"
+    },
+    {
+      "path": "apps/ios/Collection/DevicePlaylistViews.swift",
+      "target": "apps/ios/Collection/DevicePlaylistViews.swift",
+      "bytes": 64925,
+      "sha256": "9e90d4e9005658b52d8b9f06e6b82a6bda1c4853d2261f758f9203d15099ec29"
+    },
+    {
+      "path": "apps/ios/Collection/LocalCollectionModel.swift",
+      "target": "apps/ios/Collection/LocalCollectionModel.swift",
+      "bytes": 14658,
+      "sha256": "30314faab048744f6f0727d3b3835f20ef0148f9ebcb8e29a9d3b941c9b0f212"
+    },
+    {
+      "path": "apps/ios/Collection/LocalCollectionsView.swift",
+      "target": "apps/ios/Collection/LocalCollectionsView.swift",
+      "bytes": 14306,
+      "sha256": "af023ebf458c703e12c17e85b4337fbeb282b2b46b15185de8fc751b87a94ef6"
+    },
+    {
+      "path": "apps/ios/Collection/LocalPlaylistDetailView.swift",
+      "target": "apps/ios/Collection/LocalPlaylistDetailView.swift",
+      "bytes": 36084,
+      "sha256": "c86e3aef931f6deed157cd8526924d200e09e4471362d4f71223d5ac793b0544"
+    },
+    {
+      "path": "apps/ios/Collection/README.md",
+      "target": "apps/ios/Collection/README.md",
+      "bytes": 3213,
+      "sha256": "d7e8199dd7e863988b16716e7fa166cc18052d0dc688639b20b3251b23be3c20"
+    },
+    {
+      "path": "apps/ios/Collection/SmartCollectionViews.swift",
+      "target": "apps/ios/Collection/SmartCollectionViews.swift",
+      "bytes": 10240,
+      "sha256": "fec1971e6e287b1567dc4948e939548fc8f08d06c326ed0cc615da94c957ebe6"
+    },
+    {
+      "path": "apps/ios/Collection/Tests/DeviceCollectionChecks.swift.fixture",
+      "target": "apps/ios/Collection/Tests/DeviceCollectionChecks.swift.fixture",
+      "bytes": 21050,
+      "sha256": "be682cdce39dc60497feb1105b04208f0ec47040c9ac2c64f5d70f1cf29eff50"
+    },
+    {
+      "path": "apps/ios/Collection/Tests/LocalCollectionChecks.swift.fixture",
+      "target": "apps/ios/Collection/Tests/LocalCollectionChecks.swift.fixture",
+      "bytes": 29171,
+      "sha256": "53bf7a59e25e29dca4b5719d4723fb1b87bb9ab5060b058a778b9c8fc2bc8ff1"
+    },
+    {
+      "path": "apps/ios/Collection/Tests/run-collection-checks.sh",
+      "target": "apps/ios/Collection/Tests/run-collection-checks.sh",
+      "bytes": 1353,
+      "sha256": "c14c879dad8e78159cc7794d3f612cb1e4f6c258af8ec6de6812ff0b7444833b"
+    },
+    {
+      "path": "apps/ios/Collection/Tests/run-device-collection-checks.sh",
+      "target": "apps/ios/Collection/Tests/run-device-collection-checks.sh",
+      "bytes": 3898,
+      "sha256": "ea677a80fb4a4dc1ae38077da4013ea1152fb28a39682c8ec4be48934359ea38"
+    },
+    {
+      "path": "apps/ios/Composition/AppIconController.swift",
+      "target": "apps/ios/Composition/AppIconController.swift",
+      "bytes": 6355,
+      "sha256": "aca9ef84144c7ed3d6d2ed43b47c2beb97b793e4ee962c4ea97ae8bb836f19d4"
+    },
+    {
+      "path": "apps/ios/Composition/AppModel.swift",
+      "target": "apps/ios/Composition/AppModel.swift",
+      "bytes": 182624,
+      "sha256": "653b6d0146d9ac571a3347803c07dd79b24113ffd1acf7f2b4804d85de29435d"
+    },
+    {
+      "path": "apps/ios/Composition/RevAMPedApp.swift",
+      "target": "apps/ios/Composition/RevAMPedApp.swift",
+      "bytes": 14795,
+      "sha256": "a98156acbed2feb62800e1ebc15a50161bd964964693ca39b3fdb798ba415f30"
+    },
+    {
+      "path": "apps/ios/Composition/Tests/AppIconControllerChecks.swift.fixture",
+      "target": "apps/ios/Composition/Tests/AppIconControllerChecks.swift.fixture",
+      "bytes": 12769,
+      "sha256": "23c52dfcca505ca3d2ea6dc4a525284f0e40beb3e47a4733811c23bc57eb5a10"
+    },
+    {
+      "path": "apps/ios/Composition/Tests/AppModelChecks.swift.fixture",
+      "target": "apps/ios/Composition/Tests/AppModelChecks.swift.fixture",
+      "bytes": 14515,
+      "sha256": "9f715e009b85f4b9d17a2752b25f78c2cd0a2b5f7973aaa3397a586299db8c8d"
+    },
+    {
+      "path": "apps/ios/Composition/Tests/DownloadedPlaylistModelChecks.swift.fixture",
+      "target": "apps/ios/Composition/Tests/DownloadedPlaylistModelChecks.swift.fixture",
+      "bytes": 45663,
+      "sha256": "659eb3dd9397a5f5273bf6d2a16739513c541de009ce7ce562296c2e492263c1"
+    },
+    {
+      "path": "apps/ios/Composition/Tests/HomeProfileLockChecks.swift.fixture",
+      "target": "apps/ios/Composition/Tests/HomeProfileLockChecks.swift.fixture",
+      "bytes": 19578,
+      "sha256": "215e19430f389386d70fed85b2b0ecfcf1eee58266f9701973130aa8a110ef39"
+    },
+    {
+      "path": "apps/ios/Composition/Tests/run-app-model-checks.sh",
+      "target": "apps/ios/Composition/Tests/run-app-model-checks.sh",
+      "bytes": 5747,
+      "sha256": "44e0d0eb94f820c6ce68fda53c8cb8a444d43948909361f026eef05020f1ee40"
+    },
+    {
+      "path": "apps/ios/DesignStudies/DesignStudy.swift",
+      "target": "apps/ios/DesignStudies/DesignStudy.swift",
+      "bytes": 3532,
+      "sha256": "077305aae925ec5faff2fa316bc69b17648daca76f180d60ae69e4e05ac73752"
+    },
+    {
+      "path": "apps/ios/Downloads/DownloadController.swift",
+      "target": "apps/ios/Downloads/DownloadController.swift",
+      "bytes": 4883,
+      "sha256": "b1bcac27960823fbafeaab93aa71ef4cc58b5b1a41aab2e4e3d8d1523ec028ca"
+    },
+    {
+      "path": "apps/ios/Extensions/Widgets/RevAMPedWidgets.swift",
+      "target": "apps/ios/Extensions/Widgets/RevAMPedWidgets.swift",
+      "bytes": 3134,
+      "sha256": "c18cbee13229f62f71095508c52dafef99d1e7441a1514be1b276af063cf3cf6"
+    },
+    {
+      "path": "apps/ios/Features/AGENTS.md",
+      "target": "apps/ios/Features/AGENTS.md",
+      "bytes": 3355,
+      "sha256": "69eeff94d5f2028892e76af18de5bf025d407174fb84cd6096729778a45f784d"
+    },
+    {
+      "path": "apps/ios/Features/AppIconSettingsView.swift",
+      "target": "apps/ios/Features/AppIconSettingsView.swift",
+      "bytes": 7413,
+      "sha256": "47ed4e49c6c7413cd4cb579ba976be1672a98795ae4aff33cd28baaeb996ead4"
+    },
+    {
+      "path": "apps/ios/Features/ConnectionViews.swift",
+      "target": "apps/ios/Features/ConnectionViews.swift",
+      "bytes": 10622,
+      "sha256": "dc41b3929a899167a57206cd3c2a8dbe5838ea52071e4b3ebd715d2da2920954"
+    },
+    {
+      "path": "apps/ios/Features/DESIGN_STUDY.md",
+      "target": "apps/ios/Features/DESIGN_STUDY.md",
+      "bytes": 5509,
+      "sha256": "76e977dd61831d4f9a6b3ae2e0bd641369e19bb92828b048567f8c0d60350449"
+    },
+    {
+      "path": "apps/ios/Features/DeviceLibraryHero.swift",
+      "target": "apps/ios/Features/DeviceLibraryHero.swift",
+      "bytes": 6759,
+      "sha256": "4d703e0180d290dd61f29b2be249876a03ae0fd2e4170ed71465472bca1edc9e"
+    },
+    {
+      "path": "apps/ios/Features/DownloadedPlaylistViews.swift",
+      "target": "apps/ios/Features/DownloadedPlaylistViews.swift",
+      "bytes": 27062,
+      "sha256": "e205a8e52978b16b3b0c67de27c935cdadb8805e808ec9165d7de3b0440f5c56"
+    },
+    {
+      "path": "apps/ios/Features/EqualizerProfilesView.swift",
+      "target": "apps/ios/Features/EqualizerProfilesView.swift",
+      "bytes": 20980,
+      "sha256": "46f397cb00a0c7db5b0302c27ce680be6bdd143fb0780659ed4b1711d6110702"
+    },
+    {
+      "path": "apps/ios/Features/EqualizerView.swift",
+      "target": "apps/ios/Features/EqualizerView.swift",
+      "bytes": 23155,
+      "sha256": "07c2fdf4a9726f55a99192f23a11c36379bee29dd6e1b112bef35b298e1b5a1c"
+    },
+    {
+      "path": "apps/ios/Features/LibraryViews.swift",
+      "target": "apps/ios/Features/LibraryViews.swift",
+      "bytes": 70353,
+      "sha256": "e62a373db477db734bf4b3bb1a1a8be03894ec69fccfcbfce7ca3b190238783d"
+    },
+    {
+      "path": "apps/ios/Features/ListeningViews.swift",
+      "target": "apps/ios/Features/ListeningViews.swift",
+      "bytes": 60552,
+      "sha256": "3da9661291269a99b46c045af558779c50be13f99a7fe460c36939ab941a43d1"
+    },
+    {
+      "path": "apps/ios/Features/MusicComponents.swift",
+      "target": "apps/ios/Features/MusicComponents.swift",
+      "bytes": 35397,
+      "sha256": "1db9c03c659d5ec6cb0ce88474a4b502358c17a70e3dc08724924a89a31b64ad"
+    },
+    {
+      "path": "apps/ios/Features/PlayerLyricsStage.swift",
+      "target": "apps/ios/Features/PlayerLyricsStage.swift",
+      "bytes": 32502,
+      "sha256": "c0152a1ac6245a6609970b97c15cd6a8d501a28b4dc4b1a7bdd19cb8380ad1d5"
+    },
+    {
+      "path": "apps/ios/Features/PlayerViews.swift",
+      "target": "apps/ios/Features/PlayerViews.swift",
+      "bytes": 47617,
+      "sha256": "fd8a1f4b7d71665c46b27898d83c20f8ba07c49c58c84116d41b87bab2956418"
+    },
+    {
+      "path": "apps/ios/Features/PlayerVisualizerStage.swift",
+      "target": "apps/ios/Features/PlayerVisualizerStage.swift",
+      "bytes": 16084,
+      "sha256": "07e32516b22a5fb8d7321bec8dc6a420d72aa6c4305f82639b81ec43123dfecf"
+    },
+    {
+      "path": "apps/ios/Features/PlaylistViews.swift",
+      "target": "apps/ios/Features/PlaylistViews.swift",
+      "bytes": 13116,
+      "sha256": "b987efaaa6e33658ab0521f1dd019a0994f8a8c82bb29edaa4bcb2f94c17bb2d"
+    },
+    {
+      "path": "apps/ios/Features/RootView.swift",
+      "target": "apps/ios/Features/RootView.swift",
+      "bytes": 11805,
+      "sha256": "bdda57f4efe52acc741f4673b12a6c1e6505b29ced2cb088214ad17286b2ae06"
+    },
+    {
+      "path": "apps/ios/Features/StudyArtwork.swift",
+      "target": "apps/ios/Features/StudyArtwork.swift",
+      "bytes": 11547,
+      "sha256": "feb82d8ef50d238911ceb734b937a569654b86955b8b2509fc0e2ce7af78a3cf"
+    },
+    {
+      "path": "apps/ios/Features/VisualizerPaletteControls.swift",
+      "target": "apps/ios/Features/VisualizerPaletteControls.swift",
+      "bytes": 36398,
+      "sha256": "e77e0b408d701290f8d798a6a8669ee775f5bde62349fc809722dbc3dafc77a1"
+    },
+    {
+      "path": "apps/ios/Features/VisualizerView.swift",
+      "target": "apps/ios/Features/VisualizerView.swift",
+      "bytes": 14000,
+      "sha256": "aa14e2c8e09aa1f1c5e2db61b8b75729b9525fd90f4e9151d084d639f7196767"
+    },
+    {
+      "path": "apps/ios/Integrations/AppIntents/AlbumAndEqualizerIntents.swift",
+      "target": "apps/ios/Integrations/AppIntents/AlbumAndEqualizerIntents.swift",
+      "bytes": 4594,
+      "sha256": "f11c7a702a89fcf0844731f2c7b71a1face14b2ece84fc32109f7b10cc24df19"
+    },
+    {
+      "path": "apps/ios/Integrations/AppIntents/MusicEntities.swift",
+      "target": "apps/ios/Integrations/AppIntents/MusicEntities.swift",
+      "bytes": 7210,
+      "sha256": "17eb7612a80d091ea4d7397baef939bffb4bcf93a8d83adaaeb73287c905d60a"
+    },
+    {
+      "path": "apps/ios/Integrations/AppIntents/MusicIntentCatalog.swift",
+      "target": "apps/ios/Integrations/AppIntents/MusicIntentCatalog.swift",
+      "bytes": 13782,
+      "sha256": "9bf50d5fad483e8929af98aaf88917098b13bd39109f3ca7361564783b40050b"
+    },
+    {
+      "path": "apps/ios/Integrations/AppIntents/PlaybackIntents.swift",
+      "target": "apps/ios/Integrations/AppIntents/PlaybackIntents.swift",
+      "bytes": 5940,
+      "sha256": "ecd83afb21da134075ca4de618c8ecd6658999549320ff17b73d8a5fd4846190"
+    },
+    {
+      "path": "apps/ios/Integrations/CarPlay/CarPlaySceneDelegate.swift",
+      "target": "apps/ios/Integrations/CarPlay/CarPlaySceneDelegate.swift",
+      "bytes": 7511,
+      "sha256": "8b2f45068e914f19006cefc00c40d7ca620e7611b02b20793d243e8a492014eb"
+    },
+    {
+      "path": "apps/ios/Integrations/IntegrationBridge.swift",
+      "target": "apps/ios/Integrations/IntegrationBridge.swift",
+      "bytes": 12252,
+      "sha256": "ec0aaae5dcb1cc3addf5cb1bc2bf320811673f50706fff3f3a3089c623310760"
+    },
+    {
+      "path": "apps/ios/Integrations/README.md",
+      "target": "apps/ios/Integrations/README.md",
+      "bytes": 5788,
+      "sha256": "ac82e3c7d247a167bdac331227bf0ed67d3d7e1df8c53ea3388a7cfd0ba6b17c"
+    },
+    {
+      "path": "apps/ios/Integrations/Tests/IntegrationBridgeChecks.swift.fixture",
+      "target": "apps/ios/Integrations/Tests/IntegrationBridgeChecks.swift.fixture",
+      "bytes": 35995,
+      "sha256": "b25a8756e7398e17d57c53f233bdb91cd945356d26f01c2f8e28b0948aa9bfc8"
+    },
+    {
+      "path": "apps/ios/Integrations/Tests/run-bridge-checks.sh",
+      "target": "apps/ios/Integrations/Tests/run-bridge-checks.sh",
+      "bytes": 7998,
+      "sha256": "33b38bce06d8acc2821f8d3a1928dd19c8e3b31fdb3ed440b2edf729ea966bcd"
+    },
+    {
+      "path": "apps/ios/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png",
+      "target": "apps/ios/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png",
+      "bytes": 1444434,
+      "sha256": "90515d0cd6025448fb163cf02caa472007d47373922cea989e4b521eae033640"
+    },
+    {
+      "path": "apps/ios/Resources/Assets.xcassets/AppIcon.appiconset/Contents.json",
+      "target": "apps/ios/Resources/Assets.xcassets/AppIcon.appiconset/Contents.json",
+      "bytes": 134,
+      "sha256": "6ad2c5c3bbcf972c7f02d217d6afcac3f24a10e30510c7e2d06c582371ed9d22"
+    },
+    {
+      "path": "apps/ios/Resources/Assets.xcassets/Contents.json",
+      "target": "apps/ios/Resources/Assets.xcassets/Contents.json",
+      "bytes": 40,
+      "sha256": "10e3b5dc202f1cd9fad1f688c8fc9fe9e9669bf3f8295e67d216b10fd99b6f49"
+    },
+    {
+      "path": "apps/ios/Resources/Assets.xcassets/PrismAurora.appiconset/AppIcon.png",
+      "target": "apps/ios/Resources/Assets.xcassets/PrismAurora.appiconset/AppIcon.png",
+      "bytes": 1419316,
+      "sha256": "b283db53320263ceaf6718a444555fde766b0c4ff425e9bd4414bde649c6c35f"
+    },
+    {
+      "path": "apps/ios/Resources/Assets.xcassets/PrismAurora.appiconset/Contents.json",
+      "target": "apps/ios/Resources/Assets.xcassets/PrismAurora.appiconset/Contents.json",
+      "bytes": 203,
+      "sha256": "852920cb36e95beb53771138a4b8195a16fcce1cc31250632f246081cc638f9a"
+    },
+    {
+      "path": "apps/ios/Resources/Assets.xcassets/PrismElectric.appiconset/AppIcon.png",
+      "target": "apps/ios/Resources/Assets.xcassets/PrismElectric.appiconset/AppIcon.png",
+      "bytes": 1472838,
+      "sha256": "537394e20b0bfa5790378e0bef14ef93cd6f643805d7bcedb8fbd20fe03f09ef"
+    },
+    {
+      "path": "apps/ios/Resources/Assets.xcassets/PrismElectric.appiconset/Contents.json",
+      "target": "apps/ios/Resources/Assets.xcassets/PrismElectric.appiconset/Contents.json",
+      "bytes": 203,
+      "sha256": "852920cb36e95beb53771138a4b8195a16fcce1cc31250632f246081cc638f9a"
+    },
+    {
+      "path": "apps/ios/Resources/Assets.xcassets/PrismEmber.appiconset/AppIcon.png",
+      "target": "apps/ios/Resources/Assets.xcassets/PrismEmber.appiconset/AppIcon.png",
+      "bytes": 1417374,
+      "sha256": "af120ae36bf4aaf459c9c14527f986dce286267d756bf0c6e2273b91e83f25fd"
+    },
+    {
+      "path": "apps/ios/Resources/Assets.xcassets/PrismEmber.appiconset/Contents.json",
+      "target": "apps/ios/Resources/Assets.xcassets/PrismEmber.appiconset/Contents.json",
+      "bytes": 203,
+      "sha256": "852920cb36e95beb53771138a4b8195a16fcce1cc31250632f246081cc638f9a"
+    },
+    {
+      "path": "apps/ios/Resources/Assets.xcassets/PrismMidnight.appiconset/AppIcon.png",
+      "target": "apps/ios/Resources/Assets.xcassets/PrismMidnight.appiconset/AppIcon.png",
+      "bytes": 1396266,
+      "sha256": "7e7135e04fa51c38d611b80f668bb0057bd65ae743f06bf612bb632d679b89e5"
+    },
+    {
+      "path": "apps/ios/Resources/Assets.xcassets/PrismMidnight.appiconset/Contents.json",
+      "target": "apps/ios/Resources/Assets.xcassets/PrismMidnight.appiconset/Contents.json",
+      "bytes": 203,
+      "sha256": "852920cb36e95beb53771138a4b8195a16fcce1cc31250632f246081cc638f9a"
+    },
+    {
+      "path": "apps/ios/Resources/Assets.xcassets/PrismPearl.appiconset/AppIcon.png",
+      "target": "apps/ios/Resources/Assets.xcassets/PrismPearl.appiconset/AppIcon.png",
+      "bytes": 1294386,
+      "sha256": "ae9088689df3d30283954ccec8132813a116c38a712870896b33db6bd49cd348"
+    },
+    {
+      "path": "apps/ios/Resources/Assets.xcassets/PrismPearl.appiconset/Contents.json",
+      "target": "apps/ios/Resources/Assets.xcassets/PrismPearl.appiconset/Contents.json",
+      "bytes": 203,
+      "sha256": "852920cb36e95beb53771138a4b8195a16fcce1cc31250632f246081cc638f9a"
+    },
+    {
+      "path": "apps/ios/Resources/IconChoices/icon-aurora-preview.png",
+      "target": "apps/ios/Resources/IconChoices/icon-aurora-preview.png",
+      "bytes": 109006,
+      "sha256": "355ee278874167e3f3ec0ad042dfdbadad6380a4b902b5992586905bbb1bdda4"
+    },
+    {
+      "path": "apps/ios/Resources/IconChoices/icon-electric-preview.png",
+      "target": "apps/ios/Resources/IconChoices/icon-electric-preview.png",
+      "bytes": 110813,
+      "sha256": "f33a7e8e4381ade54eb73f68592e3c0d2fd35f7d7e1d4961166d9bd8295e6d0c"
+    },
+    {
+      "path": "apps/ios/Resources/IconChoices/icon-ember-preview.png",
+      "target": "apps/ios/Resources/IconChoices/icon-ember-preview.png",
+      "bytes": 105929,
+      "sha256": "fe515e0b406b8b3268f9f23903a40dd1b43b56d3bbd82f38ed8882037dae1ca9"
+    },
+    {
+      "path": "apps/ios/Resources/IconChoices/icon-midnight-preview.png",
+      "target": "apps/ios/Resources/IconChoices/icon-midnight-preview.png",
+      "bytes": 105797,
+      "sha256": "2a07b44ba45420220016aae590803f4787701dfcfbaaa3be345f7db837acad42"
+    },
+    {
+      "path": "apps/ios/Resources/IconChoices/icon-pearl-preview.png",
+      "target": "apps/ios/Resources/IconChoices/icon-pearl-preview.png",
+      "bytes": 95331,
+      "sha256": "5650669ed562ec99f0173277c4954884ec3dc0310380cb3c5996f81f919b8d4b"
+    },
+    {
+      "path": "apps/ios/Resources/IconChoices/icon-prism-pulse-preview.png",
+      "target": "apps/ios/Resources/IconChoices/icon-prism-pulse-preview.png",
+      "bytes": 108453,
+      "sha256": "cfc9e0c001dca1e54496bfbc3dbb3512388ae71bd87c364374e9d2bb35510c8b"
+    },
+    {
+      "path": "apps/ios/Resources/Info.plist",
+      "target": "apps/ios/Resources/Info.plist",
+      "bytes": 2835,
+      "sha256": "4050e507cb6efc90ded61aa8541938054604bcc60007f8449d47b0dab93ed5de"
+    },
+    {
+      "path": "apps/ios/Resources/Simulator.entitlements",
+      "target": "apps/ios/Resources/Simulator.entitlements",
+      "bytes": 368,
+      "sha256": "f9f9d53beaf4144d9f48ef13cf839ea38119cba80a12600373230cfa890aacce"
+    },
+    {
+      "path": "apps/ios/Resources/Widgets-Info.plist",
+      "target": "apps/ios/Resources/Widgets-Info.plist",
+      "bytes": 890,
+      "sha256": "bf526d2a1ad63d36e038ffb7f7d924001479c73b8e86bdf48471e67f5ac80526"
+    },
+    {
+      "path": "apps/ios/Tests/NavigationTests.swift",
+      "target": "apps/ios/Tests/NavigationTests.swift",
+      "bytes": 16659,
+      "sha256": "cfa809917ff4683caec218892afc5af620bc9b8f5b9592b1838081ef1abc5b7c"
+    },
+    {
+      "path": "apps/ios/skills.md",
+      "target": "apps/ios/skills.md",
+      "bytes": 9168,
+      "sha256": "039126661b2216e35f5895f8f7cfb6ac167947bf8f38ee80dfdd88e12c66a7e1"
+    },
+    {
+      "path": "apps/macos/AGENTS.md",
+      "target": "apps/macos/AGENTS.md",
+      "bytes": 12752,
+      "sha256": "1b0cd4caac1dcd9b8820e570f5a7a04422202c419cc2ed4a1cb4aac31baf9791"
+    },
+    {
+      "path": "apps/macos/Configuration/Info.plist",
+      "target": "apps/macos/Configuration/Info.plist",
+      "bytes": 1403,
+      "sha256": "d7e442dcd9e241da95ffd49a6cae0bd3681b5477ba642bdcc549b2bace172a35"
+    },
+    {
+      "path": "apps/macos/Configuration/RevAMPed.entitlements",
+      "target": "apps/macos/Configuration/RevAMPed.entitlements",
+      "bytes": 355,
+      "sha256": "c5ee5185ec7c16920387f15d83fc79bcdbe520c4a96d58c61fdab2273a036043"
+    },
+    {
+      "path": "apps/macos/Resources/Assets.xcassets/AppIcon.appiconset/Contents.json",
+      "target": "apps/macos/Resources/Assets.xcassets/AppIcon.appiconset/Contents.json",
+      "bytes": 1257,
+      "sha256": "13b1c7461192863c9f3ab3ceab313acd6f6531898360983495bf13d48dfc967f"
+    },
+    {
+      "path": "apps/macos/Resources/Assets.xcassets/AppIcon.appiconset/icon_128x128.png",
+      "target": "apps/macos/Resources/Assets.xcassets/AppIcon.appiconset/icon_128x128.png",
+      "bytes": 25181,
+      "sha256": "a940652f352868180057d05cd7ff1477553c2dd1c454f1805287a3acddb21b4a"
+    },
+    {
+      "path": "apps/macos/Resources/Assets.xcassets/AppIcon.appiconset/icon_128x128@2x.png",
+      "target": "apps/macos/Resources/Assets.xcassets/AppIcon.appiconset/icon_128x128@2x.png",
+      "bytes": 87212,
+      "sha256": "8d6706d50abf475fde0bbf28cb1ab23a5866f9738353419edb666a4906bcdef8"
+    },
+    {
+      "path": "apps/macos/Resources/Assets.xcassets/AppIcon.appiconset/icon_16x16.png",
+      "target": "apps/macos/Resources/Assets.xcassets/AppIcon.appiconset/icon_16x16.png",
+      "bytes": 835,
+      "sha256": "6380ba451113b5b78e3afc524f4b18421df7728a193292c176b5fe58c8703020"
+    },
+    {
+      "path": "apps/macos/Resources/Assets.xcassets/AppIcon.appiconset/icon_16x16@2x.png",
+      "target": "apps/macos/Resources/Assets.xcassets/AppIcon.appiconset/icon_16x16@2x.png",
+      "bytes": 2267,
+      "sha256": "9515d7f3b700e4ddf752e81cafb7eea3d8539c1940f41c2ee1d6fb66c8044456"
+    },
+    {
+      "path": "apps/macos/Resources/Assets.xcassets/AppIcon.appiconset/icon_256x256.png",
+      "target": "apps/macos/Resources/Assets.xcassets/AppIcon.appiconset/icon_256x256.png",
+      "bytes": 87212,
+      "sha256": "8d6706d50abf475fde0bbf28cb1ab23a5866f9738353419edb666a4906bcdef8"
+    },
+    {
+      "path": "apps/macos/Resources/Assets.xcassets/AppIcon.appiconset/icon_256x256@2x.png",
+      "target": "apps/macos/Resources/Assets.xcassets/AppIcon.appiconset/icon_256x256@2x.png",
+      "bytes": 310896,
+      "sha256": "7b0e9f26dd450eb1c1a8a48c1114827a4df82361eef1bf74d88abd91519a67fa"
+    },
+    {
+      "path": "apps/macos/Resources/Assets.xcassets/AppIcon.appiconset/icon_32x32.png",
+      "target": "apps/macos/Resources/Assets.xcassets/AppIcon.appiconset/icon_32x32.png",
+      "bytes": 2267,
+      "sha256": "9515d7f3b700e4ddf752e81cafb7eea3d8539c1940f41c2ee1d6fb66c8044456"
+    },
+    {
+      "path": "apps/macos/Resources/Assets.xcassets/AppIcon.appiconset/icon_32x32@2x.png",
+      "target": "apps/macos/Resources/Assets.xcassets/AppIcon.appiconset/icon_32x32@2x.png",
+      "bytes": 7322,
+      "sha256": "a07669a2456e1c3cac009d1074ef48c5ef65903d9a4ecc6b36b1c1278b1b900b"
+    },
+    {
+      "path": "apps/macos/Resources/Assets.xcassets/AppIcon.appiconset/icon_512x512.png",
+      "target": "apps/macos/Resources/Assets.xcassets/AppIcon.appiconset/icon_512x512.png",
+      "bytes": 310896,
+      "sha256": "7b0e9f26dd450eb1c1a8a48c1114827a4df82361eef1bf74d88abd91519a67fa"
+    },
+    {
+      "path": "apps/macos/Resources/Assets.xcassets/AppIcon.appiconset/icon_512x512@2x.png",
+      "target": "apps/macos/Resources/Assets.xcassets/AppIcon.appiconset/icon_512x512@2x.png",
+      "bytes": 1149822,
+      "sha256": "fcadba4e20262c0779ec5c87a210390dc441b1b183bd641947d3182d289bf757"
+    },
+    {
+      "path": "apps/macos/Resources/Assets.xcassets/Contents.json",
+      "target": "apps/macos/Resources/Assets.xcassets/Contents.json",
+      "bytes": 60,
+      "sha256": "f5fb0e1f3a8142892ed092efb5955c1c2cc537003a89ad7bbdb9dade7fe8985f"
+    },
+    {
+      "path": "apps/macos/Resources/IconChoices/icon-aurora-preview.png",
+      "target": "apps/macos/Resources/IconChoices/icon-aurora-preview.png",
+      "bytes": 109006,
+      "sha256": "355ee278874167e3f3ec0ad042dfdbadad6380a4b902b5992586905bbb1bdda4"
+    },
+    {
+      "path": "apps/macos/Resources/IconChoices/icon-aurora.icns",
+      "target": "apps/macos/Resources/IconChoices/icon-aurora.icns",
+      "bytes": 2467342,
+      "sha256": "59075ac347e9eab3f01b4660e870d60e6e8f11c5de763100a3f9a388676cd25d"
+    },
+    {
+      "path": "apps/macos/Resources/IconChoices/icon-electric-preview.png",
+      "target": "apps/macos/Resources/IconChoices/icon-electric-preview.png",
+      "bytes": 110813,
+      "sha256": "f33a7e8e4381ade54eb73f68592e3c0d2fd35f7d7e1d4961166d9bd8295e6d0c"
+    },
+    {
+      "path": "apps/macos/Resources/IconChoices/icon-electric.icns",
+      "target": "apps/macos/Resources/IconChoices/icon-electric.icns",
+      "bytes": 2541680,
+      "sha256": "53b3183b9b57b60b1988177a08c89b0a215ee6fc32228cd157173e8e19d8c227"
+    },
+    {
+      "path": "apps/macos/Resources/IconChoices/icon-ember-preview.png",
+      "target": "apps/macos/Resources/IconChoices/icon-ember-preview.png",
+      "bytes": 105929,
+      "sha256": "fe515e0b406b8b3268f9f23903a40dd1b43b56d3bbd82f38ed8882037dae1ca9"
+    },
+    {
+      "path": "apps/macos/Resources/IconChoices/icon-ember.icns",
+      "target": "apps/macos/Resources/IconChoices/icon-ember.icns",
+      "bytes": 2443662,
+      "sha256": "c2bc5d7e8255b73f0c0e727a8d47699a5c0c2bb227a3ed81fde81293f499b061"
+    },
+    {
+      "path": "apps/macos/Resources/IconChoices/icon-midnight-preview.png",
+      "target": "apps/macos/Resources/IconChoices/icon-midnight-preview.png",
+      "bytes": 105797,
+      "sha256": "2a07b44ba45420220016aae590803f4787701dfcfbaaa3be345f7db837acad42"
+    },
+    {
+      "path": "apps/macos/Resources/IconChoices/icon-midnight.icns",
+      "target": "apps/macos/Resources/IconChoices/icon-midnight.icns",
+      "bytes": 2417925,
+      "sha256": "2917faf59d99da5401a20a71640b05edad4a19e45491880c21e043cbe74d309d"
+    },
+    {
+      "path": "apps/macos/Resources/IconChoices/icon-pearl-preview.png",
+      "target": "apps/macos/Resources/IconChoices/icon-pearl-preview.png",
+      "bytes": 95331,
+      "sha256": "5650669ed562ec99f0173277c4954884ec3dc0310380cb3c5996f81f919b8d4b"
+    },
+    {
+      "path": "apps/macos/Resources/IconChoices/icon-pearl.icns",
+      "target": "apps/macos/Resources/IconChoices/icon-pearl.icns",
+      "bytes": 2226620,
+      "sha256": "9579e3854918f74b45734af060a052fbf850dcc588d73c99bf0349b1a0ed67f2"
+    },
+    {
+      "path": "apps/macos/Resources/IconChoices/icon-prism-pulse-preview.png",
+      "target": "apps/macos/Resources/IconChoices/icon-prism-pulse-preview.png",
+      "bytes": 108453,
+      "sha256": "cfc9e0c001dca1e54496bfbc3dbb3512388ae71bd87c364374e9d2bb35510c8b"
+    },
+    {
+      "path": "apps/macos/RevAMPed.xcodeproj/project.pbxproj",
+      "target": "apps/macos/RevAMPed.xcodeproj/project.pbxproj",
+      "bytes": 10767,
+      "sha256": "510aafce63c0cf5386a856db643b4a8e34fb7bc50a80d42186c5a82c08f568aa"
+    },
+    {
+      "path": "apps/macos/RevAMPed.xcodeproj/xcshareddata/xcschemes/RevAMPedMac.xcscheme",
+      "target": "apps/macos/RevAMPed.xcodeproj/xcshareddata/xcschemes/RevAMPedMac.xcscheme",
+      "bytes": 2058,
+      "sha256": "1c4f06fdd290f04f52efba6236b3fa62a559f842dfa3167246072a16a9e791d5"
+    },
+    {
+      "path": "apps/macos/Sources/App/MacAppIconController.swift",
+      "target": "apps/macos/Sources/App/MacAppIconController.swift",
+      "bytes": 8321,
+      "sha256": "7cd6e6904d91bace1fdb78765bf561bb8eaa6e680f5d5c7b618fc4c44aa663eb"
+    },
+    {
+      "path": "apps/macos/Sources/App/MacAppModel.swift",
+      "target": "apps/macos/Sources/App/MacAppModel.swift",
+      "bytes": 221661,
+      "sha256": "1a3e204da7869015ec994ec10d3e7a0222f8cb55286413a2fbd6fc4f5dd5c0eb"
+    },
+    {
+      "path": "apps/macos/Sources/App/MacAudioOutputObserver.swift",
+      "target": "apps/macos/Sources/App/MacAudioOutputObserver.swift",
+      "bytes": 8645,
+      "sha256": "5457442b9cfffa12b692c2f37595252d462491fc9329e11625fa1786d0fd2e14"
+    },
+    {
+      "path": "apps/macos/Sources/App/MacAudioOutputPreferences.swift",
+      "target": "apps/macos/Sources/App/MacAudioOutputPreferences.swift",
+      "bytes": 769,
+      "sha256": "9f6aacb0d848af8de66b0516339d29649a5a291466cd46a0d519f97c48b1b76f"
+    },
+    {
+      "path": "apps/macos/Sources/App/MacCommandCatalog.swift",
+      "target": "apps/macos/Sources/App/MacCommandCatalog.swift",
+      "bytes": 6938,
+      "sha256": "9b599bae18e76cc6cdf5a33008862f0d5b9454c6d8310beaff2a6d38c35cd3cf"
+    },
+    {
+      "path": "apps/macos/Sources/App/MacDemoLibrary.swift",
+      "target": "apps/macos/Sources/App/MacDemoLibrary.swift",
+      "bytes": 3597,
+      "sha256": "e76d3746c5f7d4ee18629478099c836e3e8c396e9d969ddc9a59e2f4648fcc98"
+    },
+    {
+      "path": "apps/macos/Sources/App/MacDeviceCollectionModel.swift",
+      "target": "apps/macos/Sources/App/MacDeviceCollectionModel.swift",
+      "bytes": 14406,
+      "sha256": "aed820087d18cb63fcde2ad08823f06d2da29062c06dc44fb8ca07a678696e25"
+    },
+    {
+      "path": "apps/macos/Sources/App/MacEqualizerPresets.swift",
+      "target": "apps/macos/Sources/App/MacEqualizerPresets.swift",
+      "bytes": 5703,
+      "sha256": "98f3cc3e31580e9b2c96d3e38ad1fc9db21477313fa1555a7a61fff904e6b56c"
+    },
+    {
+      "path": "apps/macos/Sources/App/MacEqualizerWindowAppearance.swift",
+      "target": "apps/macos/Sources/App/MacEqualizerWindowAppearance.swift",
+      "bytes": 2048,
+      "sha256": "e359602b16d84fc223dbe46bd7096d39a6aed63b3b52bc2d24ad3aed3ea3fcd8"
+    },
+    {
+      "path": "apps/macos/Sources/App/MacOutputRoutingSession.swift",
+      "target": "apps/macos/Sources/App/MacOutputRoutingSession.swift",
+      "bytes": 15839,
+      "sha256": "0d74a6eaa20a480becf59197738149e4ab7f0ad491b81d2a522f034149421198"
+    },
+    {
+      "path": "apps/macos/Sources/App/MacPlayerWindowAppearance.swift",
+      "target": "apps/macos/Sources/App/MacPlayerWindowAppearance.swift",
+      "bytes": 5312,
+      "sha256": "aa1b8eaffe44c6a700b144bc2273d84fb4f79f19130de23c9b3dd36351fefeec"
+    },
+    {
+      "path": "apps/macos/Sources/App/MacPlaylistSuggestions.swift",
+      "target": "apps/macos/Sources/App/MacPlaylistSuggestions.swift",
+      "bytes": 6733,
+      "sha256": "270ab42180126396d79c5d0c40b21558da51db806475ff0b250797ca9f4765c7"
+    },
+    {
+      "path": "apps/macos/Sources/App/MacTransportModel.swift",
+      "target": "apps/macos/Sources/App/MacTransportModel.swift",
+      "bytes": 2316,
+      "sha256": "04cebcada9c332e49130c92dddf7ca73880d16a1c68bf59b7b31e3dcd78e0e1f"
+    },
+    {
+      "path": "apps/macos/Sources/App/RevAMPedMacApp.swift",
+      "target": "apps/macos/Sources/App/RevAMPedMacApp.swift",
+      "bytes": 8039,
+      "sha256": "e3187fbbeb8ff897a2df9f161be99679d0fcba1e81d8290beef0261870287ce4"
+    },
+    {
+      "path": "apps/macos/Sources/App/Tests/MacAppIconControllerChecks.swift.fixture",
+      "target": "apps/macos/Sources/App/Tests/MacAppIconControllerChecks.swift.fixture",
+      "bytes": 11482,
+      "sha256": "312923bd36117aa0ac9e6b1a3f81989cce168e4cc6b3e70c3d1b6ecc2c3ba3d1"
+    },
+    {
+      "path": "apps/macos/Sources/App/Tests/MacDockIconPresentationChecks.swift.fixture",
+      "target": "apps/macos/Sources/App/Tests/MacDockIconPresentationChecks.swift.fixture",
+      "bytes": 9826,
+      "sha256": "c17d124651608aca6b4a644e13d7f9504ca8bd0510a5fa8b8eb09fd950b6a7ee"
+    },
+    {
+      "path": "apps/macos/Sources/Integrations/MacLibraryPlaybackIntents.swift",
+      "target": "apps/macos/Sources/Integrations/MacLibraryPlaybackIntents.swift",
+      "bytes": 3874,
+      "sha256": "703c11fc66977acf623d9ebfd2963ba20b19cdb35204661013fbb7a2fa4a9e0a"
+    },
+    {
+      "path": "apps/macos/Sources/Integrations/MacMusicEntities.swift",
+      "target": "apps/macos/Sources/Integrations/MacMusicEntities.swift",
+      "bytes": 5330,
+      "sha256": "3a82df703388465fe4e97c64cf12eaecb09a4c78fea340e84435650e99610af1"
+    },
+    {
+      "path": "apps/macos/Sources/Integrations/MacMusicIntentCatalog.swift",
+      "target": "apps/macos/Sources/Integrations/MacMusicIntentCatalog.swift",
+      "bytes": 10373,
+      "sha256": "f9c06c8cd7b2c0aa03fb70714062b98150ac779f787ada24eb57e5965a56bbb6"
+    },
+    {
+      "path": "apps/macos/Sources/Integrations/MacPlaybackIntents.swift",
+      "target": "apps/macos/Sources/Integrations/MacPlaybackIntents.swift",
+      "bytes": 4904,
+      "sha256": "fbec4c676179fc65fd355061b1517089d9f026f77350c1895402af194c8673bb"
+    },
+    {
+      "path": "apps/macos/Sources/Integrations/MacReceiverDeliverySourceOwner.swift",
+      "target": "apps/macos/Sources/Integrations/MacReceiverDeliverySourceOwner.swift",
+      "bytes": 12808,
+      "sha256": "b342cf1e0dd71775c00c7d3793127c8809eb69fd68b64ccd3ea0cb8026f7eb90"
+    },
+    {
+      "path": "apps/macos/Sources/Integrations/MacShortcutCatalogObserver.swift",
+      "target": "apps/macos/Sources/Integrations/MacShortcutCatalogObserver.swift",
+      "bytes": 2200,
+      "sha256": "95e1930f37f4ef981990195f22a8b660eb1b0fa9ff904242ec026a48b7c9f2d6"
+    },
+    {
+      "path": "apps/macos/Sources/Integrations/MacSystemPlaybackAdapter.swift",
+      "target": "apps/macos/Sources/Integrations/MacSystemPlaybackAdapter.swift",
+      "bytes": 15370,
+      "sha256": "96be4842003a5476cad23d327a5083463ee4d41e3efa54146cc8785724a1ec19"
+    },
+    {
+      "path": "apps/macos/Sources/Resources/en.lproj/AudioOutput.strings",
+      "target": "apps/macos/Sources/Resources/en.lproj/AudioOutput.strings",
+      "bytes": 2954,
+      "sha256": "fa7273566e978ef8fdc7f01d4dbd0f1bb1b7ac0c6702f3d930c2f4f2d3450a44"
+    },
+    {
+      "path": "apps/macos/Sources/Views/AGENTS.md",
+      "target": "apps/macos/Sources/Views/AGENTS.md",
+      "bytes": 3681,
+      "sha256": "41d8dcd7446446199c5a4c5d357027119847dedc643e0586d1cbf155a847e90c"
+    },
+    {
+      "path": "apps/macos/Sources/Views/EQOwnWindowController.swift",
+      "target": "apps/macos/Sources/Views/EQOwnWindowController.swift",
+      "bytes": 5352,
+      "sha256": "22600b81b16ac7baf73ec77f5547d1b78e0340fe7171490bc657bce79157134a"
+    },
+    {
+      "path": "apps/macos/Sources/Views/EQReactivePolicy.swift",
+      "target": "apps/macos/Sources/Views/EQReactivePolicy.swift",
+      "bytes": 9346,
+      "sha256": "92a893b2acaa50ccfe24262ca7d9221ad267288e51f456a2b57393e12b37be54"
+    },
+    {
+      "path": "apps/macos/Sources/Views/MacAppIconSettingsView.swift",
+      "target": "apps/macos/Sources/Views/MacAppIconSettingsView.swift",
+      "bytes": 6360,
+      "sha256": "00de68adf7877f736fb0cf487f83ab993517cd55fed5c40a43ef40fba414d25b"
+    },
+    {
+      "path": "apps/macos/Sources/Views/MacAudioOutputPickerView.swift",
+      "target": "apps/macos/Sources/Views/MacAudioOutputPickerView.swift",
+      "bytes": 2595,
+      "sha256": "8b91ccdf19ebd285071951e4e218894c4ca3aeb8c43c7f8a254303b8145daab8"
+    },
+    {
+      "path": "apps/macos/Sources/Views/MacBrowseDestinations.swift",
+      "target": "apps/macos/Sources/Views/MacBrowseDestinations.swift",
+      "bytes": 41419,
+      "sha256": "a9e5f09389380d9c3fd7f015cea39e58b67f5a0afba14c7413115f5e8fe24fbc"
+    },
+    {
+      "path": "apps/macos/Sources/Views/MacCollectionViews.swift",
+      "target": "apps/macos/Sources/Views/MacCollectionViews.swift",
+      "bytes": 22292,
+      "sha256": "fefb1e92d2510d3c841d49fbe0665d2a916e348a667a3c1745f571491a032fb2"
+    },
+    {
+      "path": "apps/macos/Sources/Views/MacCommandSearchView.swift",
+      "target": "apps/macos/Sources/Views/MacCommandSearchView.swift",
+      "bytes": 23651,
+      "sha256": "54e3042abae0984f32db4e21afcc0742074c37d2d4ce0f17aec9dd8e314ea6f2"
+    },
+    {
+      "path": "apps/macos/Sources/Views/MacDevicePlaylistViews.swift",
+      "target": "apps/macos/Sources/Views/MacDevicePlaylistViews.swift",
+      "bytes": 89688,
+      "sha256": "853ae66478573f4f36cc478fc3ae1b9a61eda0c59d40e3ad9b05e084b3b32f57"
+    },
+    {
+      "path": "apps/macos/Sources/Views/MacDownloadedPlaylistViews.swift",
+      "target": "apps/macos/Sources/Views/MacDownloadedPlaylistViews.swift",
+      "bytes": 39343,
+      "sha256": "e3f175b15f87a41521e48dab28a6048e02c768c1e87b1bc644d0161144d31068"
+    },
+    {
+      "path": "apps/macos/Sources/Views/MacEqualizerView.swift",
+      "target": "apps/macos/Sources/Views/MacEqualizerView.swift",
+      "bytes": 31075,
+      "sha256": "d290fbad79dd44ffb145a47e3e17994698522dbe96c97a0b3f3eef264eebf338"
+    },
+    {
+      "path": "apps/macos/Sources/Views/MacLibraryView.swift",
+      "target": "apps/macos/Sources/Views/MacLibraryView.swift",
+      "bytes": 45555,
+      "sha256": "c0602642acf6585b7b1d01a827cc498a31797834cfa8f06c786f8b1f1ed8ac30"
+    },
+    {
+      "path": "apps/macos/Sources/Views/MacLocalMusicDropTarget.swift",
+      "target": "apps/macos/Sources/Views/MacLocalMusicDropTarget.swift",
+      "bytes": 18349,
+      "sha256": "663ff0d53098110c37ef9446cc85fd9caafc7726dca935124477412a21c53c13"
+    },
+    {
+      "path": "apps/macos/Sources/Views/MacLocalMusicImportView.swift",
+      "target": "apps/macos/Sources/Views/MacLocalMusicImportView.swift",
+      "bytes": 10976,
+      "sha256": "3749be8df0a96390e2cc48cd50945e95025a4cf0d5e35a3c5a289321cdfcc37a"
+    },
+    {
+      "path": "apps/macos/Sources/Views/MacNowPlayingView.swift",
+      "target": "apps/macos/Sources/Views/MacNowPlayingView.swift",
+      "bytes": 16818,
+      "sha256": "27042701bd1ca1f85013b85b46ed449752e7a4e0e479fc04485113ae9aecb95c"
+    },
+    {
+      "path": "apps/macos/Sources/Views/MacPlayerLyricsStage.swift",
+      "target": "apps/macos/Sources/Views/MacPlayerLyricsStage.swift",
+      "bytes": 36784,
+      "sha256": "19b5b390a0538e6c94a717f77dbba206d32b8deeb2d4f2601f7452251145c34e"
+    },
+    {
+      "path": "apps/macos/Sources/Views/MacPlayerViews.swift",
+      "target": "apps/macos/Sources/Views/MacPlayerViews.swift",
+      "bytes": 57175,
+      "sha256": "33cd12230f0e03944788ad6cbf04e3a59550e365a635a6ff43f059acf8f14418"
+    },
+    {
+      "path": "apps/macos/Sources/Views/MacPlayerVisualizerStage.swift",
+      "target": "apps/macos/Sources/Views/MacPlayerVisualizerStage.swift",
+      "bytes": 16446,
+      "sha256": "50fe8cdb7866b4f5d31ccfff0c177762e354d55aea9d65796711aaef45ade59c"
+    },
+    {
+      "path": "apps/macos/Sources/Views/MacPlaylistEditorView.swift",
+      "target": "apps/macos/Sources/Views/MacPlaylistEditorView.swift",
+      "bytes": 79800,
+      "sha256": "82bb5d587ce3e923cbddfe846d7b61f7e31a833cc9d9945128898ef9f7695350"
+    },
+    {
+      "path": "apps/macos/Sources/Views/MacPlexProfileFlow.swift",
+      "target": "apps/macos/Sources/Views/MacPlexProfileFlow.swift",
+      "bytes": 2031,
+      "sha256": "b01bb889e70814f5224ab6f6e9df5000498a09f92e587bb16151e90901b8cfec"
+    },
+    {
+      "path": "apps/macos/Sources/Views/MacPlexProfilePicker.swift",
+      "target": "apps/macos/Sources/Views/MacPlexProfilePicker.swift",
+      "bytes": 14333,
+      "sha256": "cf02e77c2bed3a29fa8b6a4efecbcef1b90a971e7ba7ded932b066b4456946e7"
+    },
+    {
+      "path": "apps/macos/Sources/Views/MacReactiveAudioSignal.swift",
+      "target": "apps/macos/Sources/Views/MacReactiveAudioSignal.swift",
+      "bytes": 1635,
+      "sha256": "59f2e2408ce47709e14032d8c114f6fdc878d10527717780f11fd9113b95cb00"
+    },
+    {
+      "path": "apps/macos/Sources/Views/MacReactivePlayerSurface.swift",
+      "target": "apps/macos/Sources/Views/MacReactivePlayerSurface.swift",
+      "bytes": 3675,
+      "sha256": "051a4410ebc4d5b13c7cc4bba09dfd7e449ef3943bcacb3e4f0d529e5ba9241c"
+    },
+    {
+      "path": "apps/macos/Sources/Views/MacRemotePlaylistViews.swift",
+      "target": "apps/macos/Sources/Views/MacRemotePlaylistViews.swift",
+      "bytes": 74777,
+      "sha256": "7472fcd038b970f253a6464b8f88985cb33c3b8a16441c20f8fa69b6eb4127a8"
+    },
+    {
+      "path": "apps/macos/Sources/Views/MacSettingsView.swift",
+      "target": "apps/macos/Sources/Views/MacSettingsView.swift",
+      "bytes": 7480,
+      "sha256": "abcad9c86980b2f0a4228b2b6d41561f579c3cf4478de5e63b9fcc9f44ad6cc3"
+    },
+    {
+      "path": "apps/macos/Sources/Views/MacSystemAirPlayPicker.swift",
+      "target": "apps/macos/Sources/Views/MacSystemAirPlayPicker.swift",
+      "bytes": 20347,
+      "sha256": "2662a06adba94a7d5e7514e0d6efac4dbea462db027e3c1b763882215c28fb0f"
+    },
+    {
+      "path": "apps/macos/Sources/Views/MacVisualizerPaletteControls.swift",
+      "target": "apps/macos/Sources/Views/MacVisualizerPaletteControls.swift",
+      "bytes": 39614,
+      "sha256": "77a6290ee04d481d33f47b01dc356ae32967710d71e0829e4474621a52f4b026"
+    },
+    {
+      "path": "apps/macos/Sources/Views/MacVisualizerView.swift",
+      "target": "apps/macos/Sources/Views/MacVisualizerView.swift",
+      "bytes": 23867,
+      "sha256": "484e87566b66c5fe6af668b2f57d9b9539e8605186815ac19c3865c7856134b7"
+    },
+    {
+      "path": "apps/macos/Sources/Views/MacVisuals.swift",
+      "target": "apps/macos/Sources/Views/MacVisuals.swift",
+      "bytes": 11820,
+      "sha256": "6b991d700be41d3666360e83635ff9cda48408738543d92cc6f4b271948c7039"
+    },
+    {
+      "path": "apps/macos/Sources/Views/OutputCopy.swift",
+      "target": "apps/macos/Sources/Views/OutputCopy.swift",
+      "bytes": 6563,
+      "sha256": "32c928ccd27b4fa4a22998b771c15c0f5d112db87c00ad56132ab7fdac243783"
+    },
+    {
+      "path": "apps/macos/Sources/Views/OutputDevicePanel.swift",
+      "target": "apps/macos/Sources/Views/OutputDevicePanel.swift",
+      "bytes": 11072,
+      "sha256": "f6641d46c35814bb373d81e3b75465cb0622a4b88072896f8fcbb6a28efc5421"
+    },
+    {
+      "path": "apps/macos/Sources/Views/OutputPanelSnapshot.swift",
+      "target": "apps/macos/Sources/Views/OutputPanelSnapshot.swift",
+      "bytes": 5488,
+      "sha256": "2c2b2188f186aec6ce6e3d5ff72131ffab79d924b88a8afb22b57c14c5912997"
+    },
+    {
+      "path": "apps/macos/Sources/Views/ReactiveEqualizerSurface.swift",
+      "target": "apps/macos/Sources/Views/ReactiveEqualizerSurface.swift",
+      "bytes": 16431,
+      "sha256": "1c102a13985e2aa874cc1e02421862a5ca2b5ebd7cd5fcb65ffc74eea17c273c"
+    },
+    {
+      "path": "apps/macos/Tests/MacDeviceCollectionChecks.swift.fixture",
+      "target": "apps/macos/Tests/MacDeviceCollectionChecks.swift.fixture",
+      "bytes": 18150,
+      "sha256": "8b2d6600c9e4e2c40e04a8c878ff5f31ab5c25987a2b7af68990fc2c9c985347"
+    },
+    {
+      "path": "apps/macos/Tests/MacDownloadedPlaylistFlowChecks.swift.fixture",
+      "target": "apps/macos/Tests/MacDownloadedPlaylistFlowChecks.swift.fixture",
+      "bytes": 88680,
+      "sha256": "7995c49c4a26d9fa7be81e1fbab83666c62714784dfab86cb469316894a809da"
+    },
+    {
+      "path": "apps/macos/Tests/MacHomeProfileLockChecks.swift.fixture",
+      "target": "apps/macos/Tests/MacHomeProfileLockChecks.swift.fixture",
+      "bytes": 34223,
+      "sha256": "efa9b12717b763c3d653465be236a1960607b8ed14b53d26271b86bb30769411"
+    },
+    {
+      "path": "apps/macos/Tests/MacMusicIntentChecks.swift.fixture",
+      "target": "apps/macos/Tests/MacMusicIntentChecks.swift.fixture",
+      "bytes": 16198,
+      "sha256": "e46f529d1b027cf014aec28a24a43b4b0d23df31ffca2cec90623bc13b057cba"
+    },
+    {
+      "path": "apps/macos/Tests/MacReceiverDeliverySourceOwnerChecks.swift.fixture",
+      "target": "apps/macos/Tests/MacReceiverDeliverySourceOwnerChecks.swift.fixture",
+      "bytes": 27367,
+      "sha256": "6553eb1cc03d7db0862bd2488cbc03da1345ce700d1db5876d98bbc046773e9b"
+    },
+    {
+      "path": "apps/macos/Tests/MacRemotePlaylistFlowChecks.swift.fixture",
+      "target": "apps/macos/Tests/MacRemotePlaylistFlowChecks.swift.fixture",
+      "bytes": 48029,
+      "sha256": "f5150985c65d2e4e08e21f8a68b5fe960d97278bf1d6ce80966779296497fb8b"
+    },
+    {
+      "path": "apps/macos/Tests/MacVisualizerDevicePaletteChecks.swift.fixture",
+      "target": "apps/macos/Tests/MacVisualizerDevicePaletteChecks.swift.fixture",
+      "bytes": 15053,
+      "sha256": "d0fc68b97b31c9f2bb377cd6976bda3c4845d3ee2f971725d6560decb567c82e"
+    },
+    {
+      "path": "apps/macos/Tests/run-device-collection-checks.sh",
+      "target": "apps/macos/Tests/run-device-collection-checks.sh",
+      "bytes": 2521,
+      "sha256": "6eabad5d8e9b93a690ff34f6b9dcf78c25841394a61da3ca5d6b27dfa72e2075"
+    },
+    {
+      "path": "apps/macos/Tests/run-music-intent-checks.sh",
+      "target": "apps/macos/Tests/run-music-intent-checks.sh",
+      "bytes": 3311,
+      "sha256": "4e74b7163264f264b60146a1e591f453e8d633e292da889a02c60311e697bd7c"
+    },
+    {
+      "path": "apps/macos/Tests/run-receiver-source-owner-checks.sh",
+      "target": "apps/macos/Tests/run-receiver-source-owner-checks.sh",
+      "bytes": 13487,
+      "sha256": "13dac7ca854c422a8881cf18614530660bf8342e5f31c27302717ad4afe47444"
+    },
+    {
+      "path": "apps/macos/Tests/run-remote-playlist-flow-checks.sh",
+      "target": "apps/macos/Tests/run-remote-playlist-flow-checks.sh",
+      "bytes": 507,
+      "sha256": "504224d4177f6b9fc26b9a329e889c4e20f4aa3f8a222318da018048e9223f07"
+    },
+    {
+      "path": "apps/macos/skills.md",
+      "target": "apps/macos/skills.md",
+      "bytes": 10317,
+      "sha256": "b6a5ec1321007e8b6aa732b62d063b066dc0beb6dd708cdfe1f36d17485fbe9c"
+    },
+    {
+      "path": "docs/ACCEPTANCE.md",
+      "target": "docs/ACCEPTANCE.md",
+      "bytes": 47638,
+      "sha256": "4492f1d1318267456ad1a73b8a3b4ee1b0f5f0f21bf011e3ff118c37d5a0394d"
+    },
+    {
+      "path": "docs/ARCHITECTURE.md",
+      "target": "docs/ARCHITECTURE.md",
+      "bytes": 27338,
+      "sha256": "d22b96f18c6e3bf68b964d4183d50b8adc1a22727e500236ffcb66ceb3876574"
+    },
+    {
+      "path": "docs/CODEC_DEPENDENCY_AUDIT.md",
+      "target": "docs/CODEC_DEPENDENCY_AUDIT.md",
+      "bytes": 41374,
+      "sha256": "3158de5945c9aae4c793c954550902293cedc68d056af01cd3d782c95bc1dc27"
+    },
+    {
+      "path": "docs/DESIGN_DIRECTION.md",
+      "target": "docs/DESIGN_DIRECTION.md",
+      "bytes": 50633,
+      "sha256": "c7218b8c98b6547305b50c83943b4624670493d3e52ce6017a1e143ee4fc65b7"
+    },
+    {
+      "path": "docs/FEATURES_AND_OPTIONS.md",
+      "target": "docs/FEATURES_AND_OPTIONS.md",
+      "bytes": 51187,
+      "sha256": "ed3e5b57e950a0d76e28a643fd086d0ea2dd474d616b08479e0d49245df27a61"
+    },
+    {
+      "path": "docs/MACOS_COORDINATION.md",
+      "target": "docs/MACOS_COORDINATION.md",
+      "bytes": 681827,
+      "sha256": "e32df4604a91118b33c5c8b4252fd94a9053f225a6ef9759df541bb9a7b9a762"
+    },
+    {
+      "path": "docs/PLEX_AND_AUDIO_RESEARCH.md",
+      "target": "docs/PLEX_AND_AUDIO_RESEARCH.md",
+      "bytes": 42673,
+      "sha256": "0f72e619300f49c83961e49fd201b5564307bf4c5ba737a981238a68a618e3a3"
+    },
+    {
+      "path": "docs/POLISH_STATUS.md",
+      "target": "docs/POLISH_STATUS.md",
+      "bytes": 616,
+      "sha256": "4ea6bbd5f5838ed84885202b8e6ce5e1dd2903cc2112e6f88f3cd4f3430f129b"
+    },
+    {
+      "path": "docs/POLISH_WORK_QUEUE.md",
+      "target": "docs/POLISH_WORK_QUEUE.md",
+      "bytes": 467931,
+      "sha256": "2d30518754f197cf494173b6c7acf69407347f05d12dc02644b8dc2fb3a9522c"
+    },
+    {
+      "path": "docs/PRODUCTION_POLISH_HANDOVER.md",
+      "target": "docs/PRODUCTION_POLISH_HANDOVER.md",
+      "bytes": 27904,
+      "sha256": "05ab566053ebf73451046fc468e4e57c0f7238abc161e94d0530572064e2ea0f"
+    },
+    {
+      "path": "docs/SETTINGS_AND_PLAYBACK_SPEC.md",
+      "target": "docs/SETTINGS_AND_PLAYBACK_SPEC.md",
+      "bytes": 36647,
+      "sha256": "2e8580d3a9b06bd8e809c6fa052c9803aa7f18f347e1d46e333f3893b035e4a3"
+    },
+    {
+      "path": "docs/TOOLCHAIN_BASELINE.md",
+      "target": "docs/TOOLCHAIN_BASELINE.md",
+      "bytes": 2748,
+      "sha256": "42344294652cdcae28a6cd5f9191f80497a32ef92b8f51d55d2ce8894af6127a"
+    },
+    {
+      "path": "docs/UI_GUI_RESEARCH.md",
+      "target": "docs/UI_GUI_RESEARCH.md",
+      "bytes": 37892,
+      "sha256": "4290d71437c769d8e1bb85007667c63f116f89e98fba4e75a36b10dd873f340f"
+    },
+    {
+      "path": "docs/WORK_PACKETS.md",
+      "target": "docs/WORK_PACKETS.md",
+      "bytes": 18291,
+      "sha256": "87a5ea921c0c20203169cc32ff2bd810856b5d0c3555e839c5e1a3c04d953323"
+    },
+    {
+      "path": "docs/decisions/0001-ios-provisional-slice.md",
+      "target": "docs/decisions/0001-ios-provisional-slice.md",
+      "bytes": 1676,
+      "sha256": "1e92427ab97867b04b5cf31f68dcd5778b9f3443655dda2620a2e4dc006586be"
+    },
+    {
+      "path": "docs/evidence/HANDOVER_VALIDATION_2026-09-30.md",
+      "target": "docs/evidence/HANDOVER_VALIDATION_2026-09-30.md",
+      "bytes": 4229,
+      "sha256": "9ef9ef45770361cd6a6e3918ae4f219c13b4823502785c5ce129f9ba3da2556f"
+    },
+    {
+      "path": "docs/evidence/IOS_POLISH_HANDOVER_AUDIT_2026-09-30.md",
+      "target": "docs/evidence/IOS_POLISH_HANDOVER_AUDIT_2026-09-30.md",
+      "bytes": 8456,
+      "sha256": "b370af386bc6fbe9d21fb3f6178a4efc46bb0a37d2e5184112767d8af3c67e9a"
+    },
+    {
+      "path": "docs/evidence/IOS_PROGRESS.md",
+      "target": "docs/evidence/IOS_PROGRESS.md",
+      "bytes": 8754,
+      "sha256": "107d20e4672a5a957a8e34073216c5a1487180bfa71a3abe2646897dc561693a"
+    },
+    {
+      "path": "docs/evidence/IOS_UI_RESEARCH_2026-09-27.md",
+      "target": "docs/evidence/IOS_UI_RESEARCH_2026-09-27.md",
+      "bytes": 24898,
+      "sha256": "089a8a26ba6913eccd93f33c92b56331e36ffa34290a0b9764682fce73036725"
+    },
+    {
+      "path": "docs/evidence/MACOS_AUDIO_REVIEW.md",
+      "target": "docs/evidence/MACOS_AUDIO_REVIEW.md",
+      "bytes": 10005,
+      "sha256": "eb8d3fbed67f15e9994c7da9b1ea1b870e712e7e46d307893e096cef4542b18b"
+    },
+    {
+      "path": "docs/evidence/MACOS_CONNECTION_AND_PROFILE.md",
+      "target": "docs/evidence/MACOS_CONNECTION_AND_PROFILE.md",
+      "bytes": 4014,
+      "sha256": "bd3263497d6aa610eca3f3ab3edf0c14248e93706040e664a485f1740ebb9add"
+    },
+    {
+      "path": "docs/evidence/MACOS_ENVIRONMENT.md",
+      "target": "docs/evidence/MACOS_ENVIRONMENT.md",
+      "bytes": 2299,
+      "sha256": "c5de226138beca07275e59708bd0f5cabb5b0fa7accf6537f1129bf921a1a84a"
+    },
+    {
+      "path": "docs/evidence/MACOS_FEATURE_PARITY.md",
+      "target": "docs/evidence/MACOS_FEATURE_PARITY.md",
+      "bytes": 16033,
+      "sha256": "1f5aa318525d093288966c01647728b05205490de271296f082dfa0fd6083b74"
+    },
+    {
+      "path": "docs/evidence/MACOS_INTENTS.md",
+      "target": "docs/evidence/MACOS_INTENTS.md",
+      "bytes": 7933,
+      "sha256": "01b2be6e43c63763c261ab8692de6ef9fe6efbfeb05f475f3e2370777e3fc2ad"
+    },
+    {
+      "path": "docs/evidence/MACOS_PLEX_REVIEW.md",
+      "target": "docs/evidence/MACOS_PLEX_REVIEW.md",
+      "bytes": 6662,
+      "sha256": "66d5a85f5293392077ff3b8d050c0d3c58df3371d4268032cdc6821a8fda1ea4"
+    },
+    {
+      "path": "docs/evidence/MACOS_POLISH_HANDOVER_CHECKS_2026-09-30.md",
+      "target": "docs/evidence/MACOS_POLISH_HANDOVER_CHECKS_2026-09-30.md",
+      "bytes": 2381,
+      "sha256": "15bfeaa9691ad042c32cd6a372f3328ce4bdfbc0c3d2f15c06ddd5efb8a5d0b5"
+    },
+    {
+      "path": "docs/evidence/polish/LAUNCH_WAVE_2026-09-30.md",
+      "target": "docs/evidence/polish/LAUNCH_WAVE_2026-09-30.md",
+      "bytes": 20486,
+      "sha256": "e31b8e63d352aab506ead8768fa08ff9ee3ee46f6fb4eeeed44a882d2f7d7f7a"
+    },
+    {
+      "path": "docs/evidence/polish/ORCHESTRATOR_STARTUP_2026-09-30.md",
+      "target": "docs/evidence/polish/ORCHESTRATOR_STARTUP_2026-09-30.md",
+      "bytes": 10931,
+      "sha256": "9ce57efa443deb4b94a1e7fe628951c68f886ee03ee8bf82c1ca5c8b4622047c"
+    },
+    {
+      "path": "docs/evidence/polish/WORKER_BASELINE_2026-09-30.md",
+      "target": "docs/evidence/polish/WORKER_BASELINE_2026-09-30.md",
+      "bytes": 10334,
+      "sha256": "93d3d8296c55789c5d81d62d75a0fd9a6ce06f9a5a685215203940aaa27278b9"
+    },
+    {
+      "path": "docs/polish/STATUS_FOR_TERRY_2026-09-30.md",
+      "target": "docs/polish/STATUS_FOR_TERRY_2026-09-30.md",
+      "bytes": 6907,
+      "sha256": "62fe1b4b5e8710ecc3a52f9724c7fffd33512dcb47de9969ccaa0e9223f6d0ad"
+    },
+    {
+      "path": "docs/polish/research-2026-10-10/README.md",
+      "target": "docs/polish/research-2026-10-10/README.md",
+      "bytes": 11590,
+      "sha256": "711f96adf60f430d74e727159c6da105cdc984c57064c80299be46ddcd976246"
+    },
+    {
+      "path": "docs/polish/research-2026-10-10/audio-downloads.md",
+      "target": "docs/polish/research-2026-10-10/audio-downloads.md",
+      "bytes": 19647,
+      "sha256": "492dd4c2d0ea99d21872b2c21eedc21f59f48f2d256b1e65ee9410a3d8ea3c6e"
+    },
+    {
+      "path": "docs/polish/research-2026-10-10/ios-ui.md",
+      "target": "docs/polish/research-2026-10-10/ios-ui.md",
+      "bytes": 20106,
+      "sha256": "2684e91777a7060193fd1ed6003944964f402ae07f7888b8352795169da0ee1b"
+    },
+    {
+      "path": "docs/polish/research-2026-10-10/plex-home.md",
+      "target": "docs/polish/research-2026-10-10/plex-home.md",
+      "bytes": 18367,
+      "sha256": "2eb78580fb311d51435fffe890493edb423447f135eaf1ca41d6fd99856bb3c0"
+    },
+    {
+      "path": "docs/polish/research-2026-10-10/release-audit.md",
+      "target": "docs/polish/research-2026-10-10/release-audit.md",
+      "bytes": 24296,
+      "sha256": "f96a4543fbb6f31c6323744d25377120a2e2bf4b5ce376fdef231b0936b51f01"
+    },
+    {
+      "path": "docs/polish/research-2026-10-10/validation.md",
+      "target": "docs/polish/research-2026-10-10/validation.md",
+      "bytes": 18317,
+      "sha256": "3a39ae06efc7f7e67c977f7f0edbc9df0d436e54bc25389c3521198b8d889543"
+    },
+    {
+      "path": "packages/ArtworkKit/Package.swift",
+      "target": "packages/ArtworkKit/Package.swift",
+      "bytes": 428,
+      "sha256": "f2b2474a698c1d528dc0c721e8312c5cddffc1c5f6b6e789b3001bebed97f264"
+    },
+    {
+      "path": "packages/ArtworkKit/README.md",
+      "target": "packages/ArtworkKit/README.md",
+      "bytes": 4266,
+      "sha256": "616d76c256af658105225af6a5d47cfcd7feb19b0ffe1ec635279fef2b3776b7"
+    },
+    {
+      "path": "packages/ArtworkKit/Sources/ArtworkKit/ArtworkDecoder.swift",
+      "target": "packages/ArtworkKit/Sources/ArtworkKit/ArtworkDecoder.swift",
+      "bytes": 3186,
+      "sha256": "fc25c4eaf33b4fe649ef25e970b3de6005ea2343cf9b198ed24946d1963220de"
+    },
+    {
+      "path": "packages/ArtworkKit/Sources/ArtworkKit/ArtworkIdentity.swift",
+      "target": "packages/ArtworkKit/Sources/ArtworkKit/ArtworkIdentity.swift",
+      "bytes": 3450,
+      "sha256": "1de145bcf9a90ebced72f20839e50f600f1fa9a63fc678f631e914ad34f1b046"
+    },
+    {
+      "path": "packages/ArtworkKit/Sources/ArtworkKit/ArtworkPaletteExtractor.swift",
+      "target": "packages/ArtworkKit/Sources/ArtworkKit/ArtworkPaletteExtractor.swift",
+      "bytes": 7486,
+      "sha256": "c04264423c25ecb7b310454c33ecf9a2b54fa9e3bb16e9a40522539c47e71dd2"
+    },
+    {
+      "path": "packages/ArtworkKit/Sources/ArtworkKit/ArtworkStore.swift",
+      "target": "packages/ArtworkKit/Sources/ArtworkKit/ArtworkStore.swift",
+      "bytes": 29248,
+      "sha256": "9ccfd5dc7df4413af76835fd8acc72e72444add2eba690c4d11d3f993b236fb1"
+    },
+    {
+      "path": "packages/ArtworkKit/Sources/ArtworkKit/ArtworkTransport.swift",
+      "target": "packages/ArtworkKit/Sources/ArtworkKit/ArtworkTransport.swift",
+      "bytes": 5243,
+      "sha256": "b50426c6dbdb2da937af581d709d88d27c08fd7038ff1d1efa70a1f957c5c130"
+    },
+    {
+      "path": "packages/ArtworkKit/Sources/ArtworkKit/LocalArtworkIdentity.swift",
+      "target": "packages/ArtworkKit/Sources/ArtworkKit/LocalArtworkIdentity.swift",
+      "bytes": 1995,
+      "sha256": "792beb8afcdfd741d15c22514dde983fe415f7d529f94fbfa47c0e12f24bc852"
+    },
+    {
+      "path": "packages/ArtworkKit/Tests/ArtworkKitTests/ArtworkPaletteTests.swift",
+      "target": "packages/ArtworkKit/Tests/ArtworkKitTests/ArtworkPaletteTests.swift",
+      "bytes": 13330,
+      "sha256": "fe4f6c9f7ba97e652f819ef14d088a1b6fd561184f0d102f1acae4aa394d5c86"
+    },
+    {
+      "path": "packages/ArtworkKit/Tests/ArtworkKitTests/ArtworkStoreTests.swift",
+      "target": "packages/ArtworkKit/Tests/ArtworkKitTests/ArtworkStoreTests.swift",
+      "bytes": 16488,
+      "sha256": "692353a91e8bba12253566fbbc23ab89f2997dc9bdf1af193cec13559eace7ed"
+    },
+    {
+      "path": "packages/ArtworkKit/Tests/ArtworkKitTests/LocalArtworkTests.swift",
+      "target": "packages/ArtworkKit/Tests/ArtworkKitTests/LocalArtworkTests.swift",
+      "bytes": 31604,
+      "sha256": "13f29725d6e7c3f53ae02e197d8694d0cb318b7b2e6463bd5d649d0717b9062b"
+    },
+    {
+      "path": "packages/DesignSystem/Package.swift",
+      "target": "packages/DesignSystem/Package.swift",
+      "bytes": 476,
+      "sha256": "c5b6f14e630b12f84310311bd6f802cf4831eb4401c981af00e212c01e267beb"
+    },
+    {
+      "path": "packages/DesignSystem/Sources/DesignSystem/PlayerPresentation.swift",
+      "target": "packages/DesignSystem/Sources/DesignSystem/PlayerPresentation.swift",
+      "bytes": 675,
+      "sha256": "5a44b965304e684dbf4b6528356ada58eaecedbef355ceb9df520dd4d7205577"
+    },
+    {
+      "path": "packages/DesignSystem/Sources/DesignSystem/Prism.swift",
+      "target": "packages/DesignSystem/Sources/DesignSystem/Prism.swift",
+      "bytes": 6162,
+      "sha256": "e9bba6357b79c635e4fc91655d02179a9f1f0fc4e19750624450f50266627ba1"
+    },
+    {
+      "path": "packages/DesignSystem/Sources/DesignSystem/PrismAppIconChoice.swift",
+      "target": "packages/DesignSystem/Sources/DesignSystem/PrismAppIconChoice.swift",
+      "bytes": 1475,
+      "sha256": "1e64598adb395f1b085b8a81e206e9b2c569fb60b717c525f52c8ec28aafd3d7"
+    },
+    {
+      "path": "packages/DesignSystem/Sources/DesignSystem/PrismArtworkField.swift",
+      "target": "packages/DesignSystem/Sources/DesignSystem/PrismArtworkField.swift",
+      "bytes": 5003,
+      "sha256": "8409277499c71f065e08038204140ae693ae4f87b79f077f89c729a59447a38d"
+    },
+    {
+      "path": "packages/DesignSystem/Sources/DesignSystem/PrismPalette.swift",
+      "target": "packages/DesignSystem/Sources/DesignSystem/PrismPalette.swift",
+      "bytes": 2368,
+      "sha256": "e026d334341c9945e51f0dc536c860c681fe2aef02addc096664ba6ca6ef2874"
+    },
+    {
+      "path": "packages/DesignSystem/Sources/DesignSystem/PrismPlayerAtmosphere.swift",
+      "target": "packages/DesignSystem/Sources/DesignSystem/PrismPlayerAtmosphere.swift",
+      "bytes": 13416,
+      "sha256": "9852dd346613d1f1bd27c924a1fe7201785a0e346f1559ba42fa7bc1ffd6d3bb"
+    },
+    {
+      "path": "packages/DesignSystem/Sources/DesignSystem/Resources/Prism.xcassets/Contents.json",
+      "target": "packages/DesignSystem/Sources/DesignSystem/Resources/Prism.xcassets/Contents.json",
+      "bytes": 40,
+      "sha256": "10e3b5dc202f1cd9fad1f688c8fc9fe9e9669bf3f8295e67d216b10fd99b6f49"
+    },
+    {
+      "path": "packages/DesignSystem/Sources/DesignSystem/Resources/Prism.xcassets/SecondaryText.colorset/Contents.json",
+      "target": "packages/DesignSystem/Sources/DesignSystem/Resources/Prism.xcassets/SecondaryText.colorset/Contents.json",
+      "bytes": 814,
+      "sha256": "4871c0a91e5014052b23ee64ca77cb1fae6cce910647e9e23df59137208c59b6"
+    },
+    {
+      "path": "packages/DesignSystem/Sources/DesignSystem/Visualizer/PrismMetalRenderer.swift",
+      "target": "packages/DesignSystem/Sources/DesignSystem/Visualizer/PrismMetalRenderer.swift",
+      "bytes": 13709,
+      "sha256": "63b7eb112bcf46da624d2e2caaab907b9499d52c878824b5d3920f2b517a1b72"
+    },
+    {
+      "path": "packages/DesignSystem/Sources/DesignSystem/Visualizer/PrismVisualizer.swift",
+      "target": "packages/DesignSystem/Sources/DesignSystem/Visualizer/PrismVisualizer.swift",
+      "bytes": 7447,
+      "sha256": "0333a78b473b54826c375d3a33863ac804cde9329a2350eb28e8760f0f0c5f62"
+    },
+    {
+      "path": "packages/DesignSystem/Sources/DesignSystem/Visualizer/PrismVisualizerColors.swift",
+      "target": "packages/DesignSystem/Sources/DesignSystem/Visualizer/PrismVisualizerColors.swift",
+      "bytes": 757,
+      "sha256": "19c3c23e241bf32b847885116943f02453e60e7f9a34dbc9f857252f73701865"
+    },
+    {
+      "path": "packages/DesignSystem/Sources/DesignSystem/Visualizer/PrismVisualizerPreferences.swift",
+      "target": "packages/DesignSystem/Sources/DesignSystem/Visualizer/PrismVisualizerPreferences.swift",
+      "bytes": 17677,
+      "sha256": "23d2a7395013b135b196e6acee5d823802cc0322618db058899f870086ce9d6a"
+    },
+    {
+      "path": "packages/DesignSystem/Sources/DesignSystem/Visualizer/PrismVisualizerShader.swift",
+      "target": "packages/DesignSystem/Sources/DesignSystem/Visualizer/PrismVisualizerShader.swift",
+      "bytes": 29188,
+      "sha256": "744d70d3f79758920494f97c6290ed7c6eff9d56039a1d22e608d072ed55cbb8"
+    },
+    {
+      "path": "packages/DesignSystem/Sources/DesignSystem/Visualizer/PrismVisualizerStyle.swift",
+      "target": "packages/DesignSystem/Sources/DesignSystem/Visualizer/PrismVisualizerStyle.swift",
+      "bytes": 3970,
+      "sha256": "3b240cb28bd1236cfc244082f4fca81b862288085a087d30603d8e394d1b56dc"
+    },
+    {
+      "path": "packages/DesignSystem/Tests/DesignSystemTests/PlayerAtmosphereTests.swift",
+      "target": "packages/DesignSystem/Tests/DesignSystemTests/PlayerAtmosphereTests.swift",
+      "bytes": 18503,
+      "sha256": "98966db8267ba8b96c6755afb04920263f13c9bcf084bd881924fc1fb470375b"
+    },
+    {
+      "path": "packages/DesignSystem/Tests/DesignSystemTests/VisualizerClockTests.swift",
+      "target": "packages/DesignSystem/Tests/DesignSystemTests/VisualizerClockTests.swift",
+      "bytes": 9990,
+      "sha256": "f1dc186881fc68927ec0c6790fab6c36ecdb790f3050f95ecf2a6d2c45040e21"
+    },
+    {
+      "path": "packages/DesignSystem/Tests/DesignSystemTests/VisualizerPreferencesTests.swift",
+      "target": "packages/DesignSystem/Tests/DesignSystemTests/VisualizerPreferencesTests.swift",
+      "bytes": 34912,
+      "sha256": "9057ea0b99b4be9ab4543add3a0fdd1549635c9aa3bf7c7d75ee781e11c35260"
+    },
+    {
+      "path": "packages/DesignSystem/Tests/DesignSystemTests/VisualizerStyleTests.swift",
+      "target": "packages/DesignSystem/Tests/DesignSystemTests/VisualizerStyleTests.swift",
+      "bytes": 9638,
+      "sha256": "c8f524ba7a5a333f7795864de3fa82b6ab2af44b43b79663ce0dc3cf60125d85"
+    },
+    {
+      "path": "packages/DesignSystem/VISUALIZER_VALIDATION.md",
+      "target": "packages/DesignSystem/VISUALIZER_VALIDATION.md",
+      "bytes": 7155,
+      "sha256": "a77759085263073ea36124a88ebd1566debe15d2b99e43f75555981ea7ad9d75"
+    },
+    {
+      "path": "packages/LibraryStore/Package.swift",
+      "target": "packages/LibraryStore/Package.swift",
+      "bytes": 492,
+      "sha256": "72c313c5baad1ac2084a9e112c45a0a5b08ff131eb7b73bca78c59f93ca8e89e"
+    },
+    {
+      "path": "packages/LibraryStore/README.md",
+      "target": "packages/LibraryStore/README.md",
+      "bytes": 3491,
+      "sha256": "37e85af0423351df6f2346ee18a1592338d39f3bdc1b3a8b323d35de752ebfc2"
+    },
+    {
+      "path": "packages/LibraryStore/Sources/LibraryStore/DeviceBookmarks.swift",
+      "target": "packages/LibraryStore/Sources/LibraryStore/DeviceBookmarks.swift",
+      "bytes": 6005,
+      "sha256": "37d0b9689310755be33dcf094bfb77f0cc392e0a2e95fca4f6d99ecd824d8ee9"
+    },
+    {
+      "path": "packages/LibraryStore/Sources/LibraryStore/DeviceMusicCuration.swift",
+      "target": "packages/LibraryStore/Sources/LibraryStore/DeviceMusicCuration.swift",
+      "bytes": 11754,
+      "sha256": "5dc3e25721e59018d4f9ed5dcf9ac389d4c3ac60fe7c11cfe2dd285ae9ffc49f"
+    },
+    {
+      "path": "packages/LibraryStore/Sources/LibraryStore/DownloadsSnapshot.swift",
+      "target": "packages/LibraryStore/Sources/LibraryStore/DownloadsSnapshot.swift",
+      "bytes": 1381,
+      "sha256": "75213caa2d2d8e6720959c66be850a79192187b694fb1a393052896983c610c2"
+    },
+    {
+      "path": "packages/LibraryStore/Sources/LibraryStore/FavouriteTracks.swift",
+      "target": "packages/LibraryStore/Sources/LibraryStore/FavouriteTracks.swift",
+      "bytes": 5998,
+      "sha256": "8aa37bc92c03c00f73fb41aeafe391183b2cdb38311961f8fb0f4b19579b520e"
+    },
+    {
+      "path": "packages/LibraryStore/Sources/LibraryStore/LRCLIBLyricsProvider.swift",
+      "target": "packages/LibraryStore/Sources/LibraryStore/LRCLIBLyricsProvider.swift",
+      "bytes": 19791,
+      "sha256": "b69e4bdb88b77810d1046353906e2720f7fac5b37bb822c51dd1d793444912d0"
+    },
+    {
+      "path": "packages/LibraryStore/Sources/LibraryStore/LibraryStore.swift",
+      "target": "packages/LibraryStore/Sources/LibraryStore/LibraryStore.swift",
+      "bytes": 24885,
+      "sha256": "c43abb1bb97b61507dac671959b58aa6a2e9b921466aafcfa75270e3beba340e"
+    },
+    {
+      "path": "packages/LibraryStore/Sources/LibraryStore/LocalCuration.swift",
+      "target": "packages/LibraryStore/Sources/LibraryStore/LocalCuration.swift",
+      "bytes": 14550,
+      "sha256": "d07cd9a0b36182fc14fa935b26a2e2ce99d9ae6bc113607c28efc6f28f8f6522"
+    },
+    {
+      "path": "packages/LibraryStore/Sources/LibraryStore/LocalMusicImport.swift",
+      "target": "packages/LibraryStore/Sources/LibraryStore/LocalMusicImport.swift",
+      "bytes": 21423,
+      "sha256": "143ede36db9df725ebd5c2faaa2370fbcf130012c0a50b844bf8e7c689882c54"
+    },
+    {
+      "path": "packages/LibraryStore/Sources/LibraryStore/LocalMusicInspection.swift",
+      "target": "packages/LibraryStore/Sources/LibraryStore/LocalMusicInspection.swift",
+      "bytes": 11656,
+      "sha256": "c78c4618d7730fba1a291d5fad0d25a8199aa220e7b776b8dfddd5a169a4f53f"
+    },
+    {
+      "path": "packages/LibraryStore/Sources/LibraryStore/LyricsSession.swift",
+      "target": "packages/LibraryStore/Sources/LibraryStore/LyricsSession.swift",
+      "bytes": 20291,
+      "sha256": "029353893c9387709ac887c3641c56fc2f99580bd5ecaae1a11371430d4cb37c"
+    },
+    {
+      "path": "packages/LibraryStore/Sources/LibraryStore/LyricsStore.swift",
+      "target": "packages/LibraryStore/Sources/LibraryStore/LyricsStore.swift",
+      "bytes": 13991,
+      "sha256": "6471549b240d39fe5191245750d960762008c06de4375c1f4778da1dccbbf1bf"
+    },
+    {
+      "path": "packages/LibraryStore/Sources/LibraryStore/ManagedOriginal.swift",
+      "target": "packages/LibraryStore/Sources/LibraryStore/ManagedOriginal.swift",
+      "bytes": 9745,
+      "sha256": "ef0f6be1f1699750297741f2316865affa54b8b531a48ba6568ede4958ef4695"
+    },
+    {
+      "path": "packages/LibraryStore/Sources/LibraryStore/OriginalDownload.swift",
+      "target": "packages/LibraryStore/Sources/LibraryStore/OriginalDownload.swift",
+      "bytes": 26904,
+      "sha256": "6d3535915db6e11141c4ddbd50055b13a1eb9678001ebbd17d8543d954beb451"
+    },
+    {
+      "path": "packages/LibraryStore/Sources/LibraryStore/PlaylistMutationStore.swift",
+      "target": "packages/LibraryStore/Sources/LibraryStore/PlaylistMutationStore.swift",
+      "bytes": 48053,
+      "sha256": "a3869b9ad7b8c16f06c9d957a7c54d2e44a5c3d4b9e24fd74387cef13932b422"
+    },
+    {
+      "path": "packages/LibraryStore/Sources/LibraryStore/PlaylistSyncCoordinator.swift",
+      "target": "packages/LibraryStore/Sources/LibraryStore/PlaylistSyncCoordinator.swift",
+      "bytes": 31921,
+      "sha256": "9a0c044460b5fe20498d224571fb17a6f966249aa81103ec473cace60f3ea876"
+    },
+    {
+      "path": "packages/LibraryStore/Sources/LibraryStore/ProtectedOfflineEnrollment.swift",
+      "target": "packages/LibraryStore/Sources/LibraryStore/ProtectedOfflineEnrollment.swift",
+      "bytes": 13766,
+      "sha256": "fef81a489f9b2a1e50f9e3e3e192453f5f9e9d304e33305141cdbc062125f1f2"
+    },
+    {
+      "path": "packages/LibraryStore/Sources/LibraryStore/ReceiverDeliveryLease.swift",
+      "target": "packages/LibraryStore/Sources/LibraryStore/ReceiverDeliveryLease.swift",
+      "bytes": 11375,
+      "sha256": "2679d0c5d348c891627237b87f759217f2656b1353fd671147a81fe0fc532c59"
+    },
+    {
+      "path": "packages/LibraryStore/Sources/LibraryStore/StorageModels.swift",
+      "target": "packages/LibraryStore/Sources/LibraryStore/StorageModels.swift",
+      "bytes": 24970,
+      "sha256": "bf3e8b0531ec35a3f93f89e29352702b27466627ef83959c06e3348e5f5581e1"
+    },
+    {
+      "path": "packages/LibraryStore/Tests/LibraryStoreTests/DeviceBookmarkTests.swift",
+      "target": "packages/LibraryStore/Tests/LibraryStoreTests/DeviceBookmarkTests.swift",
+      "bytes": 28653,
+      "sha256": "73c2f1b106e95e444b30b28d25485caf1decafccab96bc84a1b443c72fbdfebf"
+    },
+    {
+      "path": "packages/LibraryStore/Tests/LibraryStoreTests/DeviceMusicCurationTests.swift",
+      "target": "packages/LibraryStore/Tests/LibraryStoreTests/DeviceMusicCurationTests.swift",
+      "bytes": 41478,
+      "sha256": "7020315a234bb88b7d387015e326487641ad04959006ed9e3fa978e2ed728025"
+    },
+    {
+      "path": "packages/LibraryStore/Tests/LibraryStoreTests/DownloadTransactionTests.swift",
+      "target": "packages/LibraryStore/Tests/LibraryStoreTests/DownloadTransactionTests.swift",
+      "bytes": 41866,
+      "sha256": "9005f1a65b32586c0e8319d3d7fa520165addcbe80d8ce555e3a239f20729990"
+    },
+    {
+      "path": "packages/LibraryStore/Tests/LibraryStoreTests/DownloadedCollectionOccurrenceTests.swift",
+      "target": "packages/LibraryStore/Tests/LibraryStoreTests/DownloadedCollectionOccurrenceTests.swift",
+      "bytes": 31539,
+      "sha256": "0a2477cdb8c2e357b445b011ad1dce3313f727d55c891b66da5b55f2fa594fb8"
+    },
+    {
+      "path": "packages/LibraryStore/Tests/LibraryStoreTests/ExpectedOriginalRetentionTests.swift",
+      "target": "packages/LibraryStore/Tests/LibraryStoreTests/ExpectedOriginalRetentionTests.swift",
+      "bytes": 18908,
+      "sha256": "66e417081e0087a41864675c480b6d6819e75217cb5918f2ecc192bfcbcd1082"
+    },
+    {
+      "path": "packages/LibraryStore/Tests/LibraryStoreTests/FavouriteTrackTests.swift",
+      "target": "packages/LibraryStore/Tests/LibraryStoreTests/FavouriteTrackTests.swift",
+      "bytes": 27944,
+      "sha256": "d4f0ca5faf1e2043c3b2b9d03685779aa21a5652275b6d84bcd98417c979be23"
+    },
+    {
+      "path": "packages/LibraryStore/Tests/LibraryStoreTests/LRCLIBLyricsProviderTests.swift",
+      "target": "packages/LibraryStore/Tests/LibraryStoreTests/LRCLIBLyricsProviderTests.swift",
+      "bytes": 30423,
+      "sha256": "3a662c4f8b3f5d5de422e3758bebf432a7ba82c1a9c10cba9ed683e1379599b3"
+    },
+    {
+      "path": "packages/LibraryStore/Tests/LibraryStoreTests/LibraryStoreTests.swift",
+      "target": "packages/LibraryStore/Tests/LibraryStoreTests/LibraryStoreTests.swift",
+      "bytes": 16276,
+      "sha256": "26d3bdf23a3f35635a7dbf47aeacb14d9d13a57e883fb332d4e0e922f296f8ce"
+    },
+    {
+      "path": "packages/LibraryStore/Tests/LibraryStoreTests/LocalMusicFaultTests.swift",
+      "target": "packages/LibraryStore/Tests/LibraryStoreTests/LocalMusicFaultTests.swift",
+      "bytes": 32080,
+      "sha256": "d67a197fb388774ae035d7d63581369fc6e8dadd56d2445581b7d3056721f320"
+    },
+    {
+      "path": "packages/LibraryStore/Tests/LibraryStoreTests/LocalMusicImportTests.swift",
+      "target": "packages/LibraryStore/Tests/LibraryStoreTests/LocalMusicImportTests.swift",
+      "bytes": 19522,
+      "sha256": "77ab8113ef9412e264bd7cfc97b7b3ce1549dbe6f278749abea813afbdc841bd"
+    },
+    {
+      "path": "packages/LibraryStore/Tests/LibraryStoreTests/LyricsSessionTests.swift",
+      "target": "packages/LibraryStore/Tests/LibraryStoreTests/LyricsSessionTests.swift",
+      "bytes": 58006,
+      "sha256": "aa08f9afea915d218ddfb1f27d96ae117f28fc7338d84cb20087d51feaafad51"
+    },
+    {
+      "path": "packages/LibraryStore/Tests/LibraryStoreTests/LyricsStoreTests.swift",
+      "target": "packages/LibraryStore/Tests/LibraryStoreTests/LyricsStoreTests.swift",
+      "bytes": 16666,
+      "sha256": "c7362801732f4f788d032c9873df82e7976986e0262aaa3bf1f5648f54fa4518"
+    },
+    {
+      "path": "packages/LibraryStore/Tests/LibraryStoreTests/ManagedDownloadOriginalTests.swift",
+      "target": "packages/LibraryStore/Tests/LibraryStoreTests/ManagedDownloadOriginalTests.swift",
+      "bytes": 12328,
+      "sha256": "9b315cb50fcbcdc2611f204edea9a90ba66f7c04a88982f0ba2727e4cbdbe247"
+    },
+    {
+      "path": "packages/LibraryStore/Tests/LibraryStoreTests/PlaylistAcknowledgementTests.swift",
+      "target": "packages/LibraryStore/Tests/LibraryStoreTests/PlaylistAcknowledgementTests.swift",
+      "bytes": 17488,
+      "sha256": "99c8f91a317e63ff1bfe36d8d0b535cd52ba11fafc8ee1808a7782ea76a33a32"
+    },
+    {
+      "path": "packages/LibraryStore/Tests/LibraryStoreTests/PlaylistOutboxTests.swift",
+      "target": "packages/LibraryStore/Tests/LibraryStoreTests/PlaylistOutboxTests.swift",
+      "bytes": 22739,
+      "sha256": "fee009b88b9add03bfc9b47417d4443bb9fcd569d16ac7e37bda7a38db5d277c"
+    },
+    {
+      "path": "packages/LibraryStore/Tests/LibraryStoreTests/PlaylistRecoveryTests.swift",
+      "target": "packages/LibraryStore/Tests/LibraryStoreTests/PlaylistRecoveryTests.swift",
+      "bytes": 50839,
+      "sha256": "35a81867bb2294194b7ad03766f3249433661a4e674fe2028eb0a2cb8f8f03e8"
+    },
+    {
+      "path": "packages/LibraryStore/Tests/LibraryStoreTests/PlaylistSyncFaultTests.swift",
+      "target": "packages/LibraryStore/Tests/LibraryStoreTests/PlaylistSyncFaultTests.swift",
+      "bytes": 49363,
+      "sha256": "74fd7f9cd9fe336452b68bd06ed7b7260507a8b80bf9d3b9c357e48d0a7b1ad9"
+    },
+    {
+      "path": "packages/LibraryStore/Tests/LibraryStoreTests/ProtectedOfflineEnrollmentTests.swift",
+      "target": "packages/LibraryStore/Tests/LibraryStoreTests/ProtectedOfflineEnrollmentTests.swift",
+      "bytes": 23713,
+      "sha256": "416cffcd7cae645dd226687a875d350aecab49248a0e7bd1b0a319e5a348dca0"
+    },
+    {
+      "path": "packages/LibraryStore/Tests/LibraryStoreTests/ReceiverDeliveryLeaseTests.swift",
+      "target": "packages/LibraryStore/Tests/LibraryStoreTests/ReceiverDeliveryLeaseTests.swift",
+      "bytes": 45542,
+      "sha256": "365280827fc8d66549f33ebd2323ee59bf085f8739ac119133280032d81ba49b"
+    },
+    {
+      "path": "packages/LibraryStore/Tests/LibraryStoreTests/VerifiedPlexDownloadImportTests.swift",
+      "target": "packages/LibraryStore/Tests/LibraryStoreTests/VerifiedPlexDownloadImportTests.swift",
+      "bytes": 25191,
+      "sha256": "bebf5621351d792f20a7e42f9f78b405196f2c9e0aed1fc99a13753b85f5af20"
+    },
+    {
+      "path": "packages/PlaybackKit/Package.swift",
+      "target": "packages/PlaybackKit/Package.swift",
+      "bytes": 646,
+      "sha256": "b180a23d1c374a5c9181fc0a1a9b457bf85721dafff166e24feac98d9bd8f580"
+    },
+    {
+      "path": "packages/PlaybackKit/Research/Meter/MeterCoherenceProbe.c",
+      "target": "packages/PlaybackKit/Research/Meter/MeterCoherenceProbe.c",
+      "bytes": 5517,
+      "sha256": "3e445fb5c09d1a65e4f105fbde501547e6b2c794daa7e008bdf9d540fd3b0a2c"
+    },
+    {
+      "path": "packages/PlaybackKit/Research/Meter/README.md",
+      "target": "packages/PlaybackKit/Research/Meter/README.md",
+      "bytes": 2502,
+      "sha256": "82833234b04f88d4863d9a6e24dcae8f10e64878c5aa1ae79bb76d8de3b3e04a"
+    },
+    {
+      "path": "packages/PlaybackKit/Research/Meter/RESULTS.json",
+      "target": "packages/PlaybackKit/Research/Meter/RESULTS.json",
+      "bytes": 1195,
+      "sha256": "1fea9f4d3b97801ca1edac00c3f64c6d5061b9934cd5f7cf1b80ada8c3a2e446"
+    },
+    {
+      "path": "packages/PlaybackKit/Research/Meter/run_probe.sh",
+      "target": "packages/PlaybackKit/Research/Meter/run_probe.sh",
+      "bytes": 742,
+      "sha256": "881aec247421b0d3c9bf6eaf996babff8338d2c2fb27b68ec5313d25dc7e9d7e"
+    },
+    {
+      "path": "packages/PlaybackKit/Research/Transitions/COMPOSITION_RESULTS.json",
+      "target": "packages/PlaybackKit/Research/Transitions/COMPOSITION_RESULTS.json",
+      "bytes": 3497,
+      "sha256": "b7dbf25051f13cc1addee5950a845cbce016fe67215a2c6ac20924e94c67dba3"
+    },
+    {
+      "path": "packages/PlaybackKit/Research/Transitions/CompositionProbe.swift",
+      "target": "packages/PlaybackKit/Research/Transitions/CompositionProbe.swift",
+      "bytes": 16262,
+      "sha256": "7e3673cf2e788e06df7b67ea14612352e80f7322d66e3f631c9f3ce24be3934e"
+    },
+    {
+      "path": "packages/PlaybackKit/Research/Transitions/ENGINE_RESULTS.json",
+      "target": "packages/PlaybackKit/Research/Transitions/ENGINE_RESULTS.json",
+      "bytes": 58242,
+      "sha256": "67f161ccca7c01272f825f4540a92ee8a645d8eba2a1c176f2a86410d727bf1f"
+    },
+    {
+      "path": "packages/PlaybackKit/Research/Transitions/README.md",
+      "target": "packages/PlaybackKit/Research/Transitions/README.md",
+      "bytes": 12239,
+      "sha256": "8c47c2090168d6c6b6d442d72bba7cd0aaecfbf12c78857d5864740718200ccd"
+    },
+    {
+      "path": "packages/PlaybackKit/Research/Transitions/TransitionProbe.swift",
+      "target": "packages/PlaybackKit/Research/Transitions/TransitionProbe.swift",
+      "bytes": 20602,
+      "sha256": "4f3b958cbe34445c8bfc4caf82ed0a5cbd6b56ff4bdd50fb5b69bf8023dc991a"
+    },
+    {
+      "path": "packages/PlaybackKit/Research/Transitions/run_composition_probe.sh",
+      "target": "packages/PlaybackKit/Research/Transitions/run_composition_probe.sh",
+      "bytes": 859,
+      "sha256": "10992dd2e30840e0717cbeeb59e0b099d7ab47752220a70842a8002e3a68e5ba"
+    },
+    {
+      "path": "packages/PlaybackKit/Research/Transitions/run_probe.sh",
+      "target": "packages/PlaybackKit/Research/Transitions/run_probe.sh",
+      "bytes": 340,
+      "sha256": "6c467b460521185414069bb3d9980e9cc3aaa6f6becaefaec8318749cba81e52"
+    },
+    {
+      "path": "packages/PlaybackKit/Sources/AudioDSP/AudioDSP.c",
+      "target": "packages/PlaybackKit/Sources/AudioDSP/AudioDSP.c",
+      "bytes": 48598,
+      "sha256": "77ad2aa4af78bcce825119989f0ce5cb619c03b624c2a80e1d480cd953a2e641"
+    },
+    {
+      "path": "packages/PlaybackKit/Sources/AudioDSP/include/AudioDSP.h",
+      "target": "packages/PlaybackKit/Sources/AudioDSP/include/AudioDSP.h",
+      "bytes": 8512,
+      "sha256": "e15c98c4304e17c995fde9626d5ca973379131e97f9e396fb63d7e7efd0b1846"
+    },
+    {
+      "path": "packages/PlaybackKit/Sources/PlaybackKit/AuthorizedMediaLoader.swift",
+      "target": "packages/PlaybackKit/Sources/PlaybackKit/AuthorizedMediaLoader.swift",
+      "bytes": 14922,
+      "sha256": "d5c8283615a2817107b0c9b55b66ba4c74f456e2cbabaf0593e481ffd20c3ccc"
+    },
+    {
+      "path": "packages/PlaybackKit/Sources/PlaybackKit/CoreAudioOutputInventory.swift",
+      "target": "packages/PlaybackKit/Sources/PlaybackKit/CoreAudioOutputInventory.swift",
+      "bytes": 10596,
+      "sha256": "eac114c01b54520c4a9f284ff0b4394b69ea87045b3cef4c9e208739cb908e2c"
+    },
+    {
+      "path": "packages/PlaybackKit/Sources/PlaybackKit/CoreAudioOutputObservation.swift",
+      "target": "packages/PlaybackKit/Sources/PlaybackKit/CoreAudioOutputObservation.swift",
+      "bytes": 8533,
+      "sha256": "e6489e441e851728225ba0abc1604682c8cb886602104143df8e4860bcc9a0d4"
+    },
+    {
+      "path": "packages/PlaybackKit/Sources/PlaybackKit/DecodedPCMSource.swift",
+      "target": "packages/PlaybackKit/Sources/PlaybackKit/DecodedPCMSource.swift",
+      "bytes": 14330,
+      "sha256": "ea852ca043ea0e0ed3e905b81ff847aaa5409d4d916b60971e67580f42c8ed71"
+    },
+    {
+      "path": "packages/PlaybackKit/Sources/PlaybackKit/Equalizer.swift",
+      "target": "packages/PlaybackKit/Sources/PlaybackKit/Equalizer.swift",
+      "bytes": 4924,
+      "sha256": "cdfb21b01c570917ba162b257337ba58c4098564bdd4abeb22eb12044ebecb7f"
+    },
+    {
+      "path": "packages/PlaybackKit/Sources/PlaybackKit/EqualizerProfiles.swift",
+      "target": "packages/PlaybackKit/Sources/PlaybackKit/EqualizerProfiles.swift",
+      "bytes": 19538,
+      "sha256": "1252a0f5849b9003af43677abdb55a75bf81f0b4ef48f7f8f593225f6321605b"
+    },
+    {
+      "path": "packages/PlaybackKit/Sources/PlaybackKit/EqualizerTap.swift",
+      "target": "packages/PlaybackKit/Sources/PlaybackKit/EqualizerTap.swift",
+      "bytes": 7832,
+      "sha256": "6369d4623dcccc5c407aabb443b680ff841067a4affe28dec736581c32960ebd"
+    },
+    {
+      "path": "packages/PlaybackKit/Sources/PlaybackKit/MacOutputRouteTransaction.swift",
+      "target": "packages/PlaybackKit/Sources/PlaybackKit/MacOutputRouteTransaction.swift",
+      "bytes": 5702,
+      "sha256": "d31eb61e7ec99fb2a7b14c6c4028389b8b547383889ee7fd0491bf7da2adc236"
+    },
+    {
+      "path": "packages/PlaybackKit/Sources/PlaybackKit/MacOutputRouting.swift",
+      "target": "packages/PlaybackKit/Sources/PlaybackKit/MacOutputRouting.swift",
+      "bytes": 29065,
+      "sha256": "640a3121984acfc7edbd5b5be18b126f1b1e3a740322ae25a2ce7dca9c00ffbc"
+    },
+    {
+      "path": "packages/PlaybackKit/Sources/PlaybackKit/ManagedLocalMediaLoader.swift",
+      "target": "packages/PlaybackKit/Sources/PlaybackKit/ManagedLocalMediaLoader.swift",
+      "bytes": 20178,
+      "sha256": "c225c4f4114da3b2caa05292d43c70c61adc5aa339516fe1fa8779a21cdc8d8a"
+    },
+    {
+      "path": "packages/PlaybackKit/Sources/PlaybackKit/NetworkReceiverAdmission.swift",
+      "target": "packages/PlaybackKit/Sources/PlaybackKit/NetworkReceiverAdmission.swift",
+      "bytes": 38355,
+      "sha256": "e53921605e567546ded01e238ff084bad5dd36b1113e12ae7bea690fd8cc75c4"
+    },
+    {
+      "path": "packages/PlaybackKit/Sources/PlaybackKit/NetworkReceiverProducer.swift",
+      "target": "packages/PlaybackKit/Sources/PlaybackKit/NetworkReceiverProducer.swift",
+      "bytes": 23536,
+      "sha256": "7e8b6b7e97acb77222806fd666bf746ecf5dd4209014a03fdc4863ad4d517842"
+    },
+    {
+      "path": "packages/PlaybackKit/Sources/PlaybackKit/PlaybackController.swift",
+      "target": "packages/PlaybackKit/Sources/PlaybackKit/PlaybackController.swift",
+      "bytes": 65318,
+      "sha256": "9b60516b1670a309dc8c7abeff49d415603b34c4a9e0a624c0ef30184644fa9a"
+    },
+    {
+      "path": "packages/PlaybackKit/Sources/PlaybackKit/PlaybackOriginalByteReader.swift",
+      "target": "packages/PlaybackKit/Sources/PlaybackKit/PlaybackOriginalByteReader.swift",
+      "bytes": 3405,
+      "sha256": "f9db35080383972155ce6e76a5ca2a360c6455d02c6f547fcaeb3fc595dff810"
+    },
+    {
+      "path": "packages/PlaybackKit/Sources/PlaybackKit/PlaybackSourceAcquisition.swift",
+      "target": "packages/PlaybackKit/Sources/PlaybackKit/PlaybackSourceAcquisition.swift",
+      "bytes": 11929,
+      "sha256": "9777ec9e08439508e1a36ac643b90cdaeafb8532f126481566657bcdc1b2e52a"
+    },
+    {
+      "path": "packages/PlaybackKit/Sources/PlaybackKit/PlaybackSourceResolutionPolicy.swift",
+      "target": "packages/PlaybackKit/Sources/PlaybackKit/PlaybackSourceResolutionPolicy.swift",
+      "bytes": 6572,
+      "sha256": "fe7f93ab2c740c3980dd783a4fad7e39f197b2bb28d05132692701e8cabea45d"
+    },
+    {
+      "path": "packages/PlaybackKit/Sources/PlaybackKit/PlaybackTransitionCoordinator.swift",
+      "target": "packages/PlaybackKit/Sources/PlaybackKit/PlaybackTransitionCoordinator.swift",
+      "bytes": 11013,
+      "sha256": "fd4a6854d53765cafad765aa4af6af06ba90b97874bded00ee1125293ea09c50"
+    },
+    {
+      "path": "packages/PlaybackKit/Sources/PlaybackKit/PlaybackVisualization.swift",
+      "target": "packages/PlaybackKit/Sources/PlaybackKit/PlaybackVisualization.swift",
+      "bytes": 6168,
+      "sha256": "b90819923844a732abc1068fccc4b9a0de6d516802812f64da83d46cde74c330"
+    },
+    {
+      "path": "packages/PlaybackKit/Sources/PlaybackKit/PreparedPCMSequence.swift",
+      "target": "packages/PlaybackKit/Sources/PlaybackKit/PreparedPCMSequence.swift",
+      "bytes": 7253,
+      "sha256": "02bc7c336654856fb2b9c0eb8e81c9e142435dd5f25e11428103c27811e317c7"
+    },
+    {
+      "path": "packages/PlaybackKit/Sources/PlaybackKit/PreparedPCMWindow.swift",
+      "target": "packages/PlaybackKit/Sources/PlaybackKit/PreparedPCMWindow.swift",
+      "bytes": 5841,
+      "sha256": "271f003e4d6bc16ae274a283d8dc3808d244d20c903a444d162018a0c8b98a37"
+    },
+    {
+      "path": "packages/PlaybackKit/Sources/PlaybackKit/PreparedPlaybackAsset.swift",
+      "target": "packages/PlaybackKit/Sources/PlaybackKit/PreparedPlaybackAsset.swift",
+      "bytes": 7286,
+      "sha256": "98f656acf09cd1b0f96e24462d0d32b0eaaa3e4c45d4e15768108676f6f389c0"
+    },
+    {
+      "path": "packages/PlaybackKit/Sources/PlaybackKit/QueuePolicy.swift",
+      "target": "packages/PlaybackKit/Sources/PlaybackKit/QueuePolicy.swift",
+      "bytes": 10508,
+      "sha256": "e3fd0b9f9a49238d401f50b46b89a1c47a8934624f9d00b1eae73b63b4d8653a"
+    },
+    {
+      "path": "packages/PlaybackKit/Sources/PlaybackKit/ReceiverMediaDeliveryAdmission.swift",
+      "target": "packages/PlaybackKit/Sources/PlaybackKit/ReceiverMediaDeliveryAdmission.swift",
+      "bytes": 14754,
+      "sha256": "bd6865264016978fd4d13c2b9af1a688a4e8d175abcddc0ca491ca206cb4206e"
+    },
+    {
+      "path": "packages/PlaybackKit/Sources/PlaybackKit/SystemAirPlayPickerBinding.swift",
+      "target": "packages/PlaybackKit/Sources/PlaybackKit/SystemAirPlayPickerBinding.swift",
+      "bytes": 18536,
+      "sha256": "071706dba263798803758aaf9a019357afc387d35408f215f245e524da1973be"
+    },
+    {
+      "path": "packages/PlaybackKit/Tests/PlaybackKitTests/AuthorizedMediaLoaderTests.swift",
+      "target": "packages/PlaybackKit/Tests/PlaybackKitTests/AuthorizedMediaLoaderTests.swift",
+      "bytes": 24705,
+      "sha256": "9c88931f79908702902f0e0998800940cded9f1a51297ad36313e2fd7beec940"
+    },
+    {
+      "path": "packages/PlaybackKit/Tests/PlaybackKitTests/CanonicalQueueRevisionTests.swift",
+      "target": "packages/PlaybackKit/Tests/PlaybackKitTests/CanonicalQueueRevisionTests.swift",
+      "bytes": 7654,
+      "sha256": "885daa8b47935e9d713a415635ed52f2975fccd0c04e231336dbea5973e2ffee"
+    },
+    {
+      "path": "packages/PlaybackKit/Tests/PlaybackKitTests/DecodedPCMSourceTests.swift",
+      "target": "packages/PlaybackKit/Tests/PlaybackKitTests/DecodedPCMSourceTests.swift",
+      "bytes": 17933,
+      "sha256": "b1945ef429bcc7787562358857ce7afaaef32ffe5d222a6c4d4f82b49523a260"
+    },
+    {
+      "path": "packages/PlaybackKit/Tests/PlaybackKitTests/EqualizerProfileTests.swift",
+      "target": "packages/PlaybackKit/Tests/PlaybackKitTests/EqualizerProfileTests.swift",
+      "bytes": 10106,
+      "sha256": "359ff0e31624b9226bd2f2a49f62f60e4a0d4d73e673ecfef6f23c1c8917249b"
+    },
+    {
+      "path": "packages/PlaybackKit/Tests/PlaybackKitTests/EqualizerTests.swift",
+      "target": "packages/PlaybackKit/Tests/PlaybackKitTests/EqualizerTests.swift",
+      "bytes": 14699,
+      "sha256": "82af39985c1a61e9795ba4adeacfd3a1b65d9f293390ffce635748b1d3ad9493"
+    },
+    {
+      "path": "packages/PlaybackKit/Tests/PlaybackKitTests/NetworkReceiverAdmissionTests.swift",
+      "target": "packages/PlaybackKit/Tests/PlaybackKitTests/NetworkReceiverAdmissionTests.swift",
+      "bytes": 60189,
+      "sha256": "42e6f05f68443c351091e2c0c0a43820afa0de88bec141f5fa778c855c4b910e"
+    },
+    {
+      "path": "packages/PlaybackKit/Tests/PlaybackKitTests/NetworkReceiverProducerTests.swift",
+      "target": "packages/PlaybackKit/Tests/PlaybackKitTests/NetworkReceiverProducerTests.swift",
+      "bytes": 24300,
+      "sha256": "a82f9a46436778e33caf70596c78c97d3255a3bfb44d58adf792b3cc17a4f4bc"
+    },
+    {
+      "path": "packages/PlaybackKit/Tests/PlaybackKitTests/OutputRoutingPendingResolutionRetirementTests.swift",
+      "target": "packages/PlaybackKit/Tests/PlaybackKitTests/OutputRoutingPendingResolutionRetirementTests.swift",
+      "bytes": 29938,
+      "sha256": "a523ae8fc24d6b93545a049dcbbd44df7d3f25bca9735c63a999dd1bc36c85c4"
+    },
+    {
+      "path": "packages/PlaybackKit/Tests/PlaybackKitTests/OutputRoutingSelectionAdmissionTests.swift",
+      "target": "packages/PlaybackKit/Tests/PlaybackKitTests/OutputRoutingSelectionAdmissionTests.swift",
+      "bytes": 32640,
+      "sha256": "50cca272536a74c5eef068304f5a52f97a96469f6cbac95aaff16c0a53ecb134"
+    },
+    {
+      "path": "packages/PlaybackKit/Tests/PlaybackKitTests/PCMTransitionRenderTests.swift",
+      "target": "packages/PlaybackKit/Tests/PlaybackKitTests/PCMTransitionRenderTests.swift",
+      "bytes": 32789,
+      "sha256": "7998403d358a09a313048dbe59f96b9327b54227a41134d672026a273d42ca90"
+    },
+    {
+      "path": "packages/PlaybackKit/Tests/PlaybackKitTests/PlaybackCompletionTests.swift",
+      "target": "packages/PlaybackKit/Tests/PlaybackKitTests/PlaybackCompletionTests.swift",
+      "bytes": 25090,
+      "sha256": "ebfebbc167b590d91e6561554faceb5f80eaa0ec152cfdbcacc2d96ed36dac54"
+    },
+    {
+      "path": "packages/PlaybackKit/Tests/PlaybackKitTests/PlaybackDecodedLookaheadTests.swift",
+      "target": "packages/PlaybackKit/Tests/PlaybackKitTests/PlaybackDecodedLookaheadTests.swift",
+      "bytes": 12439,
+      "sha256": "5d10050c3ed17ae7b79fa54800a77cb18af2b7012ffc58132ddc52b95b12d596"
+    },
+    {
+      "path": "packages/PlaybackKit/Tests/PlaybackKitTests/PlaybackLookaheadTests.swift",
+      "target": "packages/PlaybackKit/Tests/PlaybackKitTests/PlaybackLookaheadTests.swift",
+      "bytes": 21930,
+      "sha256": "9543fd8819a8835fbc8ef09b6b231bbc6263a0556d34bf190e9c713be3df3e4f"
+    },
+    {
+      "path": "packages/PlaybackKit/Tests/PlaybackKitTests/PlaybackOriginalByteReaderTests.swift",
+      "target": "packages/PlaybackKit/Tests/PlaybackKitTests/PlaybackOriginalByteReaderTests.swift",
+      "bytes": 31496,
+      "sha256": "9dff65e34ed4a0825460feaacdd62e7986c4ad1caa8965a01c964d6d0c559a34"
+    },
+    {
+      "path": "packages/PlaybackKit/Tests/PlaybackKitTests/PlaybackSourceAcquisitionTests.swift",
+      "target": "packages/PlaybackKit/Tests/PlaybackKitTests/PlaybackSourceAcquisitionTests.swift",
+      "bytes": 37608,
+      "sha256": "696fa7e3eca4b111d7c6c49b9a13ecc6c60d37a2ca6461a1714e98f15c520561"
+    },
+    {
+      "path": "packages/PlaybackKit/Tests/PlaybackKitTests/PlaybackSourceResolutionPolicyTests.swift",
+      "target": "packages/PlaybackKit/Tests/PlaybackKitTests/PlaybackSourceResolutionPolicyTests.swift",
+      "bytes": 23788,
+      "sha256": "2df19c9bfef643c96bb45948b1ac748a86a3b1c08a1cc24bf649f3db1c03c357"
+    },
+    {
+      "path": "packages/PlaybackKit/Tests/PlaybackKitTests/PreparedPCMSequenceTests.swift",
+      "target": "packages/PlaybackKit/Tests/PlaybackKitTests/PreparedPCMSequenceTests.swift",
+      "bytes": 4846,
+      "sha256": "7309a51eae8df773f44b7c518fd90b22b04edbe016d13b6393684cab2d284b4b"
+    },
+    {
+      "path": "packages/PlaybackKit/Tests/PlaybackKitTests/PreparedPlaybackAssetTests.swift",
+      "target": "packages/PlaybackKit/Tests/PlaybackKitTests/PreparedPlaybackAssetTests.swift",
+      "bytes": 13592,
+      "sha256": "d6d681054374932cf9d45e677de945030a2a3cea1162d50b32d5b2213503824a"
+    },
+    {
+      "path": "packages/PlaybackKit/Tests/PlaybackKitTests/QueuePolicyTests.swift",
+      "target": "packages/PlaybackKit/Tests/PlaybackKitTests/QueuePolicyTests.swift",
+      "bytes": 15729,
+      "sha256": "3a35998c9f61aa592ff6e57a59a328be20ca8af969bf731d108c8bd570b5fc35"
+    },
+    {
+      "path": "packages/PlaybackKit/Tests/PlaybackKitTests/ReceiverMediaDeliveryAdmissionTests.swift",
+      "target": "packages/PlaybackKit/Tests/PlaybackKitTests/ReceiverMediaDeliveryAdmissionTests.swift",
+      "bytes": 42588,
+      "sha256": "916c09b25ab07691a2125f6b7d471e441e4da090288ddd6c364577c01275cb0c"
+    },
+    {
+      "path": "packages/PlaybackKit/Tests/PlaybackKitTests/SystemAirPlayPickerBindingTests.swift",
+      "target": "packages/PlaybackKit/Tests/PlaybackKitTests/SystemAirPlayPickerBindingTests.swift",
+      "bytes": 25953,
+      "sha256": "4f4ffa63cc5e7bee387d398ac5f4d384ab074faacfdd186a6fffada08b3f0ac0"
+    },
+    {
+      "path": "packages/PlaybackKit/Tests/PlaybackKitTests/VisualizationMeterTests.swift",
+      "target": "packages/PlaybackKit/Tests/PlaybackKitTests/VisualizationMeterTests.swift",
+      "bytes": 11702,
+      "sha256": "c7acb5e90d082197ea80b0c175db130a1005f7fb05908a74e925a97de98d637f"
+    },
+    {
+      "path": "packages/PlaybackKit/Tests/PlaybackKitTests/VisualizationRequesterTests.swift",
+      "target": "packages/PlaybackKit/Tests/PlaybackKitTests/VisualizationRequesterTests.swift",
+      "bytes": 5725,
+      "sha256": "b09cc51f2647c0f5e3c486d900d39c928d119fdb98b8a6a80333acfde14a04ec"
+    },
+    {
+      "path": "packages/PlaybackKit/Tests/PlaybackKitTests/VisualizationStampedTests.swift",
+      "target": "packages/PlaybackKit/Tests/PlaybackKitTests/VisualizationStampedTests.swift",
+      "bytes": 18362,
+      "sha256": "90f62e584e3759f06c498b83286d38ce068063c76e0caba1eb178d9d07b33dde"
+    },
+    {
+      "path": "packages/PlaybackKit/VALIDATION.md",
+      "target": "packages/PlaybackKit/VALIDATION.md",
+      "bytes": 14617,
+      "sha256": "f9e0a27e3336f44c648e0f753660d128d3ace7137236bd3a88caee6c35e1eeb1"
+    },
+    {
+      "path": "packages/PlexKit/Package.swift",
+      "target": "packages/PlexKit/Package.swift",
+      "bytes": 410,
+      "sha256": "aa93d37b349c16533c998a2d788b20692c775d633b9ee48775f4fdf904f211ac"
+    },
+    {
+      "path": "packages/PlexKit/README.md",
+      "target": "packages/PlexKit/README.md",
+      "bytes": 10402,
+      "sha256": "19a8421dd5f6a435b731098f966269d2bd0a1848392171af32219f05ecdb7a33"
+    },
+    {
+      "path": "packages/PlexKit/Sources/PlexKit/Credentials.swift",
+      "target": "packages/PlexKit/Sources/PlexKit/Credentials.swift",
+      "bytes": 4951,
+      "sha256": "36ee117d7474bc1c1b24194044eb34856c16f3bcc5b96d1154daf40936aeb5e9"
+    },
+    {
+      "path": "packages/PlexKit/Sources/PlexKit/HomeProfiles.swift",
+      "target": "packages/PlexKit/Sources/PlexKit/HomeProfiles.swift",
+      "bytes": 6064,
+      "sha256": "f1a4f0e68001585b22b13470d3d1007330d017d287bd8b44d57e1c8629c30d95"
+    },
+    {
+      "path": "packages/PlexKit/Sources/PlexKit/PlexClient.swift",
+      "target": "packages/PlexKit/Sources/PlexKit/PlexClient.swift",
+      "bytes": 80704,
+      "sha256": "3b3fabf4ecf608636af3c44eaf100a44410648877c60595b8158961b5eda510e"
+    },
+    {
+      "path": "packages/PlexKit/Sources/PlexKit/PlexDiagnostics.swift",
+      "target": "packages/PlexKit/Sources/PlexKit/PlexDiagnostics.swift",
+      "bytes": 2713,
+      "sha256": "472831ae2ffbe0e32aa60c4bb118f30714d10a4127c2ff726b4940fce46d7c6e"
+    },
+    {
+      "path": "packages/PlexKit/Sources/PlexKit/PlexPlaylistGateway.swift",
+      "target": "packages/PlexKit/Sources/PlexKit/PlexPlaylistGateway.swift",
+      "bytes": 14901,
+      "sha256": "e7bbba68ead37d6ea4da35e5e4fb0e9fd012a4def63e6fb1f6b3eb2ac8e6c2b9"
+    },
+    {
+      "path": "packages/PlexKit/Sources/PlexKit/PlexPlaylistWire.swift",
+      "target": "packages/PlexKit/Sources/PlexKit/PlexPlaylistWire.swift",
+      "bytes": 9879,
+      "sha256": "d0ed118ea7df4be0952f80e47a0a0e678053cb12b562b451b84e62a39d20b627"
+    },
+    {
+      "path": "packages/PlexKit/Sources/PlexKit/ProtectedOfflineVault.swift",
+      "target": "packages/PlexKit/Sources/PlexKit/ProtectedOfflineVault.swift",
+      "bytes": 83318,
+      "sha256": "b3f5213a7c387d665bf4a36d9492f4c21ceaa8e36665b576ae6141a412070d1a"
+    },
+    {
+      "path": "packages/PlexKit/Sources/PlexKit/ReceiverMediaAuthorization.swift",
+      "target": "packages/PlexKit/Sources/PlexKit/ReceiverMediaAuthorization.swift",
+      "bytes": 4774,
+      "sha256": "d856973b6bfbc2064447443a41db616bbed961534f0f1113eeac02a6af2c4b98"
+    },
+    {
+      "path": "packages/PlexKit/Sources/PlexKit/SecureTransport.swift",
+      "target": "packages/PlexKit/Sources/PlexKit/SecureTransport.swift",
+      "bytes": 5021,
+      "sha256": "b705c1bfc6433fa42b25a26eaf03289a091690698c7b30dc2db3586289961602"
+    },
+    {
+      "path": "packages/PlexKit/Sources/PlexKit/VerifiedHomeEnrollment.swift",
+      "target": "packages/PlexKit/Sources/PlexKit/VerifiedHomeEnrollment.swift",
+      "bytes": 1678,
+      "sha256": "db4e3496799a64599b8c816f6b8d7c6bb75b0592bb97213852d138944ae14eb8"
+    },
+    {
+      "path": "packages/PlexKit/Sources/PlexKit/VerifiedOriginalDownload.swift",
+      "target": "packages/PlexKit/Sources/PlexKit/VerifiedOriginalDownload.swift",
+      "bytes": 14879,
+      "sha256": "08224c8214b1d01a132c81396de977fc0db3add759f3947c098d114ef86d898e"
+    },
+    {
+      "path": "packages/PlexKit/Sources/PlexKit/WireModels.swift",
+      "target": "packages/PlexKit/Sources/PlexKit/WireModels.swift",
+      "bytes": 10434,
+      "sha256": "5c6970f9845d05a6c98f11ec7786fbac2a9cb437aed6a15c3fbdcb7e1b9bf6e8"
+    },
+    {
+      "path": "packages/PlexKit/Tests/PlexKitTests/MediaRequestSectionAdmissionTests.swift",
+      "target": "packages/PlexKit/Tests/PlexKitTests/MediaRequestSectionAdmissionTests.swift",
+      "bytes": 24747,
+      "sha256": "35e8f068a2da2b6f98ba25679c435866aec78fa9309f9ae3a90fa064bb68942a"
+    },
+    {
+      "path": "packages/PlexKit/Tests/PlexKitTests/PlexDiagnosticsTests.swift",
+      "target": "packages/PlexKit/Tests/PlexKitTests/PlexDiagnosticsTests.swift",
+      "bytes": 25032,
+      "sha256": "a4bb20813ad80d8d9c0942c9102f4fc85a857dae78a6edbe9e64fb802b4b9a86"
+    },
+    {
+      "path": "packages/PlexKit/Tests/PlexKitTests/PlexPlaylistGatewayTests.swift",
+      "target": "packages/PlexKit/Tests/PlexKitTests/PlexPlaylistGatewayTests.swift",
+      "bytes": 42100,
+      "sha256": "eb62edbde19e17e2861eb7621b0f7fcb098d68f7179d88f621f6d62cb97b7702"
+    },
+    {
+      "path": "packages/PlexKit/Tests/PlexKitTests/ProtectedOfflineVaultTests.swift",
+      "target": "packages/PlexKit/Tests/PlexKitTests/ProtectedOfflineVaultTests.swift",
+      "bytes": 26698,
+      "sha256": "116d9aef5dc3c51f9dabe5378afffe7adf9bc0291d0c558b4b618fcc9f57e99c"
+    },
+    {
+      "path": "packages/PlexKit/Tests/PlexKitTests/ProtocolTests.swift",
+      "target": "packages/PlexKit/Tests/PlexKitTests/ProtocolTests.swift",
+      "bytes": 74855,
+      "sha256": "3cb0bfe690978cfe9519dfed199c6f38ec34b779ed4e9b166718cf30d1e40f81"
+    },
+    {
+      "path": "packages/PlexKit/Tests/PlexKitTests/ReceiverMediaAuthorizationTests.swift",
+      "target": "packages/PlexKit/Tests/PlexKitTests/ReceiverMediaAuthorizationTests.swift",
+      "bytes": 31245,
+      "sha256": "80fed63c597f851322d77e71bbd6e79955912c9a84a564b31410fc98cece146c"
+    },
+    {
+      "path": "packages/PlexKit/Tests/PlexKitTests/VerifiedHomeEnrollmentTests.swift",
+      "target": "packages/PlexKit/Tests/PlexKitTests/VerifiedHomeEnrollmentTests.swift",
+      "bytes": 18473,
+      "sha256": "12fb383f3bd62d04dc4d7fa3272915e2c5442825d091c344f0028f151e20a317"
+    },
+    {
+      "path": "packages/PlexKit/Tests/PlexKitTests/VerifiedOriginalDownloadTests.swift",
+      "target": "packages/PlexKit/Tests/PlexKitTests/VerifiedOriginalDownloadTests.swift",
+      "bytes": 25341,
+      "sha256": "181277744980d52e4470ccb6551f2ee971e42bd13981fa94602a4db2fc454223"
+    },
+    {
+      "path": "packages/RevAMPedDomain/Package.swift",
+      "target": "packages/RevAMPedDomain/Package.swift",
+      "bytes": 365,
+      "sha256": "51b013f9475d66489218600cccb130c237a59f70d9476f10b1c4dfc9924c372b"
+    },
+    {
+      "path": "packages/RevAMPedDomain/Sources/RevAMPedDomain/ArtworkPalette.swift",
+      "target": "packages/RevAMPedDomain/Sources/RevAMPedDomain/ArtworkPalette.swift",
+      "bytes": 1641,
+      "sha256": "0955e206a12b00e7b572ee6b40734cc71dcc25816e26ad439cfabd12193de108"
+    },
+    {
+      "path": "packages/RevAMPedDomain/Sources/RevAMPedDomain/DeviceBookmarkModels.swift",
+      "target": "packages/RevAMPedDomain/Sources/RevAMPedDomain/DeviceBookmarkModels.swift",
+      "bytes": 5108,
+      "sha256": "1c08036e0cf1d3aefc42c5b3c1f5f29354b2bba1b0308f03d275be9f8d1ed61a"
+    },
+    {
+      "path": "packages/RevAMPedDomain/Sources/RevAMPedDomain/DeviceMusicCuration.swift",
+      "target": "packages/RevAMPedDomain/Sources/RevAMPedDomain/DeviceMusicCuration.swift",
+      "bytes": 9378,
+      "sha256": "b38b11527bbdd1a1a1ae1c14e871537a711aaa69b9d809ca82654f41ff5c1537"
+    },
+    {
+      "path": "packages/RevAMPedDomain/Sources/RevAMPedDomain/ListeningSourceIdentity.swift",
+      "target": "packages/RevAMPedDomain/Sources/RevAMPedDomain/ListeningSourceIdentity.swift",
+      "bytes": 21876,
+      "sha256": "9312c83f228cbf886fdb2fbe00f72331aa84e1954496ae982b53657edc98d593"
+    },
+    {
+      "path": "packages/RevAMPedDomain/Sources/RevAMPedDomain/LocalMusicModels.swift",
+      "target": "packages/RevAMPedDomain/Sources/RevAMPedDomain/LocalMusicModels.swift",
+      "bytes": 14479,
+      "sha256": "b2ba96794cb31e24d12a452b0096c4f0e304301bca31d1bd93812925b7a8db80"
+    },
+    {
+      "path": "packages/RevAMPedDomain/Sources/RevAMPedDomain/Lyrics.swift",
+      "target": "packages/RevAMPedDomain/Sources/RevAMPedDomain/Lyrics.swift",
+      "bytes": 14762,
+      "sha256": "f28f1c2054132aceec2c1e09faff6d40f50dab966cf23c0f6794267305bc6449"
+    },
+    {
+      "path": "packages/RevAMPedDomain/Sources/RevAMPedDomain/LyricsProviderModels.swift",
+      "target": "packages/RevAMPedDomain/Sources/RevAMPedDomain/LyricsProviderModels.swift",
+      "bytes": 6222,
+      "sha256": "5db7436e3e429faeea64803b928c08ff1515614806d8069126354c645af706fd"
+    },
+    {
+      "path": "packages/RevAMPedDomain/Sources/RevAMPedDomain/Models.swift",
+      "target": "packages/RevAMPedDomain/Sources/RevAMPedDomain/Models.swift",
+      "bytes": 8746,
+      "sha256": "5992ddda18c3f9f83d7d30dee1753334b4b70648c987bf0ba660f852adc51488"
+    },
+    {
+      "path": "packages/RevAMPedDomain/Sources/RevAMPedDomain/PlaylistMutationModels.swift",
+      "target": "packages/RevAMPedDomain/Sources/RevAMPedDomain/PlaylistMutationModels.swift",
+      "bytes": 18083,
+      "sha256": "7e3ef1a726b3a26bcd02785616a79ef0944fa2c0b6ba7cd2b7b83a09a4fbcb0a"
+    },
+    {
+      "path": "packages/RevAMPedDomain/Sources/RevAMPedDomain/PlaylistRecoveryModels.swift",
+      "target": "packages/RevAMPedDomain/Sources/RevAMPedDomain/PlaylistRecoveryModels.swift",
+      "bytes": 12951,
+      "sha256": "d9903f3e7964eb12a52e24d6264154733d26b977881292e586be3ed2e61d0599"
+    },
+    {
+      "path": "packages/RevAMPedDomain/Tests/RevAMPedDomainTests/DeviceBookmarkModelTests.swift",
+      "target": "packages/RevAMPedDomain/Tests/RevAMPedDomainTests/DeviceBookmarkModelTests.swift",
+      "bytes": 7149,
+      "sha256": "661ac19e0cd40b45218f563806a977e07e7a5e47a3890dcd9fbfa1449e3b024b"
+    },
+    {
+      "path": "packages/RevAMPedDomain/Tests/RevAMPedDomainTests/DeviceMusicCurationTests.swift",
+      "target": "packages/RevAMPedDomain/Tests/RevAMPedDomainTests/DeviceMusicCurationTests.swift",
+      "bytes": 5132,
+      "sha256": "c0d878c19d2e5106f67ff01a325c70461e0b5138747e8a613b5036661d8e6365"
+    },
+    {
+      "path": "packages/RevAMPedDomain/Tests/RevAMPedDomainTests/IdentityTests.swift",
+      "target": "packages/RevAMPedDomain/Tests/RevAMPedDomainTests/IdentityTests.swift",
+      "bytes": 1965,
+      "sha256": "e4b544a06635a3887eacd6a60284a410c888bbc5da375dc0d6b73b0aed12b08d"
+    },
+    {
+      "path": "packages/RevAMPedDomain/Tests/RevAMPedDomainTests/ListeningSourceIdentityTests.swift",
+      "target": "packages/RevAMPedDomain/Tests/RevAMPedDomainTests/ListeningSourceIdentityTests.swift",
+      "bytes": 20560,
+      "sha256": "a65bda562c565ca5c7ceaac34e23ab8aa581b0806d6ccdc1f9b6d11a812215bb"
+    },
+    {
+      "path": "packages/RevAMPedDomain/Tests/RevAMPedDomainTests/LocalMusicModelTests.swift",
+      "target": "packages/RevAMPedDomain/Tests/RevAMPedDomainTests/LocalMusicModelTests.swift",
+      "bytes": 4682,
+      "sha256": "d64f09e11b581da71b39df469829d47d612c4942cf7a8a9b0538d17790af24d1"
+    },
+    {
+      "path": "packages/RevAMPedDomain/Tests/RevAMPedDomainTests/LyricsProviderTests.swift",
+      "target": "packages/RevAMPedDomain/Tests/RevAMPedDomainTests/LyricsProviderTests.swift",
+      "bytes": 5805,
+      "sha256": "4ce29ef4b079029f01f6efc6a0d77050d5e35aad79e7e139530d6459efb0145d"
+    },
+    {
+      "path": "packages/RevAMPedDomain/Tests/RevAMPedDomainTests/LyricsTests.swift",
+      "target": "packages/RevAMPedDomain/Tests/RevAMPedDomainTests/LyricsTests.swift",
+      "bytes": 8220,
+      "sha256": "b7945148bf40712f5e28edc5714aa47662b3e8c77e1456df2c9e3785c650fa91"
+    },
+    {
+      "path": "packages/RevAMPedDomain/Tests/RevAMPedDomainTests/PlaylistAcknowledgementModelTests.swift",
+      "target": "packages/RevAMPedDomain/Tests/RevAMPedDomainTests/PlaylistAcknowledgementModelTests.swift",
+      "bytes": 6198,
+      "sha256": "91027402fad1775a40f713c2ecc4f4578810b488c42484a43645c6406dbcdb90"
+    },
+    {
+      "path": "packages/RevAMPedDomain/Tests/RevAMPedDomainTests/PlaylistMutationModelTests.swift",
+      "target": "packages/RevAMPedDomain/Tests/RevAMPedDomainTests/PlaylistMutationModelTests.swift",
+      "bytes": 7231,
+      "sha256": "dc2161ff2c799ab4722a5776b98e1a79067c5b66b6b9b5161dfae003cb0d0064"
+    },
+    {
+      "path": "packages/RevAMPedDomain/Tests/RevAMPedDomainTests/PlaylistRecoveryModelTests.swift",
+      "target": "packages/RevAMPedDomain/Tests/RevAMPedDomainTests/PlaylistRecoveryModelTests.swift",
+      "bytes": 8244,
+      "sha256": "7e38d0eb7190962bf5c2d147ea633bf45069ecde64321edc9560bd7372b85e65"
+    },
+    {
+      "path": "packages/RevAMPedDomain/Tests/RevAMPedDomainTests/QueueEntryPlaybackPolicyTests.swift",
+      "target": "packages/RevAMPedDomain/Tests/RevAMPedDomainTests/QueueEntryPlaybackPolicyTests.swift",
+      "bytes": 4647,
+      "sha256": "de2ac35c4f0bd7bd58caf6994b038b7a056420e4ead6e214d30b0f74b094ab60"
+    },
+    {
+      "path": "project.yml",
+      "target": "project.yml",
+      "bytes": 4899,
+      "sha256": "4168272c33bde52a7ec7a0eeca52dd71596a39c92d93f2fdc96ae81e6888a0dd"
+    },
+    {
+      "path": "prompts/CONTINUE_IOS_PRODUCTION_2026-09-30.md",
+      "target": "prompts/CONTINUE_IOS_PRODUCTION_2026-09-30.md",
+      "bytes": 12793,
+      "sha256": "5d27346c400009443d3972c15dc3e87152255b10b248fbec0d88606877b3dd22"
+    },
+    {
+      "path": "prompts/CONTINUE_MACOS_PRODUCTION_2026-09-30.md",
+      "target": "prompts/CONTINUE_MACOS_PRODUCTION_2026-09-30.md",
+      "bytes": 15259,
+      "sha256": "bdf93b893f951a806c72cbb505f09991ee0b2f99c99f632311166980849f7bf7"
+    },
+    {
+      "path": "prompts/FULL_FEATURE_CHECKLIST_FOR_BOTH_CHATS_2026-09-30.md",
+      "target": "prompts/FULL_FEATURE_CHECKLIST_FOR_BOTH_CHATS_2026-09-30.md",
+      "bytes": 18076,
+      "sha256": "d7239dbe10b44fd580ffb5d512520a68c0f9e53eec93dfe9d38433f86a2f7200"
+    },
+    {
+      "path": "prompts/IOS_ORCHESTRATOR.md",
+      "target": "prompts/IOS_ORCHESTRATOR.md",
+      "bytes": 65357,
+      "sha256": "469438964056dae0e3ab90cd3ee968f7aef8f0a7be9dcb8592f52b846664634c"
+    },
+    {
+      "path": "prompts/IOS_PRODUCTION_POLISH_WORKER.md",
+      "target": "prompts/IOS_PRODUCTION_POLISH_WORKER.md",
+      "bytes": 2947,
+      "sha256": "70de23d8a53e8bf674befd2189611be3cde0604df31f4d19981186c2df08dfd7"
+    },
+    {
+      "path": "prompts/MACOS_ORCHESTRATOR.md",
+      "target": "prompts/MACOS_ORCHESTRATOR.md",
+      "bytes": 64035,
+      "sha256": "7cdfdc2f207dfcaa1b10101f2a501121b9477a9fb2d289fa9a711a81f6f16bbc"
+    },
+    {
+      "path": "prompts/P07_NATIVE_VISUALIZER_CONTROLS_WORKER.md",
+      "target": "prompts/P07_NATIVE_VISUALIZER_CONTROLS_WORKER.md",
+      "bytes": 5566,
+      "sha256": "6429470126e57abb59757d8f31f6d925080dac6e94abbd861643adcf57c54035"
+    },
+    {
+      "path": "prompts/P07_VISUALIZER_PREFERENCES_WORKER.md",
+      "target": "prompts/P07_VISUALIZER_PREFERENCES_WORKER.md",
+      "bytes": 5667,
+      "sha256": "00bdd0add3b30cac86b5c4139ebdf2b0285193f862604db03c0f0f9fabfa64db"
+    },
+    {
+      "path": "prompts/PRODUCTION_POLISH_ORCHESTRATOR.md",
+      "target": "prompts/PRODUCTION_POLISH_ORCHESTRATOR.md",
+      "bytes": 3965,
+      "sha256": "1f57c8f64556392d7c3da339dfa352a373142f3df96f733d5818bc76a78ea981"
+    },
+    {
+      "path": "prompts/PRODUCTION_POLISH_WORKER.md",
+      "target": "prompts/PRODUCTION_POLISH_WORKER.md",
+      "bytes": 3487,
+      "sha256": "3ef1cb604476abb0041d71078a69927b6b8043d88c97b20510c7e1d9382193f8"
+    },
+    {
+      "path": "research/audio/native_decode_probe.swift",
+      "target": "research/audio/native_decode_probe.swift",
+      "bytes": 2551,
+      "sha256": "684855db93acb66b5af28b3489d09ffb1e43433e0657c5091cefffe0f08fa21c"
+    },
+    {
+      "path": "research/audio/run_probe.py",
+      "target": "research/audio/run_probe.py",
+      "bytes": 2435,
+      "sha256": "9b08e2c29bbf6307e0b8b7a1cca0e5a0968d956b4a8254f78d0e6709fc56d7b3"
+    },
+    {
+      "path": "research/codecs/manifest.json",
+      "target": "research/codecs/manifest.json",
+      "bytes": 50566,
+      "sha256": "386b09d39d6886395a8e6a5b1671fc741e3ca6f763a326c6cb68ce190f6475bd"
+    },
+    {
+      "path": "research/codecs/probe_native_formats.py",
+      "target": "research/codecs/probe_native_formats.py",
+      "bytes": 3349,
+      "sha256": "4b471736c403812527dec742680b8e137171b3aca9634417740422dfd0083e1b"
+    },
+    {
+      "path": "research/plex-home/README.md",
+      "target": "research/plex-home/README.md",
+      "bytes": 6720,
+      "sha256": "b10a2704962f8bcfcdabadb8ef6f8b9b2223b64c61cf93e10fceb8e8dfa4b66a"
+    },
+    {
+      "path": "research/plex-home/SOURCE_EXCERPTS.md",
+      "target": "research/plex-home/SOURCE_EXCERPTS.md",
+      "bytes": 2442,
+      "sha256": "47ca570c2fd7c65169e5a5907ab0fd104b3bddd07a1631ef0656127b195aedca"
+    },
+    {
+      "path": "research/plex-home/sources.json",
+      "target": "research/plex-home/sources.json",
+      "bytes": 2307,
+      "sha256": "56a7729893c9c085d5caee5ec77b64138f65876cc292c414cdd11c467b2432eb"
+    },
+    {
+      "path": "research/ui/A01.txt",
+      "target": "research/ui/A01.txt",
+      "bytes": 8806,
+      "sha256": "9d576a8125f9a0caf86e4b547e0f97a868fb4fff9fbb8511cda42129f06107e9"
+    },
+    {
+      "path": "research/ui/A02.txt",
+      "target": "research/ui/A02.txt",
+      "bytes": 1,
+      "sha256": "01ba4719c80b6fe911b091a7c05124b64eeece964e09c058ef8f9805daca546b"
+    },
+    {
+      "path": "research/ui/A03.txt",
+      "target": "research/ui/A03.txt",
+      "bytes": 11614,
+      "sha256": "9b75585647a570cb0b202422ff0f0f3de7de9fed3d3de1680a6c455ab05d89c3"
+    },
+    {
+      "path": "research/ui/A04.txt",
+      "target": "research/ui/A04.txt",
+      "bytes": 11424,
+      "sha256": "3764c8d07cb3ee1ec5aeff7a5c553f636d93ddd9c89ee6a302c6cb4d1831c797"
+    },
+    {
+      "path": "research/ui/A05.txt",
+      "target": "research/ui/A05.txt",
+      "bytes": 16331,
+      "sha256": "2e296f0ed7ad4684c422fd2c000813fffbf6e4fd02fc5379f346a776adb5ef83"
+    },
+    {
+      "path": "research/ui/A06.txt",
+      "target": "research/ui/A06.txt",
+      "bytes": 18440,
+      "sha256": "51bd332f8cde47cca80f5cb0bb5d657545edbaf98ae5adef753e257f403db125"
+    },
+    {
+      "path": "research/ui/A07.txt",
+      "target": "research/ui/A07.txt",
+      "bytes": 7520,
+      "sha256": "c72a4a3efdd30d3714b82fdd126ef736fd53619bf4d25ba65c6a28b012fad17d"
+    },
+    {
+      "path": "research/ui/A08.txt",
+      "target": "research/ui/A08.txt",
+      "bytes": 12569,
+      "sha256": "66fb22f06bcaf83805b5140e95be379241d47fcb194f841210b8a9fac778b27a"
+    },
+    {
+      "path": "research/ui/A09.txt",
+      "target": "research/ui/A09.txt",
+      "bytes": 18131,
+      "sha256": "64fe1dc36b1a61b58d054e45a528a76ed384e489b93db356133faafeeb67c223"
+    },
+    {
+      "path": "research/ui/A10.txt",
+      "target": "research/ui/A10.txt",
+      "bytes": 7738,
+      "sha256": "c1d079bbbe02eb9f2651b2e34a681549eec7f6c0a7fb47b99a8da028c39147b5"
+    },
+    {
+      "path": "research/ui/A11.txt",
+      "target": "research/ui/A11.txt",
+      "bytes": 759,
+      "sha256": "bf3dd6e89f6b160c3b1818eb64ef89faad7aeb9c0afc9d9b1c5da47132f88ac5"
+    },
+    {
+      "path": "research/ui/A12.txt",
+      "target": "research/ui/A12.txt",
+      "bytes": 867,
+      "sha256": "78cae139039a905a92a454cda07723121c881bb29796c5e630698a2608f23a60"
+    },
+    {
+      "path": "research/ui/A13.txt",
+      "target": "research/ui/A13.txt",
+      "bytes": 15998,
+      "sha256": "4ede587229221e1cb04bebdb42d4077cf8313297748e9772e6b860b5c2139ef8"
+    },
+    {
+      "path": "research/ui/A14.txt",
+      "target": "research/ui/A14.txt",
+      "bytes": 16880,
+      "sha256": "7f83239b57574973dd4f1ec2a3abf4b0723018bbf3e0969e46dab867ab57dd87"
+    },
+    {
+      "path": "research/ui/A15.txt",
+      "target": "research/ui/A15.txt",
+      "bytes": 613,
+      "sha256": "c38fe99f790d5671506e6060d2b6fa7cf38606b2e098db757392db44ab6a4290"
+    },
+    {
+      "path": "research/ui/M01.txt",
+      "target": "research/ui/M01.txt",
+      "bytes": 32838,
+      "sha256": "988899a1704905b4a08cb3483c010dd0ed745e91c47e4f4eafa7b078aff54316"
+    },
+    {
+      "path": "research/ui/M02.txt",
+      "target": "research/ui/M02.txt",
+      "bytes": 34130,
+      "sha256": "f33929962aaeff37b872cebb7adb1d05599a0e53c7988e68cbf0effcd40490a7"
+    },
+    {
+      "path": "research/ui/M03.txt",
+      "target": "research/ui/M03.txt",
+      "bytes": 10437,
+      "sha256": "318f525aee58350cc309e425f8f86b3e49899948d97bcecae884a42b8f150b31"
+    },
+    {
+      "path": "research/ui/M04.txt",
+      "target": "research/ui/M04.txt",
+      "bytes": 8603,
+      "sha256": "58707543432e1445a6d023d09c20315b35148b6618c554818d903752d8a5d198"
+    },
+    {
+      "path": "research/ui/M05.txt",
+      "target": "research/ui/M05.txt",
+      "bytes": 10180,
+      "sha256": "859d5e637471e1f10aaebf78f58d8fca46e91b1370ffc3c6a5f79328d530b5b8"
+    },
+    {
+      "path": "research/ui/M06.txt",
+      "target": "research/ui/M06.txt",
+      "bytes": 7212,
+      "sha256": "bad14b45e99d35f9cca922cd2fee3a8d19d890818a752a7e480f07bb8057d45f"
+    },
+    {
+      "path": "research/ui/V01.txt",
+      "target": "research/ui/V01.txt",
+      "bytes": 4534,
+      "sha256": "2210ec3710dfad1843e400b3dd9e2b1eafefd873a2938370d55108a0e3b7c5df"
+    },
+    {
+      "path": "research/ui/V02.txt",
+      "target": "research/ui/V02.txt",
+      "bytes": 439,
+      "sha256": "72d3def08e60b87b50c02f3ce896528096e43a5023847bda60c666b20bfb294e"
+    },
+    {
+      "path": "research/ui/V03.txt",
+      "target": "research/ui/V03.txt",
+      "bytes": 788,
+      "sha256": "0920d608bd2e0aee30fdddd031729990235494eedce743b0e2717601da03ba57"
+    },
+    {
+      "path": "research/ui/V04.txt",
+      "target": "research/ui/V04.txt",
+      "bytes": 178,
+      "sha256": "e138c6abd1f10724f0a448c5cb8139ea0655c16d7861fa6d2a2e3dd339d467fe"
+    },
+    {
+      "path": "research/ui/V05.txt",
+      "target": "research/ui/V05.txt",
+      "bytes": 1259,
+      "sha256": "39f127fd7e0fb70688dc63678aa783741f4b6da858f86222b856182fd14670e0"
+    },
+    {
+      "path": "research/ui/fetch_sources.py",
+      "target": "research/ui/fetch_sources.py",
+      "bytes": 5898,
+      "sha256": "bdb6ce2ddbff6bd2d24bc20879aadd98e1edacf59df8ca53e55cfc6b48b3215b"
+    },
+    {
+      "path": "research/ui/screenshots.json",
+      "target": "research/ui/screenshots.json",
+      "bytes": 1658,
+      "sha256": "769af466499b047b19c794ab96c9cff0d86fb71a3008fbe6e11ff1176fc2d79e"
+    },
+    {
+      "path": "research/ui/sdk-navigation.txt",
+      "target": "research/ui/sdk-navigation.txt",
+      "bytes": 6319,
+      "sha256": "99fd5b0bf72cdafc69963d86d9c217fc080e7f1792468ddf9c13c03040a80788"
+    },
+    {
+      "path": "research/ui/sources.json",
+      "target": "research/ui/sources.json",
+      "bytes": 40931,
+      "sha256": "6e16f7b729ec407786a5ece48df2c172c6ef5b6877e0e11d66386d96e1924f11"
+    },
+    {
+      "path": "scripts/bootstrap_skills.py",
+      "target": "scripts/bootstrap_skills.py",
+      "bytes": 9546,
+      "sha256": "23198d02f5f62ee9fdfadfb1f11146b7c14787dbb8d84e72fffc5ecc5e242d90"
+    },
+    {
+      "path": "scripts/build-ios.sh",
+      "target": "scripts/build-ios.sh",
+      "bytes": 364,
+      "sha256": "928261e8f27a021d6ed992f5530b2e81458bdfccef59c47101a80a06b236ab59"
+    },
+    {
+      "path": "scripts/build_macos.sh",
+      "target": "scripts/build_macos.sh",
+      "bytes": 443,
+      "sha256": "1be7855070feb38b58f057e576623b8fe39069b1057afb066b89745d9cdc7165"
+    },
+    {
+      "path": "scripts/fetch_codec_sources.py",
+      "target": "scripts/fetch_codec_sources.py",
+      "bytes": 4624,
+      "sha256": "c7ebddc159d1bfb49eed6f6ee181e698d474f2123c060a28afc3efd3b45c9624"
+    },
+    {
+      "path": "scripts/render-app-icon.swift",
+      "target": "scripts/render-app-icon.swift",
+      "bytes": 2802,
+      "sha256": "0e3e6ee3a791bc868bbc94c658f41c7930b9c3f0b0c75e812acd21313dcd6c7d"
+    },
+    {
+      "path": "scripts/run_macos.sh",
+      "target": "scripts/run_macos.sh",
+      "bytes": 441,
+      "sha256": "773e876450575f4bfe83fad95b4f306a6133d184136f93e54cb94c46e5dba7a5"
+    },
+    {
+      "path": "scripts/validate_pack.py",
+      "target": "scripts/validate_pack.py",
+      "bytes": 5448,
+      "sha256": "4b2709d11dcd0c588966e24aa2636a44f834be5b9d719a30b46dcffdf92e84bf"
+    },
+    {
+      "path": "skills.md",
+      "target": "skills.md",
+      "bytes": 16106,
+      "sha256": "1452283850c0e8d65241ee7ed954ffb82cd519a34d7c2d085c34590f0bcbd2f8"
+    }
+  ]
+}

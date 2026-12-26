@@ -1,0 +1,137 @@
+Inspected: 2026-09-27
+SDK interface: /Applications/Xcode-beta 2.app/Contents/Developer/Platforms/iPhoneSimulator.platform/Developer/SDKs/iPhoneSimulator.sdk/System/Library/Frameworks/SwiftUI.framework/Modules/SwiftUI.swiftmodule/arm64-apple-ios-simulator.swiftinterface
+SHA256: d85933efa5d7a7a8ccae4c5428ba02e6822bdbe815d4d0e4c2cd5871f736f5d4
+Scope: declarations only; no iOS 27.2 runtime claim.
+
+
+6818:   public var tabBarPlacement: SwiftUI.TabBarPlacement? {
+6819:     get
+6820:   }
+6821: }
+6822: @available(iOS 26.0, macOS 26.0, tvOS 26.0, watchOS 26.0, visionOS 26.0, *)
+6823: extension SwiftUICore.EnvironmentValues {
+6824:   public var tabViewBottomAccessoryPlacement: SwiftUI.TabViewBottomAccessoryPlacement? {
+6825:     get
+6826:   }
+6827: }
+6828: @available(anyAppleOS 27.0, *)
+6829: extension SwiftUICore.EnvironmentValues {
+6830:   public var isTabViewSidebarAvailable: Swift.Bool {
+6831:     get
+6832:   }
+
+6860:   }
+6861: }
+6862: #endif
+6863: @available(iOS 26.0, macOS 26.0, tvOS 26.0, watchOS 26.0, visionOS 26.0, *)
+6864: public enum TabViewBottomAccessoryPlacement : Swift.Hashable, Swift.Sendable {
+6865:   case inline
+6866:   case expanded
+6867:   public static func == (a: SwiftUI.TabViewBottomAccessoryPlacement, b: SwiftUI.TabViewBottomAccessoryPlacement) -> Swift.Bool
+6868:   public func hash(into hasher: inout Swift.Hasher)
+6869:   public var hashValue: Swift.Int {
+6870:     get
+6871:   }
+
+11112:   public init(_ transition: some NavigationTransition)
+11113:   public func _outputs(for inputs: SwiftUI._NavigationTransitionInputs) -> SwiftUI._NavigationTransitionOutputs
+11114: }
+11115: #endif
+11116: extension SwiftUICore.View {
+11117:   @available(iOS 26.0, macOS 26.0, tvOS 26.0, watchOS 26.0, visionOS 26.0, *)
+11118:   nonisolated public func tabBarMinimizeBehavior(_ behavior: SwiftUI.TabBarMinimizeBehavior) -> some SwiftUICore.View
+11119:   
+11120: }
+11121: @available(iOS 26.0, macOS 26.0, tvOS 26.0, watchOS 26.0, visionOS 26.0, *)
+11122: public struct TabBarMinimizeBehavior : Swift.Hashable, Swift.Sendable {
+11123:   public static let automatic: SwiftUI.TabBarMinimizeBehavior
+11124:   @available(iOS 26.0, *)
+11125:   @available(macOS, unavailable)
+11126:   @available(tvOS, unavailable)
+11127:   @available(watchOS, unavailable)
+11128:   @available(visionOS, unavailable)
+11129:   public static let onScrollDown: SwiftUI.TabBarMinimizeBehavior
+11130:   @available(iOS 26.0, *)
+11131:   @available(macOS, unavailable)
+11132:   @available(tvOS, unavailable)
+11133:   @available(watchOS, unavailable)
+11134:   @available(visionOS, unavailable)
+11135:   public static let onScrollUp: SwiftUI.TabBarMinimizeBehavior
+11136:   @available(iOS 26.0, *)
+11137:   @available(macOS, unavailable)
+11138:   @available(tvOS, unavailable)
+11139:   @available(watchOS, unavailable)
+11140:   @available(visionOS, unavailable)
+11141:   public static let never: SwiftUI.TabBarMinimizeBehavior
+11142:   public static func == (a: SwiftUI.TabBarMinimizeBehavior, b: SwiftUI.TabBarMinimizeBehavior) -> Swift.Bool
+11143:   public func hash(into hasher: inout Swift.Hasher)
+11144:   public var hashValue: Swift.Int {
+
+14309: }
+14310: extension SwiftUICore.View {
+14311:   @available(iOS 26.0, macOS 26.0, *)
+14312:   @available(tvOS, unavailable)
+14313:   @available(watchOS, unavailable)
+14314:   @available(visionOS, unavailable)
+14315:   nonisolated public func tabViewSearchActivation(_ activation: SwiftUI.TabSearchActivation) -> some SwiftUICore.View
+14316:   
+14317: }
+14318: @available(iOS 26.0, macOS 26.0, tvOS 26.0, watchOS 26.0, visionOS 26.0, *)
+14319: public struct TabSearchActivation : Swift.Hashable, Swift.Sendable {
+14320:   public static var automatic: SwiftUI.TabSearchActivation {
+14321:     get
+14322:   }
+14323:   @available(iOS 26.0, macOS 26.0, *)
+14324:   @available(tvOS, unavailable)
+14325:   @available(watchOS, unavailable)
+14326:   @available(visionOS, unavailable)
+14327:   public static var searchTabSelection: SwiftUI.TabSearchActivation {
+14328:     get
+14329:   }
+14330:   public static func == (a: SwiftUI.TabSearchActivation, b: SwiftUI.TabSearchActivation) -> Swift.Bool
+14331:   public func hash(into hasher: inout Swift.Hasher)
+
+17538:   nonisolated public func onScrollGeometryChange<T>(for type: T.Type, of transform: @escaping (SwiftUICore.ScrollGeometry) -> T, action: @escaping (_ oldValue: T, _ newValue: T) -> Swift.Void) -> some SwiftUICore.View where T : Swift.Equatable
+17539:   
+17540: }
+17541: @available(iOS 18.0, macOS 15.0, tvOS 18.0, watchOS 11.0, visionOS 2.0, *)
+17542: public struct TabRole : Swift.Hashable, Swift.Sendable {
+17543:   public static var search: SwiftUI.TabRole {
+17544:     get
+17545:   }
+17546:   @available(anyAppleOS 27.0, *)
+17547:   public static var prominent: SwiftUI.TabRole {
+17548:     get
+17549:   }
+17550:   public static func == (a: SwiftUI.TabRole, b: SwiftUI.TabRole) -> Swift.Bool
+17551:   public func hash(into hasher: inout Swift.Hasher)
+17552:   public var hashValue: Swift.Int {
+17553:     get
+17554:   }
+17555: }
+17556: @available(iOS 27.0, *)
+17557: @available(macCatalyst, unavailable)
+17558: @available(macOS, unavailable)
+17559: @available(tvOS, unavailable)
+17560: @available(watchOS, unavailable)
+17561: @available(visionOS, unavailable)
+17562: extension SwiftUI.SceneAccessoryContent {
+17563:   nonisolated public func onAvailabilityChange(perform action: @escaping (_ isAvailable: Swift.Bool) -> Swift.Void) -> some SwiftUI.SceneAccessoryContent
+17564:   
+17565: }
+17566: extension SwiftUICore.View {
+17567:   @available(iOS 26.0, *)
+17568:   @available(macOS, unavailable)
+17569:   @available(tvOS, unavailable)
+17570:   @available(watchOS, unavailable)
+17571:   @available(visionOS, unavailable)
+17572:   nonisolated public func tabViewBottomAccessory<Content>(@SwiftUICore.ContentBuilder content: () -> Content) -> some SwiftUICore.View where Content : SwiftUICore.View
+17573:   
+17574:   @available(iOS 26.1, *)
+17575:   @available(macOS, unavailable)
+17576:   @available(tvOS, unavailable)
+17577:   @available(watchOS, unavailable)
+17578:   @available(visionOS, unavailable)
+17579:   nonisolated public func tabViewBottomAccessory<Content>(isEnabled: Swift.Bool, @SwiftUICore.ContentBuilder content: () -> Content) -> some SwiftUICore.View where Content : SwiftUICore.View
+17580:   
+17581: }

@@ -1,0 +1,469 @@
+import Foundation
+import os
+import RevAMPedDomain
+import Testing
+@testable import LibraryStore
+@testable import PlaybackKit
+@testable import MacReceiverOwner
+
+// These tests consume the production helper, genuine temporary Store/import/receipts,
+// Producer/admission and same-FD acquisition reader. Only import inspection metadata,
+// canonical queue/status and finite actual IO holds are injected. No native Model,
+// Client, Controller, player, asset, credentials, HTTP or receiver is constructed.
+@MainActor @Suite(.serialized)
+struct MacReceiverDeliverySourceOwnerChecks {
+    @Test func constructionAndMetadataDoNotMintIntentOrAcquire() async throws {
+        let f = try await OwnerFixture.make(); defer { f.clean() }
+        let before = f.queue.snapshot
+        let value = try #require(try f.owner.metadata(for: f.entries[0]))
+        #expect(value.entry == f.entries[0] && value.context == .device(f.storage.library))
+        #expect(!f.owner.isCurrent(value))
+        await #expect(throws: ReceiverMediaDeliveryAdmissionError.unavailable) { _ = try await f.prepare() }
+        #expect(await f.storage.store.ownerReceiptCount() == 0)
+        #expect(await f.storage.store.ownerAcquireSequence() == 0)
+        #expect(f.queue.snapshot == before)
+        try await f.admission.retireAndDrain()
+    }
+
+    @Test func actualDefaultAdmissionPreservesDuplicateOrderAndAcquiresIndependentReceipts() async throws {
+        let f = try await OwnerFixture.make(); defer { f.clean() }
+        let before = f.queue.snapshot
+        let legacy = try #require(try await f.storage.store.acquireLocalMusicPlaybackLease(
+            for: f.records[0].id, in: f.storage.library))
+        try f.authorize()
+        let command = try await f.prepare(next: f.entries[1].id)
+        #expect(f.queue.snapshot == before && f.entries[0].id != f.entries[1].id)
+        #expect(f.entries[1].playbackPolicy == .downloadedOnly)
+        #expect(await f.storage.store.ownerReceiptCount() == 2)
+        #expect(await f.storage.store.ownerReceiptIDs().count == 2)
+        #expect(await f.storage.store.ownerPins(f.records[0].artifactID) == 3)
+        #expect(await f.storage.store.ownerPins(f.records[1].artifactID) == 0)
+        #expect(f.recordingVisits.contains(f.entries[2].track.id))
+        var dispatches = 0
+        try f.producer.dispatch(command) { _ in dispatches += 1 }
+        #expect(dispatches == 1 && f.queue.snapshot == before)
+        try await f.admission.retireAndDrain()
+        #expect(await f.storage.store.ownerReceiptCount() == 0)
+        #expect(await f.storage.store.ownerPins(f.records[0].artifactID) == 1)
+        try await f.storage.store.releasePlaybackLease(legacy.id)
+    }
+
+    @Test func mixedUnknownOccurrenceRefusesWithoutTruncatingOrSpeculativeAcquire() async throws {
+        let f = try await OwnerFixture.make(); defer { f.clean() }
+        let remote = Track(id: .init(account: "fixture-person", server: "fixture-server",
+            library: "fixture-library", key: "unknown"), title: "Unknown", artist: "Fixture", album: "Fixture")
+        let unknown = QueueEntry(track: remote)
+        let appended = f.queue.append(entries: [unknown])
+        #expect(appended)
+        let before = f.queue.snapshot
+        try f.authorize()
+        await #expect(throws: NetworkReceiverProducerIssue.unavailableOccurrence) { _ = try await f.prepare() }
+        #expect(f.queue.snapshot == before && f.queue.snapshot.entries.last == unknown)
+        #expect(await f.storage.store.ownerAcquireSequence() == 0)
+        #expect(await f.storage.store.ownerReceiptCount() == 0)
+        try await f.admission.retireAndDrain()
+    }
+
+    @Test(arguments: ["context", "record", "occurrence", "unavailable"])
+    func obsoleteMetadataAndOriginalOccurrenceNeverAcquire(_ change: String) async throws {
+        let f = try await OwnerFixture.make(); defer { f.clean() }
+        let receipt = try f.authorize()
+        let value = try #require(try f.owner.metadata(for: f.entries[0]))
+        switch change {
+        case "record":
+            let original = f.records[0]
+            f.owner.retire()
+            f.records[0] = f.replacing(original, sha: String(repeating: "0", count: 64))
+            f.records[0] = original
+        case "occurrence":
+            f.owner.retire()
+            f.queue.select(f.entries[1].id)
+            f.queue.select(f.entries[0].id)
+        case "unavailable":
+            f.owner.retire(); f.context = nil; f.context = f.initialContext
+        default:
+            f.owner.retire()
+            f.context = .init(library: f.storage.library, presentation: UUID(),
+                librarySession: UUID(), operation: UUID(), store: ObjectIdentifier(f.storage.store))
+            f.context = f.initialContext
+        }
+        #expect(!f.owner.isCurrent(value) && !f.owner.isCurrentUserRouteUse(receipt))
+        await #expect(throws: MacReceiverDeliverySourceOwnerError.unavailable) { _ = try await f.owner.acquireOriginal(for: value) }
+        #expect(throws: MacReceiverDeliverySourceOwnerError.staleSource) {
+            _ = try f.owner.beginCurrentUserRouteUse(for: f.entries[0])
+        }
+        #expect(await f.storage.store.ownerAcquireSequence() == 0)
+        try await f.admission.retireAndDrain()
+    }
+
+    @Test func reentrantMetadataCannotMintIntentForAnObsoleteOccurrence() async throws {
+        let f = try await OwnerFixture.make(); defer { f.clean() }
+        f.recordHook = { f.queue.select(f.entries[1].id) }
+        #expect(throws: MacReceiverDeliverySourceOwnerError.staleSource) {
+            _ = try f.owner.beginCurrentUserRouteUse(for: f.entries[0])
+        }
+        f.recordHook = nil
+        let value = try #require(try f.owner.metadata(for: f.entries[0]))
+        #expect(!f.owner.isCurrent(value))
+        #expect(await f.storage.store.ownerAcquireSequence() == 0)
+        try await f.admission.retireAndDrain()
+    }
+
+    @Test func obsoleteCancellationDoesNotRetireNewerUserIntent() async throws {
+        let f = try await OwnerFixture.make(); defer { f.clean() }
+        let old = try f.owner.beginCurrentUserRouteUse(for: f.entries[0])
+        let current = try f.owner.beginCurrentUserRouteUse(for: f.entries[0])
+        #expect(f.owner.cancel(old) == nil)
+        #expect(f.owner.isCurrentUserRouteUse(current))
+        let cancellation = try #require(f.owner.cancel(current))
+        #expect(f.owner.isCurrentCancellation(cancellation))
+        let replacement = try f.owner.beginCurrentUserRouteUse(for: f.entries[0])
+        #expect(!f.owner.isCurrentCancellation(cancellation) && f.owner.isCurrentUserRouteUse(replacement))
+        try await f.admission.retireAndDrain()
+    }
+
+    @Test(arguments: ["sha", "length", "missing", "removed"])
+    func realStoreRefusesUnavailableOrMismatchedOriginal(_ failure: String) async throws {
+        let f = try await OwnerFixture.make(); defer { f.clean() }
+        if failure == "sha" { f.records[0] = f.replacing(f.records[0], sha: String(repeating: "0", count: 64)) }
+        if failure == "length" { f.records[0] = f.replacing(f.records[0], bytes: f.records[0].bytes + 1) }
+        if failure == "missing" { try FileManager.default.removeItem(at: f.storage.urls[0]) }
+        if failure == "removed" { try await f.storage.store.removeLocalMusic(f.records[0].id, in: f.storage.library) }
+        try f.authorize()
+        let value = try #require(try f.owner.metadata(for: f.entries[0]))
+        if failure == "removed" {
+            #expect(try await f.owner.acquireOriginal(for: value) == nil)
+        } else {
+            await #expect(throws: MacReceiverDeliverySourceOwnerError.originalUnavailable) {
+                _ = try await f.owner.acquireOriginal(for: value)
+            }
+        }
+        #expect(await f.storage.store.ownerAcquireSequence() == 0)
+        #expect(await f.storage.store.ownerReceiptCount() == 0)
+        try await f.admission.retireAndDrain()
+    }
+
+    @Test(arguments: [false, true])
+    func realHeldStoreTurnRejectsABAOnSuccessAndErrorAndClosesOnlyFreshReceipt(_ fail: Bool) async throws {
+        let f = try await OwnerFixture.make(); defer { f.clean() }
+        try f.authorize()
+        let value = try #require(try f.owner.metadata(for: f.entries[0]))
+        let gate = OwnerIOGate(); gate.arm(); defer { gate.open() }
+        let actorHold = Task { try await f.storage.store.holdOwnerStoreTurn(gate, exhaust: fail) }
+        try await gate.waitUntilEntered()
+        let visits = f.contextVisits
+        let acquiring = Task { @MainActor in try await f.owner.acquireOriginal(for: value) }
+        try await waitOwner { f.contextVisits > visits }
+        f.owner.retire(); f.context = nil; f.context = f.initialContext
+        gate.open()
+        try await actorHold.value
+        await #expect(throws: MacReceiverDeliverySourceOwnerError.staleSource) { _ = try await acquiring.value }
+        #expect(await f.storage.store.ownerReceiptCount() == 0)
+        #expect(await f.storage.store.ownerPins(f.records[0].artifactID) == 0)
+        #expect(await f.storage.store.ownerAcquireSequence() == (fail ? UInt64.max : 1))
+        try await f.admission.retireAndDrain()
+    }
+
+    @Test(arguments: ["hash", "range"])
+    func realHeldFDPreventsReleaseAndOwnerReplacementUntilActualClose(_ phase: String) async throws {
+        let f = try await OwnerFixture.make(hooked: true); defer { f.clean() }
+        let gate = OwnerIOGate(); defer { gate.open() }
+        f.ioHook = gate.hold
+        try f.authorize()
+        var preparing: Task<NetworkReceiverPreparedCommand, any Error>?
+        var reading: Task<Data, any Error>?
+        if phase == "hash" {
+            gate.arm()
+            preparing = Task { @MainActor in try await f.prepare() }
+        } else {
+            _ = try await f.prepare()
+            let reader = try #require(f.readers.first)
+            gate.arm()
+            reading = Task { @MainActor in try await reader.readRange(offset: 0, count: 64) }
+        }
+        try await gate.waitUntilEntered()
+        let acquisition = try #require(f.originals.first?.acquisition)
+        let loader = try #require(f.loaders.first)
+        let independent = try #require(try await f.storage.store.acquireReceiverDeliveryLease(for: f.storage.selection()))
+        try await f.storage.store.removeLocalMusic(f.records[0].id, in: f.storage.library)
+        f.owner.retire()
+        let replacement = f.makeOwner()
+        _ = try replacement.beginCurrentUserRouteUse(for: f.entries[0])
+        f.registrationID = UUID()
+        let beforeSequence = await f.storage.store.ownerAcquireSequence()
+        let installed = f.producer.registerSourceOwner(replacement.admission.makeRegistration(), id: f.registrationID)
+        #expect(!installed && !loader.isFileClosed && loader.hasActiveByteOperations)
+        #expect(await f.storage.store.ownerPins(f.records[0].artifactID) == 2)
+        #expect(await f.storage.store.ownerReceiptCount() == 2)
+        #expect(acquisition.state != .released && FileManager.default.fileExists(atPath: f.storage.urls[0].path))
+        await #expect(throws: NetworkReceiverProducerIssue.sourceOwnerUnavailable) { _ = try await f.prepare() }
+        #expect(await f.storage.store.ownerAcquireSequence() == beforeSequence)
+        gate.open()
+        if let preparing {
+            await #expect(throws: NetworkReceiverProducerIssue.staleCapture) { _ = try await preparing.value }
+        }
+        if let reading {
+            do { _ = try await reading.value; Issue.record("Retired held range published") }
+            catch { #expect(error is CancellationError) }
+        }
+        try await f.admission.retireAndDrain()
+        #expect(loader.isFileClosed && !loader.hasActiveByteOperations && loader.pendingReadCount == 0)
+        #expect(acquisition.state == .released)
+        #expect(await f.storage.store.ownerPins(f.records[0].artifactID) == 1)
+        #expect(await f.storage.store.ownerReceiptCount() == 1)
+        #expect(try await f.storage.store.releaseReceiverDeliveryLease(independent))
+        #expect(!FileManager.default.fileExists(atPath: f.storage.urls[0].path))
+        f.registrationID = UUID()
+        #expect(f.producer.registerSourceOwner(replacement.admission.makeRegistration(), id: f.registrationID))
+        replacement.retire()
+        try await replacement.admission.retireAndDrain()
+    }
+
+    @Test func actualHelperReceiptCollectionFailureIsTerminalAndPreservesAnotherPin() async throws {
+        let f = try await OwnerFixture.make(hooked: true); defer { f.clean() }
+        let independent = try #require(try await f.storage.store.acquireReceiverDeliveryLease(for: f.storage.selection()))
+        let unrelated = try #require(try await f.storage.store.acquireLocalMusicPlaybackLease(
+            for: f.records[1].id, in: f.storage.library))
+        try f.authorize(); _ = try await f.prepare()
+        try await f.storage.store.removeLocalMusic(f.records[0].id, in: f.storage.library)
+        try await f.storage.store.removeLocalMusic(f.records[1].id, in: f.storage.library)
+        f.storage.writer.reject(true)
+        do { try await f.storage.store.releasePlaybackLease(unrelated.id); Issue.record("Writer failure missing") } catch {}
+        await #expect(throws: ReceiverMediaDeliveryAdmissionError.retirementFailed) { try await f.admission.retireAndDrain() }
+        #expect(f.originals.first?.acquisition.state == .releaseFailed)
+        #expect(f.loaders.first?.isFileClosed == true)
+        #expect(await f.storage.store.ownerPins(f.records[0].artifactID) == 1)
+        #expect(await f.storage.store.ownerReceiptCount() == 1)
+        let attempts = f.storage.writer.attempts
+        await #expect(throws: ReceiverMediaDeliveryAdmissionError.retirementFailed) { try await f.admission.retireAndDrain() }
+        #expect(f.storage.writer.attempts == attempts)
+        #expect(await f.storage.store.ownerPins(f.records[0].artifactID) == 1)
+        f.storage.writer.reject(false)
+        #expect(try await f.storage.store.releaseReceiverDeliveryLease(independent))
+    }
+
+    @Test func ordinaryDownloadedOnlyUsesRealRetainedFileOrRefusesBeforeStreamingCallback() async throws {
+        let f = try await OwnerFixture.make(); defer { f.clean() }
+        let entry = QueueEntry(track: f.records[0].track, playbackPolicy: .downloadedOnly)
+        var streamVisits = 0
+        let lease = try #require(try await f.storage.store.acquireLocalMusicPlaybackLease(
+            for: f.records[0].id, in: f.storage.library))
+        let source = try await MacReceiverDeliverySourceOwner.resolveRetainedOrStreamed(entry,
+            retained: { .local(lease.url) }, streamed: { streamVisits += 1; throw OwnerFixtureError.streamVisited })
+        if case .local(let url) = source { #expect(url == lease.url) } else { Issue.record("Expected real local file") }
+        await #expect(throws: PlaybackSourceResolutionError.downloadedOnlyRequiresLocalFile) {
+            _ = try await MacReceiverDeliverySourceOwner.resolveRetainedOrStreamed(entry,
+                retained: { nil }, streamed: { streamVisits += 1; throw OwnerFixtureError.streamVisited })
+        }
+        #expect(streamVisits == 0)
+        let automatic = QueueEntry(track: entry.track)
+        await #expect(throws: OwnerFixtureError.streamVisited) {
+            _ = try await MacReceiverDeliverySourceOwner.resolveRetainedOrStreamed(automatic,
+                retained: { nil }, streamed: { streamVisits += 1; throw OwnerFixtureError.streamVisited })
+        }
+        #expect(streamVisits == 1)
+        try await f.storage.store.releasePlaybackLease(lease.id)
+        try await f.admission.retireAndDrain()
+    }
+}
+
+private enum OwnerFixtureError: Error { case timedOut, setup, streamVisited, writerFailure }
+
+private struct OwnerInspector: LocalMusicInspecting {
+    func inspect(_ url: URL, control: ManagedOriginalControl) async throws -> LocalMusicInspectionResult {
+        try control.check()
+        return .init(metadata: .init(title: url.lastPathComponent, artist: "Fixture artist", album: "Fixture album"),
+            sourceFormat: .init(codec: "fixture", sampleRate: 44_100, channels: 1),
+            decoder: .init(decodedFrames: 32, sampleRate: 44_100, channels: 1), duration: 1,
+            artwork: nil, lyrics: nil)
+    }
+    func embedded(_ url: URL, control: ManagedOriginalControl) async throws -> (artwork: Data?, lyrics: String?) {
+        try control.check(); return (nil, nil)
+    }
+}
+
+private final class OwnerWriter: Sendable {
+    private struct State: Sendable { var rejected = false; var attempts = 0 }
+    private let state = OSAllocatedUnfairLock(initialState: State())
+    func reject(_ value: Bool) { state.withLock { $0.rejected = value } }
+    var attempts: Int { state.withLock { $0.attempts } }
+    func write(_ bytes: Data, to url: URL) throws {
+        let rejected = state.withLock { $0.attempts += 1; return $0.rejected }
+        guard !rejected else { throw OwnerFixtureError.writerFailure }
+        try bytes.write(to: url, options: .atomic)
+    }
+}
+
+private struct OwnerStoreFixture {
+    let root: URL, store: LibraryStore, writer: OwnerWriter
+    let library: DeviceLibraryID, records: [LocalMusicRecord], urls: [URL]
+    static func make() async throws -> Self {
+        guard let parent = ProcessInfo.processInfo.environment["REVAMPED_RECEIVER_OWNER_FIXTURE_ROOT"] else {
+            throw OwnerFixtureError.setup
+        }
+        let root = URL(filePath: parent, directoryHint: .isDirectory).appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        do {
+            let writer = OwnerWriter()
+            let store = try LibraryStore(root: root.appendingPathComponent("Store"), manifestWriter: writer.write)
+            await store.installOwnerInspector()
+            let library = try await store.deviceLibrary()
+            let sources = [root.appendingPathComponent("first.fixture"), root.appendingPathComponent("second.fixture")]
+            try Data((0..<8_193).map { UInt8($0 % 251) }).write(to: sources[0])
+            try Data(repeating: 19, count: 96).write(to: sources[1])
+            let imported = try await store.importLocalMusic(sources, into: library, batchID: UUID(),
+                policy: .init(minimumFreeBytes: 0, duplicates: .keepBoth))
+            var records: [LocalMusicRecord] = [], urls: [URL] = []
+            for outcome in imported.outcomes {
+                #expect(outcome.disposition == .imported)
+                let id = try #require(outcome.recordingID)
+                let record = try #require(await store.localMusicRecord(for: id.mediaID, in: library))
+                records.append(record)
+                let lease = try #require(try await store.acquireLocalMusicPlaybackLease(for: id, in: library))
+                urls.append(lease.url); try await store.releasePlaybackLease(lease.id)
+            }
+            guard records.count == 2 else { throw OwnerFixtureError.setup }
+            return .init(root: root, store: store, writer: writer, library: library, records: records, urls: urls)
+        } catch { try? FileManager.default.removeItem(at: root); throw error }
+    }
+    func selection() throws -> ReceiverOriginalSelection {
+        .device(recording: records[0].id,
+            expectedContent: try .init(sha256: records[0].originalSHA256, bytes: records[0].bytes))
+    }
+}
+
+@MainActor private final class OwnerFixture {
+    let storage: OwnerStoreFixture
+    let initialContext: MacDeviceReceiverSourceContext
+    var context: MacDeviceReceiverSourceContext?
+    var records: [LocalMusicRecord]
+    let entries: [QueueEntry]
+    var queue: PlaybackQueue
+    let authority = UUID()
+    var sourceGeneration = UUID(), registrationID = UUID(), sequence: UInt64 = 0
+    var evidence: NetworkReceiverProducerEvidence!
+    var recordingVisits: [MediaID] = [], contextVisits = 0
+    var recordHook: (@MainActor () -> Void)?
+    var ioHook: (@Sendable (Data) throws -> Void)?
+    var originals: [ReceiverDeliveryOriginal] = []
+    var readers: [PlaybackOriginalByteReader] = []
+    var loaders: [ManagedLocalMediaLoader] = []
+    private var hookedAdmission: ReceiverMediaDeliveryAdmission?
+    lazy var owner = makeOwner()
+    var admission: ReceiverMediaDeliveryAdmission { hookedAdmission ?? owner.admission }
+    lazy var producer = NetworkReceiverProducer(authorityID: authority, canonical: { [unowned self] in
+        .init(queue: queue.snapshot, revision: queue.revision, revisionID: queue.revisionID,
+            sourceGeneration: sourceGeneration, sourceRegistrationID: registrationID,
+            isRevisionExhausted: queue.isRevisionExhausted)
+    }, issueCommand: { [unowned self] in
+        sequence += 1; return .init(sequence: sequence, operationID: UUID())
+    })
+    private init(storage: OwnerStoreFixture) {
+        self.storage = storage; records = storage.records
+        initialContext = .init(library: storage.library, presentation: UUID(), librarySession: UUID(),
+            operation: UUID(), store: ObjectIdentifier(storage.store))
+        context = initialContext
+        entries = [QueueEntry(track: storage.records[0].track),
+            QueueEntry(track: storage.records[0].track, playbackPolicy: .downloadedOnly),
+            QueueEntry(track: storage.records[1].track)]
+        queue = .init(snapshot: .init(entries: entries, currentID: entries[0].id, position: 11))
+    }
+    static func make(hooked: Bool = false) async throws -> OwnerFixture {
+        let f = OwnerFixture(storage: try await OwnerStoreFixture.make())
+        let lifetime = try NetworkReceiverLifetime(authorityID: f.authority, receiverID: UUID(),
+            routeID: UUID(), sessionID: UUID(), epoch: 1, provider: .castApplication)
+        f.evidence = .init(lifetime: lifetime, isOwned: true, statusKnown: true, statusRevision: 1,
+            capabilityRevision: UUID(), capabilities: .init(actions: [.load, .resume, .next, .pause, .stop], queue: .supported), bindings: [])
+        try f.producer.activate(f.evidence)
+        if hooked {
+            // Only the actual reader factory changes: callbacks delegate to the exact helper
+            // used by Model. This permits finite holds on genuine hash/range IO; it does not
+            // copy a resolver, create another storage reference or simulate a drain witness.
+            f.hookedAdmission = .init(metadata: { [unowned f] entry in try f.owner.metadata(for: entry) },
+                acquireOriginal: { [unowned f] value in
+                    let original = try await f.owner.acquireOriginal(for: value)
+                    if let original { f.originals.append(original) }
+                    return original
+                }, isCurrent: { [unowned f] in f.owner.isCurrent($0) },
+                openReader: { [unowned f] original in
+                    let loader = ManagedLocalMediaLoader(readCompletionHook: f.ioHook)
+                    f.loaders.append(loader)
+                    let reader = try await original.acquisition.openOriginalReader(expectedContent: original.content, loader: loader)
+                    f.readers.append(reader); return reader
+                })
+        }
+        guard f.producer.registerSourceOwner(f.admission.makeRegistration(), id: f.registrationID) else {
+            f.clean(); throw OwnerFixtureError.setup
+        }
+        return f
+    }
+    func makeOwner() -> MacReceiverDeliverySourceOwner {
+        .init(store: storage.store, context: initialContext, currentContext: { [weak self] in
+            guard let self else { return nil }; contextVisits += 1; return context
+        }, currentRecord: { [weak self] mediaID in
+            guard let self else { return nil }
+            // Observe actual record lookups, without pretending one track visit visited
+            // every duplicate occurrence. Producer owns the complete entry projection.
+            recordingVisits.append(mediaID)
+            recordHook?(); return records.first { $0.id.mediaID == mediaID }
+        }, currentEntry: { [weak self] in self?.queue.current })
+    }
+    @discardableResult func authorize() throws -> MacDeviceReceiverUseReceipt {
+        let receipt = try owner.beginCurrentUserRouteUse(for: try #require(queue.current))
+        registrationID = UUID()
+        guard producer.registerSourceOwner(admission.makeRegistration(), id: registrationID),
+              owner.isCurrentUserRouteUse(receipt) else { throw OwnerFixtureError.setup }
+        return receipt
+    }
+    func prepare(next: UUID? = nil) async throws -> NetworkReceiverPreparedCommand {
+        let original = evidence!
+        return try await producer.prepare(.load, offerNext: next) { _ in original }
+    }
+    func replacing(_ record: LocalMusicRecord, sha: String? = nil, bytes: Int64? = nil) -> LocalMusicRecord {
+        .init(id: record.id, artifactID: record.artifactID, originalSHA256: sha ?? record.originalSHA256,
+            bytes: bytes ?? record.bytes, displayFilename: record.displayFilename, metadata: record.metadata,
+            sourceFormat: record.sourceFormat, decoder: record.decoder, duration: record.duration,
+            artwork: record.artwork, embeddedLyrics: record.embeddedLyrics, addedAt: record.addedAt,
+            availability: record.availability)
+    }
+    func clean() { try? FileManager.default.removeItem(at: storage.root) }
+}
+
+// Fixture-only internal observations do not alter production Store APIs or release authority.
+private extension LibraryStore {
+    func installOwnerInspector() { localMusicInspector = OwnerInspector() }
+    func ownerReceiptCount() -> Int { receiverDeliveryReferences.count }
+    func ownerReceiptIDs() -> Set<UUID> { Set(receiverDeliveryReferences.values.map { $0.receipt.id }) }
+    func ownerAcquireSequence() -> UInt64 { receiverDeliveryNextSequence }
+    func ownerPins(_ artifact: UUID) -> Int { leases[artifact, default: 0] }
+    func holdOwnerStoreTurn(_ gate: OwnerIOGate, exhaust: Bool) throws {
+        try gate.hold(Data([1]))
+        if exhaust { receiverDeliveryNextSequence = UInt64.max }
+    }
+}
+
+// Only actual off-Main Store execution / serial FD IO is held. Every hold has a finite
+// deadline and is opened in defer. Neither entry nor cancellation certifies FD close.
+private final class OwnerIOGate: @unchecked Sendable {
+    private let condition = NSCondition()
+    private var armed = false, entered = false, released = false
+    func arm() { condition.withLock { armed = true; entered = false; released = false } }
+    func hold(_ bytes: Data) throws {
+        guard !bytes.isEmpty else { return }
+        condition.lock(); defer { condition.unlock() }
+        guard armed else { return }; armed = false; entered = true
+        let deadline = Date(timeIntervalSinceNow: 5)
+        while !released { guard condition.wait(until: deadline) else { throw OwnerFixtureError.timedOut } }
+    }
+    func open() { condition.withLock { released = true; condition.broadcast() } }
+    @MainActor func waitUntilEntered() async throws {
+        try await waitOwner { self.condition.withLock { self.entered } }
+    }
+}
+@MainActor private func waitOwner(_ ready: @MainActor () -> Bool) async throws {
+    let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+    while !ready() {
+        guard ContinuousClock.now < deadline else { throw OwnerFixtureError.timedOut }
+        try await Task.sleep(for: .milliseconds(5))
+    }
+}

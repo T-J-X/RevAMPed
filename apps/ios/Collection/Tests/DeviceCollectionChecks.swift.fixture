@@ -1,0 +1,310 @@
+import Foundation
+import Observation
+import os
+import RevAMPedDomain
+@testable import LibraryStore
+
+// Pure adapter fixtures: generated original bytes + an explicitly fictional inspector.
+// They never initialize AppModel, Plex, a native decoder, an audio session or UI.
+private struct CheckFailure: Error { let message: String }
+private func check(_ value: Bool, _ message: String) throws {
+    guard value else { throw CheckFailure(message: message) }
+}
+private func require<T>(_ value: T?, _ message: String) throws -> T {
+    guard let value else { throw CheckFailure(message: message) }
+    return value
+}
+
+private struct FictionalInspector: LocalMusicInspecting {
+    func inspect(_ url: URL, control: ManagedOriginalControl) async throws -> LocalMusicInspectionResult {
+        try control.check()
+        return .init(metadata: .init(title: url.lastPathComponent, artist: "Fixture Artist", album: "Fixture Album"),
+                     sourceFormat: .init(codec: "mock-inspector", sampleRate: 44_100, channels: 1),
+                     decoder: .init(decodedFrames: 32, sampleRate: 44_100, channels: 1),
+                     duration: 1, artwork: nil, lyrics: nil)
+    }
+    func embedded(_ url: URL, control: ManagedOriginalControl) async throws -> (artwork: Data?, lyrics: String?) {
+        try control.check(); return (nil, nil)
+    }
+}
+private extension LibraryStore {
+    func installFictionalInspector() { localMusicInspector = FictionalInspector() }
+}
+
+@MainActor private final class Gate {
+    private var entered = false
+    private var used = false
+    private var waiter: CheckedContinuation<Void, Never>?
+    private var blocked: CheckedContinuation<Void, Never>?
+    func holdOnce() async {
+        guard !used else { return }
+        used = true; entered = true; waiter?.resume(); waiter = nil
+        await withCheckedContinuation { blocked = $0 }
+    }
+    func wait() async { if !entered { await withCheckedContinuation { waiter = $0 } } }
+    func release() { blocked?.resume(); blocked = nil }
+}
+
+@MainActor private final class ReadControl { var holdsRead = false }
+
+private struct Fixture {
+    let root: URL
+    let store: LibraryStore
+    let library: DeviceLibraryID
+    let records: [LocalMusicRecord]
+    let denyWriter: OSAllocatedUnfairLock<Bool>
+    var tracks: [Track] { records.map(\.track) }
+    func bytes() throws -> Data { try Data(contentsOf: root.appendingPathComponent("library-v1.json")) }
+    static func make() async throws -> Self {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("RevAMPed-device-adapter-fixture-\(UUID())")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let deny = OSAllocatedUnfairLock(initialState: false)
+        let store = try LibraryStore(root: root, manifestWriter: { data, url in
+            if deny.withLock({ $0 }) { throw LibraryStoreError.invalidManifest }
+            try data.write(to: url, options: .atomic)
+        })
+        await store.installFictionalInspector()
+        let library = try await store.deviceLibrary()
+        let urls = try [UInt8(11), 23].map { marker in
+            let url = root.appendingPathComponent("generated-\(marker).fixture-audio")
+            try Data(repeating: marker, count: 128).write(to: url)
+            return url
+        }
+        let batch = try await store.importLocalMusic(urls, into: library, batchID: UUID(), policy: .init(minimumFreeBytes: 0))
+        try check(batch.outcomes.allSatisfy { $0.recordingID != nil }, "Generated fixture originals must be imported")
+        let records = await store.localMusic(in: library).sorted { $0.displayFilename < $1.displayFilename }
+        try check(records.count == 2, "Fixture registry count")
+        return .init(root: root, store: store, library: library, records: records, denyWriter: deny)
+    }
+    func clean() { try? FileManager.default.removeItem(at: root) }
+}
+
+@main @MainActor
+private struct DeviceCollectionChecks {
+    static func main() async throws {
+        guard ProcessInfo.processInfo.environment["REVAMPED_DEVICE_ADAPTER_FIXTURE_EXECUTION"] == "1" else {
+            throw CheckFailure(message: "Explicit pure-fixture execution flag required")
+        }
+        try await crudAndReopen()
+        try await writerFailures()
+        try await selectionAdmission()
+        try await readABA()
+        try await refreshDuringEdit()
+        try await departingDurableResult()
+        try await backupRevalidation()
+        try await unavailableAndCancellation()
+        try await cancelledReadPublication(fails: false)
+        try await cancelledReadPublication(fails: true)
+        print("PASS 10 actual device adapter fixtures; mock inspector/temp store; no native decode/output/UI/network")
+    }
+
+    static func crudAndReopen() async throws {
+        let f = try await Fixture.make(); defer { f.clean() }
+        let adapter = DeviceCollectionModel(store: f.store)
+        await adapter.activate(library: f.library, records: f.records)
+        let session = adapter.librarySessionID
+        let queue = await f.store.localMusicQueue(in: f.library)
+        try check(!(await adapter.undo(.init(libraryID: f.library, rawValue: UUID()), expectedSessionID: session)), "No undo action without history")
+        let p = try require(await adapter.createFromQueue([f.tracks[0], f.tracks[0], f.tracks[1]], title: "  Canonical  ", expectedSessionID: session), "Create queue repeats")
+        try check(p.title == "Canonical" && Set(p.entries.map(\.id)).count == 3, "Unique occurrence identity")
+        try check(p.entries.map(\.recordingID) == [f.records[0].id, f.records[0].id, f.records[1].id], "Exact incoming multiplicity/order")
+        let snapshot = try require(await adapter.snapshot(p.id, expectedSessionID: session), "Canonical rows")
+        try check(snapshot.entries.map(\.id) == p.entries.map(\.id), "Snapshot canonical row IDs")
+        try check(await adapter.append([f.tracks[1], f.tracks[1]], to: p.id, expectedSessionID: session), "Append repeats")
+        let appended = try require(adapter.playlist(p.id), "Appended playlist")
+        let ids = appended.entries.map(\.id)
+        try check(await adapter.move([ids[4], ids[0]], in: p.id, after: ids[2], expectedSessionID: session), "Move selected occurrences")
+        try check(adapter.playlist(p.id)?.entries.map(\.id) == [ids[1], ids[2], ids[0], ids[4], ids[3]], "Move canonical order, not Set order")
+        try check(await adapter.remove([ids[1]], from: p.id, expectedSessionID: session), "Remove one duplicate")
+        let priorDelete = try require(adapter.playlist(p.id), "Prior delete")
+        try check(await adapter.delete(p.id, expectedSessionID: session), "Delete metadata only")
+        try check(adapter.playlist(p.id) == nil && adapter.undoablePlaylistIDs.contains(p.id), "Deleted playlist remains undoable")
+        try check(await adapter.undo(p.id, expectedSessionID: session), "Undo deletion")
+        try check(adapter.playlist(p.id) == priorDelete, "Exact delete undo")
+        let reopened = try LibraryStore(root: f.root)
+        let second = DeviceCollectionModel(store: reopened)
+        await second.activate(library: f.library, records: f.records)
+        try check(second.playlist(p.id) == priorDelete && second.journal == adapter.journal, "Durable reopen")
+        try check(await f.store.localMusicQueue(in: f.library) == queue, "Curation must not change queue")
+        try check(await f.store.localMusic(in: f.library) == f.records.sorted { $0.addedAt > $1.addedAt }, "Curation must not remove originals")
+        print("PASS canonical duplicates/CRUD/undo/reopen/queue isolation")
+    }
+
+    static func writerFailures() async throws {
+        let f = try await Fixture.make(); defer { f.clean() }
+        let adapter = DeviceCollectionModel(store: f.store)
+        await adapter.activate(library: f.library, records: f.records)
+        let p = try require(await adapter.create(title: "Protected", tracks: f.tracks), "Base")
+        let backup = try require(await adapter.export(p.id), "Backup")
+        let bytes = try f.bytes(), playlists = adapter.playlists, journal = adapter.journal
+        let lastEdited = adapter.lastEditedPlaylistID
+        f.denyWriter.withLock { $0 = true }
+        try check(await adapter.create(title: "Denied", tracks: f.tracks) == nil, "Create failure")
+        try check(!(await adapter.append(f.tracks, to: p.id)), "Append failure")
+        try check(!(await adapter.rename(p.id, title: "Denied")), "Rename failure")
+        try check(!(await adapter.remove([p.entries[0].id], from: p.id)), "Remove failure")
+        try check(!(await adapter.delete(p.id)), "Delete failure")
+        try check(!(await adapter.undo(p.id)), "Undo failure")
+        try check(await adapter.importBackup(backup) == nil, "Import failure")
+        try check(try f.bytes() == bytes && adapter.playlists == playlists && adapter.journal == journal, "Writer failure preserves durable bytes and visible state")
+        try check(!adapter.isWorking && adapter.canEdit && adapter.error != nil && adapter.lastEditedPlaylistID == lastEdited, "Failure stays retryable; no false edited result")
+        f.denyWriter.withLock { $0 = false }
+        try check(await adapter.rename(p.id, title: "Recovered"), "Retry after writer recovery")
+        print("PASS seven writer failures preserve state and retry")
+    }
+
+    static func selectionAdmission() async throws {
+        let f = try await Fixture.make(); defer { f.clean() }
+        let adapter = DeviceCollectionModel(store: f.store)
+        await adapter.activate(library: f.library, records: f.records)
+        let stale = adapter.librarySessionID
+        adapter.deactivate()
+        await adapter.activate(library: f.library, records: f.records)
+        let bytes = try f.bytes()
+        try check(await adapter.create(title: "Stale", tracks: f.tracks, expectedSessionID: stale) == nil, "Stale sheet rejects admission")
+        let unknown = Track(id: LocalMusicID(libraryID: f.library, rawValue: UUID()).mediaID, title: "Negative unknown", artist: "Fixture", album: "Fixture")
+        let foreign = Track(id: LocalMusicID(libraryID: .init(rawValue: UUID()), rawValue: UUID()).mediaID, title: "Negative foreign", artist: "Fixture", album: "Fixture")
+        for rejected in [unknown, foreign] {
+            try check(await adapter.create(title: "Mixed", tracks: [f.tracks[0], rejected, f.tracks[0]]) == nil, "Whole selection rejected")
+            try check(!adapter.isWorking && adapter.canEdit, "Rejected selection releases operation admission")
+        }
+        try check(try f.bytes() == bytes && adapter.playlists.isEmpty, "No partial selection commit")
+        let p = try require(await adapter.create(title: "Empty"), "Create empty")
+        let prior = try f.bytes()
+        try check(!(await adapter.append([f.tracks[0], unknown], to: p.id)), "Append whole selection rejected")
+        try check(try f.bytes() == prior && adapter.playlist(p.id)?.entries.isEmpty == true, "Append preserves draft destination")
+        print("PASS stale session/mixed/missing whole-selection admission")
+    }
+
+    static func readABA() async throws {
+        let f = try await Fixture.make(); defer { f.clean() }
+        _ = try await f.store.createDevicePlaylist(title: "A", recordings: [f.records[0].id], in: f.library)
+        let gate = Gate()
+        let adapter = DeviceCollectionModel(store: f.store, checkpoint: { if $0 == .beforeRead { await gate.holdOnce() } })
+        let old = Task { await adapter.activate(library: f.library, records: f.records) }
+        await gate.wait()
+        let oldSession = adapter.librarySessionID
+        adapter.deactivate()
+        try check(adapter.libraryID == nil && adapter.playlists.isEmpty && !adapter.isLoading && !adapter.isWorking, "Synchronous privacy clear before read returns")
+        await adapter.activate(library: .init(rawValue: UUID()), records: [])
+        try check(!adapter.canEdit && adapter.playlists.isEmpty, "Unregistered other library rejected")
+        await adapter.activate(library: f.library, records: f.records)
+        let newSession = adapter.librarySessionID, current = adapter.playlists
+        gate.release(); await old.value
+        try check(newSession != oldSession && adapter.librarySessionID == newSession && adapter.playlists == current && adapter.canEdit, "A-other-A rejects old read publication")
+        print("PASS synchronous deactivate/read suspension/ABA")
+    }
+
+    static func refreshDuringEdit() async throws {
+        let f = try await Fixture.make(); defer { f.clean() }
+        let gate = Gate()
+        let adapter = DeviceCollectionModel(store: f.store, checkpoint: { if $0 == .afterWrite { await gate.holdOnce() } })
+        await adapter.activate(library: f.library, records: f.records)
+        let session = adapter.librarySessionID
+        let edit = Task { await adapter.create(title: "Accepted", tracks: [f.tracks[0], f.tracks[0]], expectedSessionID: session) }
+        await gate.wait()
+        await adapter.refresh(records: f.records)
+        try check(adapter.librarySessionID == session && adapter.isWorking, "Refresh preserves admitted edit")
+        try check(await adapter.create(title: "Concurrent") == nil, "Simultaneous operation rejected")
+        gate.release()
+        let p = try require(await edit.value, "Accepted edit result")
+        try check(adapter.playlist(p.id) == p && adapter.lastEditedPlaylistID == p.id && !adapter.isWorking && adapter.canEdit, "Deferred refresh preserves edited canonical result")
+        print("PASS same-library refresh/admitted edit/serialization")
+    }
+
+    static func departingDurableResult() async throws {
+        let f = try await Fixture.make(); defer { f.clean() }
+        let gate = Gate()
+        let adapter = DeviceCollectionModel(store: f.store, checkpoint: { if $0 == .afterWrite { await gate.holdOnce() } })
+        await adapter.activate(library: f.library, records: f.records)
+        let session = adapter.librarySessionID
+        let edit = Task { await adapter.create(title: "Durable departing edit", tracks: f.tracks, expectedSessionID: session) }
+        await gate.wait()
+        adapter.deactivate()
+        try check(adapter.playlists.isEmpty && adapter.journal.isEmpty && adapter.lastEditedPlaylistID == nil && !adapter.isWorking, "Departure clears private presentation synchronously")
+        await adapter.activate(library: .init(rawValue: UUID()), records: [])
+        await adapter.activate(library: f.library, records: f.records)
+        let current = adapter.playlists, returnedSession = adapter.librarySessionID
+        try check(current.count == 1, "An admitted durable edit survives source departure")
+        gate.release()
+        try check(await edit.value == nil, "Late departing mutation does not acknowledge new session")
+        try check(adapter.playlists == current && adapter.librarySessionID == returnedSession && adapter.lastEditedPlaylistID == nil && adapter.canEdit, "Late callback cannot set returned-session edited ID or flags")
+        print("PASS delayed durable callback fenced without cancelling commit")
+    }
+
+    static func backupRevalidation() async throws {
+        let f = try await Fixture.make(); defer { f.clean() }
+        let adapter = DeviceCollectionModel(store: f.store)
+        await adapter.activate(library: f.library, records: f.records)
+        let session = adapter.librarySessionID
+        let p = try require(await adapter.create(title: "Backup", tracks: [f.tracks[0], f.tracks[1], f.tracks[0]]), "Backup source")
+        let data = try require(await adapter.export(p.id, expectedSessionID: session), "Original backup bytes")
+        let preview = try require(await adapter.previewImport(data, expectedSessionID: session), "Preview genuine backup")
+        try check(preview.matchedCount == 3 && preview.rows.map(\.sourceRecordingID) == p.entries.map(\.recordingID), "Ordered preview repeats")
+        let imported = try require(await adapter.importBackup(data, title: "Restored", expectedSessionID: session), "Original-byte import")
+        try check(imported.id != p.id && imported.entries.map(\.recordingID) == p.entries.map(\.recordingID) && Set(imported.entries.map(\.id)).isDisjoint(with: Set(p.entries.map(\.id))), "Fresh identity/exact order on restore")
+        try await f.store.removeLocalMusic(f.records[1].id, in: f.library)
+        let bytes = try f.bytes(), prior = adapter.playlists
+        try check(await adapter.importBackup(data, expectedSessionID: session) == nil, "Preview cannot authorize removed recording at later admission")
+        try check(try f.bytes() == bytes && adapter.playlists == prior, "Unresolved restore is atomic")
+        let unresolved = try require(await adapter.previewImport(data, expectedSessionID: session), "Unresolved genuine preview")
+        try check(unresolved.rows[1].unresolvedReason == .removedRecording && unresolved.unresolvedCount == 1, "Unresolved row remains in authored position")
+        try check(await adapter.previewImport(Data(repeating: 32, count: 5_242_881)) == nil, "Backup bound")
+        try check(await adapter.previewImport(Data("{}".utf8)) == nil, "Malformed backup")
+        await adapter.refresh(records: await f.store.localMusic(in: f.library))
+        try check(adapter.error == nil && adapter.librarySessionID == session, "Explicit refresh clears old read error without changing session")
+        adapter.deactivate(); await adapter.activate(library: f.library, records: await f.store.localMusic(in: f.library))
+        let staleExport = await adapter.export(p.id, expectedSessionID: session)
+        let stalePreview = await adapter.previewImport(data, expectedSessionID: session)
+        let staleImport = await adapter.importBackup(data, expectedSessionID: session)
+        try check(staleExport == nil && stalePreview == nil && staleImport == nil, "Chooser session bound across ABA")
+        print("PASS backup bounds/repeats/fresh IDs/current-original revalidation")
+    }
+
+    static func unavailableAndCancellation() async throws {
+        let unavailable = DeviceCollectionModel(store: nil)
+        await unavailable.activate(library: .init(rawValue: UUID()), records: [])
+        try check(!unavailable.canEdit && unavailable.error != nil && unavailable.playlists.isEmpty, "Unavailable storage explained")
+        let f = try await Fixture.make(); defer { f.clean() }
+        let adapter = DeviceCollectionModel(store: f.store)
+        await adapter.activate(library: f.library, records: f.records)
+        let bytes = try f.bytes()
+        let cancelled = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return await adapter.create(title: "Cancelled", tracks: f.tracks)
+        }
+        try check(await cancelled.value == nil && !adapter.isWorking && adapter.error == nil && (try f.bytes()) == bytes, "Pre-admission cancellation is quiet/no mutation")
+        print("PASS unavailable store/pre-admission cancellation")
+    }
+
+    static func cancelledReadPublication(fails: Bool) async throws {
+        let f = try await Fixture.make(); defer { f.clean() }
+        let gate = Gate()
+        let control = ReadControl()
+        let adapter = DeviceCollectionModel(store: f.store, readCheckpoint: { store, library in
+            guard control.holdsRead else { return }
+            if fails {
+                // A genuine Store scope failure, held until cancellation; no fabricated error text.
+                let foreign = DeviceLibraryID(rawValue: UUID())
+                do { _ = try await store.devicePlaylists(in: foreign) }
+                catch { await gate.holdOnce(); throw error }
+                throw CheckFailure(message: "The actual Store must reject an unregistered scope")
+            }
+            try check(await store.validateDeviceLibrary(library), "Actual selected registry still valid")
+            await gate.holdOnce()
+        })
+        await adapter.activate(library: f.library, records: f.records)
+        let session = adapter.librarySessionID
+        let prior = adapter.playlists, journal = adapter.journal
+        _ = try await f.store.createDevicePlaylist(title: "Unpublished read", recordings: [f.records[0].id], in: f.library)
+        control.holdsRead = true
+        let read = Task { await adapter.refresh(records: f.records) }
+        await gate.wait()
+        read.cancel(); gate.release(); await read.value
+        try check(adapter.librarySessionID == session && adapter.playlists == prior && adapter.journal == journal && adapter.error == nil && adapter.canEdit && !adapter.isLoading, "Cancelled same-session success/error cannot publish state or revoke current capability")
+        control.holdsRead = false
+        await adapter.refresh(records: f.records)
+        try check(adapter.playlists.count == 1 && adapter.error == nil && adapter.canEdit, "Explicit later refresh recovers genuine current state")
+        print(fails ? "PASS cancelled held actual Store error fenced" : "PASS cancelled held actual Store success fenced")
+    }
+}

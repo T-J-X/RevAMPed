@@ -1,0 +1,710 @@
+import Foundation
+import Synchronization
+import RevAMPedDomain
+@testable import LibraryStore
+@testable import PlexKit
+@testable import ArtworkKit
+import PlaybackKit
+import UIKit
+
+private enum PlaylistFixtureFailure: Error { case invariant(String), boundary, injectedWrite }
+private func playlistRequire(_ value: Bool, _ label: String) throws {
+    guard value else { throw PlaylistFixtureFailure.invariant(label) }
+}
+
+/// Gates deliberately ignore cancellation: the actual producer must wait for physical settlement.
+private final class PlaylistGate: Sendable {
+    private struct State { var entered = false; var released = false; var waiters: [CheckedContinuation<Void, Never>] = [] }
+    private let state = Mutex(State())
+    var entered: Bool { state.withLock { $0.entered } }
+    func wait() async {
+        await withCheckedContinuation { continuation in
+            let released = state.withLock { value in
+                value.entered = true
+                if value.released { return true }
+                value.waiters.append(continuation)
+                return false
+            }
+            if released { continuation.resume() }
+        }
+    }
+    func release() {
+        let waiters = state.withLock { value in
+            value.released = true
+            let waiters = value.waiters; value.waiters = []
+            return waiters
+        }
+        for waiter in waiters { waiter.resume() }
+    }
+}
+
+private final class PlaylistCredentials: CredentialStore {
+    private let bytes: Mutex<Data?>
+    init() throws {
+        bytes = Mutex(try JSONEncoder().encode(DeviceCredentials(clientID: "playlist-model-fixture", keyID: "fixture-key",
+            privateKey: Data(repeating: 0, count: 32), accountID: "fixture-bootstrap",
+            accountToken: "fictional-bootstrap-grant", tokenExpiresAt: .distantFuture)))
+    }
+    func read() throws -> Data? { bytes.withLock { $0 } }
+    func write(_ value: Data) throws { bytes.withLock { $0 = value } }
+    func remove() throws { bytes.withLock { $0 = nil } }
+}
+
+private final class PlaylistWriter: Sendable {
+    private struct State { var rejectNext = false; var removalID: String?; var removalCommitted = false; var rejected: Data? }
+    private let state = Mutex(State())
+    var rejected: Data? { state.withLock { $0.rejected } }
+    func failNext() { state.withLock { $0.rejectNext = true } }
+    func failCollector(afterRemoving id: String) { state.withLock { $0.removalID = id; $0.removalCommitted = false } }
+    func write(_ data: Data, to url: URL) throws {
+        let document = try JSONDecoder().decode(StoreManifest.self, from: data)
+        let reject = state.withLock { value in
+            if value.rejectNext { value.rejectNext = false; value.rejected = data; return true }
+            if let id = value.removalID, !document.collections.contains(where: { $0.id == id }) {
+                if value.removalCommitted { value.removalID = nil; value.rejected = data; return true }
+                value.removalCommitted = true
+            }
+            return false
+        }
+        if reject { throw PlaylistFixtureFailure.injectedWrite }
+        try data.write(to: url, options: .atomic)
+    }
+}
+
+private actor PlaylistTransport: PlexTransport {
+    enum Membership: Equatable, Sendable { case normal, changedTotal, duplicateID, malformed, deniedLast, empty }
+    private var membership: Membership = .normal
+    private var selectedPerson = "2"
+    private var metadataGates: [String: PlaylistGate] = [:]
+    private(set) var paths: [String] = []
+    private(set) var mediaMetadataKeys: [String] = []
+    private(set) var unexpected = 0
+    private(set) var playlistReads = 0
+    func setMembership(_ value: Membership) { membership = value }
+    func gateMetadata(_ key: String, gate: PlaylistGate) { metadataGates[key] = gate }
+    func send(_ request: URLRequest, maximumBytes: Int) async throws -> HTTPResult {
+        guard let url = request.url, ["plex.tv", "clients.plex.tv", "music.example.test"].contains(url.host ?? ""), paths.count < 512 else {
+            unexpected += 1; throw PlaylistFixtureFailure.boundary
+        }
+        paths.append(url.path)
+        var status = 200
+        let wire: String
+        switch url.path {
+        case "/api/home/users":
+            wire = #"<MediaContainer size="2"><User id="2" title="Fixture person A" protected="0" admin="0" restricted="0"/><User id="3" title="Fixture person B" protected="0" admin="0" restricted="0"/></MediaContainer>"#
+        case "/api/home/users/2/switch", "/api/home/users/3/switch":
+            guard request.httpMethod == "POST", url.query == nil else { throw PlaylistFixtureFailure.boundary }
+            selectedPerson = url.path.contains("/3/") ? "3" : "2"; status = 201
+            wire = "<user id=\"\(selectedPerson)\" authenticationToken=\"fictional-profile-grant\"/>"
+        case "/api/v2/user": wire = "{\"id\":\"\(selectedPerson)\",\"title\":\"Fixture person\"}"
+        case "/api/v2/resources":
+            wire = #"[{"clientIdentifier":"fixture-server","name":"Fixture music","provides":"server","accessToken":"fictional-server-grant","connections":[{"uri":"https://music.example.test:32400","local":true,"relay":false}]}]"#
+        case "/identity": wire = #"{"MediaContainer":{"machineIdentifier":"fixture-server","version":"fixture-only"}}"#
+        case "/library/sections":
+            wire = #"{"MediaContainer":{"size":2,"Directory":[{"key":"7","type":"artist","title":"Fixture section A"},{"key":"8","type":"artist","title":"Fixture section B"}]}}"#
+        case "/library/sections/7/all", "/library/sections/8/all":
+            let section = url.path.contains("/8/") ? "8" : "7"
+            wire = Self.page([Self.row("A", section: section), Self.row("C", section: section)], start: 0, total: 2)
+        case "/playlists":
+            wire = #"{"MediaContainer":{"size":1,"Metadata":[{"ratingKey":"90","title":"Fixture repeated playlist","leafCount":4}]}}"#
+        case "/playlists/90/items":
+            playlistReads += 1
+            let start = Int(request.value(forHTTPHeaderField: "X-Plex-Container-Start") ?? "0") ?? -1
+            switch membership {
+            case .empty: wire = Self.page([], start: 0, total: 0)
+            case .normal, .changedTotal, .duplicateID, .malformed, .deniedLast:
+                if start == 0 {
+                    wire = Self.page([Self.row("A", occurrence: "101"), Self.row("A", occurrence: "102")], start: 0, total: 4)
+                } else {
+                    if membership == .deniedLast { throw URLError(.timedOut) }
+                    let first = membership == .malformed ? "{\"playlistItemID\":\"103\"}" : Self.row("B", section: "8", occurrence: membership == .duplicateID ? "101" : "103")
+                    wire = Self.page([first, Self.row("M", occurrence: "104", playable: false)], start: 2, total: membership == .changedTotal ? 5 : 4)
+                }
+            }
+        case "/library/metadata/A", "/library/metadata/B", "/library/metadata/C":
+            let key = url.lastPathComponent
+            mediaMetadataKeys.append(key)
+            await metadataGates[key]?.wait()
+            wire = Self.page([Self.row(key, section: key == "B" ? "8" : "7")], start: 0, total: 1)
+        default:
+            // No media bytes, image download, progress, transcode or real HTTP are permitted.
+            unexpected += 1; throw PlaylistFixtureFailure.boundary
+        }
+        let data = Data(wire.utf8)
+        guard data.count <= maximumBytes else { throw PlaylistFixtureFailure.boundary }
+        return .init(data: data, status: status, headers: [:])
+    }
+    static func page(_ rows: [String], start: Int, total: Int) -> String {
+        "{\"MediaContainer\":{\"offset\":\(start),\"size\":\(rows.count),\"totalSize\":\(total),\"Metadata\":[\(rows.joined(separator: ","))]}}"
+    }
+    static func row(_ key: String, section: String = "7", occurrence: String? = nil, playable: Bool = true) -> String {
+        let media = playable ? ",\"Media\":[{\"audioCodec\":\"pcm\",\"container\":\"wav\",\"Part\":[{\"id\":\"part-\(key)\",\"key\":\"/library/parts/\(key)/file.wav\",\"size\":8864}]}]" : ""
+        return "{\"ratingKey\":\"\(key)\",\"librarySectionID\":\"\(section)\",\"title\":\"Fixture track \(key)\",\"grandparentTitle\":\"Fixture artist\",\"parentTitle\":\"Fixture album\"\(media)\(occurrence.map { ",\"playlistItemID\":\"\($0)\"" } ?? "")}"
+    }
+}
+
+private actor PlaylistAcquisition {
+    private var transferGates: [String: PlaylistGate] = [:]
+    private var metadataGates: [String: PlaylistGate] = [:]
+    private(set) var calls: [MediaID] = []
+    private(set) var transfers: [MediaID] = []
+    private(set) var inspections: [MediaID] = []
+    let root: URL
+    init(root: URL) { self.root = root }
+    func gateTransfer(_ key: String, gate: PlaylistGate) { transferGates[key] = gate }
+    func gateInspection(_ key: String, gate: PlaylistGate) { metadataGates[key] = gate }
+    func acquire(store: LibraryStore, track: Track, part: MediaPart, request: AuthorizedRequest,
+                 retention: String, progress: (@Sendable (Int64, Int64?) -> Void)?) async throws -> OfflineTrack {
+        calls.append(track.id)
+        let transferGate = transferGates[track.id.key], inspectionGate = metadataGates[track.id.key], root = root
+        return try await store.downloadOriginal(track: track, part: part, request: request, retentionID: retention,
+            maximumBytes: 1_048_576, minimumFreeBytes: 2_147_483_648, progress: progress,
+            transfer: { request, _, _, callback in
+                await self.didTransfer(track.id)
+                await transferGate?.wait()
+                let input = root.appending(path: "owned-transfer-\(UUID().uuidString).wav")
+                let data = playlistWave()
+                try data.write(to: input, options: .withoutOverwriting)
+                callback?(Int64(data.count), Int64(data.count))
+                guard let response = HTTPURLResponse(url: request.url, statusCode: 200, httpVersion: "HTTP/1.1",
+                    headerFields: ["Content-Length": String(data.count), "Content-Encoding": "identity"]) else { throw PlaylistFixtureFailure.boundary }
+                return (input, response)
+            }, metadataInspector: { url in
+                await self.didInspect(track.id)
+                await inspectionGate?.wait()
+                return try await LibraryStore.inspectManagedOriginalMetadata(url)
+            })
+    }
+    private func didTransfer(_ id: MediaID) { transfers.append(id) }
+    private func didInspect(_ id: MediaID) { inspections.append(id) }
+}
+
+private func playlistWave() -> Data {
+    let frames: UInt32 = 4_410
+    var data = Data()
+    func text(_ value: String) { data.append(contentsOf: value.utf8) }
+    func little<T: FixedWidthInteger>(_ value: T) { var number = value.littleEndian; withUnsafeBytes(of: &number) { data.append(contentsOf: $0) } }
+    text("RIFF"); little(UInt32(36) + frames * 2); text("WAVEfmt "); little(UInt32(16))
+    little(UInt16(1)); little(UInt16(1)); little(UInt32(44_100)); little(UInt32(88_200)); little(UInt16(2)); little(UInt16(16))
+    text("data"); little(frames * 2)
+    for frame in 0..<frames { little(Int16(sin(Double(frame) * 2 * .pi * 440 / 44_100) * 4_000)) }
+    return data
+}
+
+@MainActor private final class PlaylistFixture {
+    let root: URL
+    let suite: String
+    let defaults: UserDefaults
+    let writer = PlaylistWriter()
+    let credentials: PlaylistCredentials
+    let transport = PlaylistTransport()
+    let acquisition: PlaylistAcquisition
+    let client: PlexClient
+    let store: LibraryStore
+    let model: AppModel
+    private var audioCounter: @MainActor () -> Int = { 0 }
+    private var lifetimes: [Task<Void, Never>] = []
+    private var gates: [PlaylistGate] = []
+    private var leases: Set<UUID> = []
+    var queueBaseline: QueueSnapshot?
+    var actualAudioAdmissions: Int { audioCounter() }
+
+    init(root: URL, suite: String) throws {
+        self.root = root; self.suite = suite
+        guard let defaults = UserDefaults(suiteName: suite), defaults.persistentDomain(forName: suite) == nil else { throw PlaylistFixtureFailure.boundary }
+        self.defaults = defaults
+        credentials = try PlaylistCredentials()
+        acquisition = PlaylistAcquisition(root: root)
+        client = PlexClient(transport: transport, credentialStore: credentials)
+        let writer = writer
+        store = try LibraryStore(root: root.appending(path: "Library"), manifestWriter: { data, url in try writer.write(data, to: url) })
+        var audioCount = 0
+        let acquisition = acquisition
+        model = AppModel(preferences: defaults, plex: client, storageRoot: root, libraryStore: store,
+            audioSessionAdmission: { audioCount += 1; return false },
+            originalAcquisition: { store, track, part, request, reason, progress in
+                try await acquisition.acquire(store: store, track: track, part: part, request: request, retention: reason, progress: progress)
+            })
+        audioCounter = { audioCount }
+    }
+    func setup(_ model: AppModel? = nil) async throws {
+        let model = model ?? self.model
+        await model.restore()
+        guard let member = model.homeMembers.first(where: { $0.id == "2" && !$0.isProtected }) else { throw PlaylistFixtureFailure.boundary }
+        await model.unlockHomeProfile(member, pin: nil)
+        guard let server = model.servers.first else { throw PlaylistFixtureFailure.boundary }
+        if model.selectedServer == nil { await model.chooseServer(server) }
+        guard let library = model.libraries.first(where: { $0.id == "7" }) else { throw PlaylistFixtureFailure.boundary }
+        if model.selectedLibrary?.id != library.id { await model.chooseLibrary(library) }
+        try playlistRequire(model.canUseSelectedLibrary && model.downloadsContext != nil && !model.playlists.isEmpty, "genuine public Home/server/section setup")
+        if model === self.model {
+            guard let track = model.tracks.first else { throw PlaylistFixtureFailure.boundary }
+            let a = QueueEntry(track: track, playbackPolicy: .downloadedOnly), b = QueueEntry(track: track, playbackPolicy: .automatic)
+            let queue = QueueSnapshot(entries: [a, b], currentID: b.id, position: 0.04)
+            model.playback.restore(queue) { _ in throw MusicError.unsupportedMedia }
+            try await store.saveQueue(queue, account: "2")
+            await model.persistQueue()
+            queueBaseline = queue
+        }
+    }
+    var playlist: MusicPlaylist { model.playlists.first! }
+    var context: AppModel.DownloadsContext { model.downloadsContext! }
+    func capture() async { await model.captureDownloadedPlaylist(playlist, context: context) }
+    func saved() async throws -> [DownloadedPlaylistSnapshot] { try await store.downloadedPlaylistSnapshots(account: "2") }
+    func checkQueue() async throws {
+        let persisted = await store.queue(account: "2")
+        try playlistRequire(model.playback.snapshot == queueBaseline && persisted == queueBaseline && actualAudioAdmissions == 0,
+            "producer preserves durable queue, occurrence IDs, policy and paused position; zero audio admission")
+        try playlistRequire(await transport.unexpected == 0, "scripted transport has no unexpected/HTTP route")
+    }
+    func seedA(reason: String) async throws -> OfflineTrack {
+        let track = model.tracks.first { $0.id.key == "A" }!
+        let input = root.appending(path: "seed-\(UUID().uuidString).wav")
+        try playlistWave().write(to: input, options: .withoutOverwriting)
+        return try await store.importOriginalFile(input, track: track, part: track.parts[0], retentionID: reason)
+    }
+    func keep(_ task: Task<Void, Never>, gate: PlaylistGate) {
+        lifetimes.append(task); gates.append(gate)
+    }
+    func keepLease(_ id: UUID) { leases.insert(id) }
+    func releaseLease(_ id: UUID) async throws { try await store.releasePlaybackLease(id); leases.remove(id) }
+    func drain() async {
+        for gate in gates { gate.release() }
+        for task in lifetimes { task.cancel() }
+        for task in lifetimes { await task.value }
+        for id in leases { try? await store.releasePlaybackLease(id) }
+        leases = []; lifetimes = []; gates = []
+    }
+}
+
+@MainActor private func playlistWait(_ label: String, until condition: @MainActor () async -> Bool) async throws {
+    let deadline = ContinuousClock.now + .seconds(3)
+    while !(await condition()) {
+        guard ContinuousClock.now < deadline else { throw PlaylistFixtureFailure.invariant("gate deadline: " + label) }
+        try await Task.sleep(for: .milliseconds(5))
+    }
+}
+
+@MainActor enum DownloadedPlaylistModelChecks {
+    static let cases = ["complete", "pagination", "publication", "sharing", "requestCancellation", "transactionCancellation", "nextItem", "contextABA", "removalFailures", "projection"]
+    static func run() async throws {
+        guard ProcessInfo.processInfo.environment["REVAMPED_APP_MODEL_FIXTURE_EXECUTION"] == "1",
+              ProcessInfo.processInfo.environment["REVAMPED_DOWNLOADED_PLAYLIST_FIXTURE_EXECUTION"] == "1" else {
+            throw PlaylistFixtureFailure.boundary
+        }
+        // Admission before defaults/Store/model constructors, including their failure paths.
+        guard let admitted = ProcessInfo.processInfo.environment["REVAMPED_APP_MODEL_TMP_ROOT"],
+              let tmp = ProcessInfo.processInfo.environment["TMPDIR"],
+              URL(fileURLWithPath: admitted).standardizedFileURL == URL(fileURLWithPath: tmp).standardizedFileURL,
+              FileManager.default.temporaryDirectory.resolvingSymlinksInPath() == URL(fileURLWithPath: admitted).resolvingSymlinksInPath(),
+              URL(fileURLWithPath: admitted).isFileURL,
+              try URL(fileURLWithPath: admitted).resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]).isDirectory == true,
+              try URL(fileURLWithPath: admitted).resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink != true else {
+            throw PlaylistFixtureFailure.boundary
+        }
+        let requested = ProcessInfo.processInfo.environment["REVAMPED_DOWNLOADED_PLAYLIST_CASE"]
+        try playlistRequire(requested == nil || cases.contains(requested!), "exact named fixture case")
+        for name in cases where requested == nil || requested == name {
+            try await runCase(name)
+            print("PASS: actual downloaded-playlist model case \(name)")
+        }
+    }
+
+    private static func withFixture(_ body: @MainActor (PlaylistFixture) async throws -> Void) async throws {
+        let run = UUID().uuidString
+        let root = FileManager.default.temporaryDirectory.appending(path: "revamped-playlist-model-" + run)
+        let suite = "dev.revamped.playlist.model.fixture." + run
+        try playlistRequire(!FileManager.default.fileExists(atPath: root.path), "exclusive synthetic root")
+        // Installed before ALL failable constructors. Preserves the original thrown error.
+        var cleaned = false
+        defer {
+            if !cleaned {
+                UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite)
+                try? FileManager.default.removeItem(at: root)
+            }
+        }
+        let fixture = try PlaylistFixture(root: root, suite: suite)
+        do {
+            try await fixture.setup()
+            try await body(fixture)
+        }
+        catch {
+            await fixture.drain()
+            throw error
+        }
+        await fixture.drain()
+        fixture.defaults.removePersistentDomain(forName: suite)
+        try FileManager.default.removeItem(at: root)
+        try playlistRequire(fixture.defaults.persistentDomain(forName: suite) == nil && !FileManager.default.fileExists(atPath: root.path), "actual suite and synthetic root cleanup")
+        cleaned = true
+    }
+
+    private static func runCase(_ name: String) async throws {
+        switch name {
+        case "complete": try await complete()
+        case "pagination": try await pagination()
+        case "publication": try await publication()
+        case "sharing": try await sharing()
+        case "requestCancellation": try await requestCancellation()
+        case "transactionCancellation": try await transactionCancellation()
+        case "nextItem": try await nextItem()
+        case "contextABA": try await contextABA()
+        case "removalFailures": try await removalFailures()
+        case "projection": try await projection()
+        default: throw PlaylistFixtureFailure.boundary
+        }
+    }
+
+    private static func complete() async throws {
+        try await withFixture { f in
+            await f.capture()
+            let saved = try await f.saved()
+            try playlistRequire(saved.count == 1, "one genuine durable capture")
+            let snapshot = saved[0]
+            try playlistRequire(snapshot.occurrences.map { $0.track.id.key } == ["A", "A", "B", "M"] && Set(snapshot.occurrences.map(\.id)).count == 4,
+                "complete multi-page duplicate order and four stable occurrence IDs")
+            try playlistRequire(snapshot.occurrences[2].track.id.library == "8" && snapshot.availableOccurrenceCount == 3,
+                "reported cross-section member and genuine partial availability")
+            try playlistRequire(await f.acquisition.calls.map(\.key) == ["A", "B"] && f.model.downloadedPlaylistOperation?.phase == .partial,
+                "one Original per distinct playable MediaID; missing member preserved unavailable")
+            try await f.checkQueue()
+        }
+    }
+
+    private static func pagination() async throws {
+        for variant in [PlaylistTransport.Membership.changedTotal, .duplicateID, .malformed, .deniedLast, .empty] {
+            try await withFixture { f in
+                await f.transport.setMembership(variant)
+                await f.capture()
+                let saved = try await f.saved()
+                if variant == .empty {
+                    try playlistRequire(saved.count == 1 && saved[0].occurrences.isEmpty && f.model.downloadedPlaylistOperation?.phase == .complete,
+                        "actual complete empty capture differs from failed read")
+                } else {
+                    try playlistRequire(saved.isEmpty && f.model.downloadedPlaylistOperation?.phase == .failed,
+                        "changing/repeated/malformed/denied final page creates no partial capture")
+                }
+                try playlistRequire(await f.acquisition.calls.isEmpty, "no acquisition before full successful membership")
+                try await f.checkQueue()
+            }
+        }
+    }
+
+    private static func publication() async throws {
+        try await withFixture { f in
+            f.writer.failNext()
+            await f.capture()
+            guard let rejected = f.writer.rejected else { throw PlaylistFixtureFailure.boundary }
+            let draft = try JSONDecoder().decode(StoreManifest.self, from: rejected).collections.first!
+            let afterFailure = try await f.saved(), failedCalls = await f.acquisition.calls
+            try playlistRequire(afterFailure.isEmpty && failedCalls.isEmpty, "actual writer failure precedes acquisition")
+            let reads = await f.transport.playlistReads
+            await f.capture()
+            let saved = try await f.saved()[0]
+            try playlistRequire(saved.id == draft.id && saved.collection.playlistOccurrenceIDs == draft.playlistOccurrenceIDs && saved.collection.savedAt == draft.savedAt,
+                "identical draft retry retains capture ID, occurrence UUIDs and savedAt")
+            try playlistRequire(await f.transport.playlistReads == reads, "publication retry does not replace draft from remote membership")
+            let cold = try LibraryStore(root: f.root.appending(path: "Library"))
+            let client = PlexClient(transport: f.transport, credentialStore: f.credentials)
+            let acquisition = f.acquisition
+            let model = AppModel(preferences: f.defaults, plex: client, storageRoot: f.root, libraryStore: cold,
+                audioSessionAdmission: { throwawayAudioAdmission() },
+                originalAcquisition: { store, track, part, request, reason, progress in
+                    try await acquisition.acquire(store: store, track: track, part: part, request: request, retention: reason, progress: progress)
+                })
+            try await f.setup(model)
+            let beforeRetry = await f.transport.playlistReads
+            await model.retryDownloadedPlaylist(collectionID: saved.id, context: model.downloadsContext!)
+            let reopened = try await cold.downloadedPlaylistSnapshots(account: "2")[0]
+            let afterRetry = await f.transport.playlistReads
+            try playlistRequire(reopened.collection.playlistOccurrenceIDs == saved.collection.playlistOccurrenceIDs && afterRetry == beforeRetry,
+                "cold-model retry uses only persisted exact membership")
+            try await f.checkQueue()
+        }
+    }
+
+    private static func sharing() async throws {
+        try await withFixture { f in
+            let manualTrack = f.model.tracks.first { $0.id.key == "A" }!
+            await f.model.download(manualTrack)
+            guard let original = await f.store.downloads(account: "2").first(where: { $0.id == manualTrack.id }) else { throw PlaylistFixtureFailure.boundary }
+            let a = original.track
+            let manualReasons = await f.store.manifest.artifacts.first { $0.item.artifactID == original.artifactID }!.retentionIDs
+            try playlistRequire(manualReasons.count == 1 && manualReasons.first!.hasPrefix("track:"), "actual manual model pipeline establishes its real production reason")
+            let manualRequests = await f.transport.mediaMetadataKeys, manualCalls = await f.acquisition.calls
+            _ = try await f.store.saveDownloadedPlaylistSnapshot(collectionID: "fixture-Q", account: "2", title: "Other saved copy",
+                occurrences: [.init(track: a)])
+            await f.capture()
+            let saved = try await f.saved().first { $0.id.hasPrefix("downloaded-playlist:") }!
+            let firstIDs = saved.collection.playlistOccurrenceIDs
+            let requests = await f.transport.mediaMetadataKeys, calls = await f.acquisition.calls
+            try playlistRequire(requests == manualRequests + ["B"] && calls == manualCalls + [saved.occurrences[2].track.id],
+                "verified A reuse commits collection reason before mediaRequest or acquisition")
+            await f.model.retryDownloadedPlaylist(collectionID: saved.id, context: f.context)
+            let again = try await f.saved().first { $0.id == saved.id }!
+            let artifacts = await f.store.manifest.artifacts.filter { $0.item.id == a.id }
+            try playlistRequire(again.collection.playlistOccurrenceIDs == firstIDs && artifacts.count == 1 && artifacts[0].item.artifactID == original.artifactID,
+                "whole retry preserves occurrence IDs and one physical shared artifact")
+            try playlistRequire(artifacts[0].retentionIDs == manualReasons.union(["fixture-Q", saved.id]), "no accidental manual reason from producer retry")
+            try await f.checkQueue()
+        }
+    }
+
+    private static func requestCancellation() async throws {
+        try await withFixture { f in
+            let gate = PlaylistGate()
+            await f.transport.gateMetadata("A", gate: gate)
+            let capture = Task { await f.capture() }
+            f.keep(capture, gate: gate)
+            defer { gate.release(); capture.cancel() }
+            try await playlistWait("request phase") { gate.entered }
+            let saved = try await f.saved()[0], context = f.context
+            var finished = false
+            let removal = Task { await f.model.removeDownloadedPlaylist(collectionID: saved.id, context: context); finished = true }
+            f.keep(removal, gate: gate)
+            defer { gate.release(); removal.cancel() }
+            try await playlistWait("request-phase logical removal") { f.model.downloadedPlaylistOperation?.phase == .removing }
+            let pending = try await f.saved()
+            try playlistRequire(!finished && pending.contains(where: { $0.id == saved.id }), "removal waits held outer request before deleting capture")
+            gate.release(); await capture.value; await removal.value
+            let afterRemoval = try await f.saved(), calls = await f.acquisition.calls
+            try playlistRequire(afterRemoval.isEmpty && calls.isEmpty, "late request cannot dispatch Store or resurrect reason")
+            try await f.checkQueue()
+        }
+        try await withFixture { f in
+            let gate = PlaylistGate(); await f.transport.gateMetadata("A", gate: gate)
+            let capture = Task { await f.capture() }; f.keep(capture, gate: gate)
+            defer { gate.release(); capture.cancel() }
+            try await playlistWait("cancel control before Store child") { gate.entered }
+            guard let operation = f.model.downloadedPlaylistOperation else { throw PlaylistFixtureFailure.boundary }
+            try playlistRequire(f.model.cancelDownloadedPlaylist(operation: operation) && f.model.transferSummary != nil,
+                "actual Cancel control retains occupied slot until request settlement")
+            gate.release(); await capture.value
+            let cancelledCalls = await f.acquisition.calls
+            try playlistRequire(f.model.downloadedPlaylistOperation?.phase == .cancelled && f.model.transferSummary == nil && cancelledCalls.isEmpty,
+                "actual Cancel finishes whole request with zero Store dispatch")
+            try await f.checkQueue()
+        }
+    }
+
+    private static func transactionCancellation() async throws {
+        for inspection in [false, true] {
+            try await withFixture { f in
+                let gate = PlaylistGate()
+                if inspection { await f.acquisition.gateInspection("A", gate: gate) }
+                else { await f.acquisition.gateTransfer("A", gate: gate) }
+                let capture = Task { await f.capture() }
+                f.keep(capture, gate: gate)
+                defer { gate.release(); capture.cancel() }
+                try await playlistWait("genuine transaction phase") { gate.entered }
+                let saved = try await f.saved()[0], context = f.context
+                let removal = Task { await f.model.removeDownloadedPlaylist(collectionID: saved.id, context: context) }
+                f.keep(removal, gate: gate)
+                defer { gate.release(); removal.cancel() }
+                try await playlistWait("transaction logical removal") { f.model.downloadedPlaylistOperation?.phase == .removing }
+                try playlistRequire((try await f.saved()).contains(where: { $0.id == saved.id }), "retention removal does not outrun transaction settlement")
+                gate.release(); await capture.value; await removal.value
+                let afterRemoval = try await f.saved(), calls = await f.acquisition.calls
+                try playlistRequire(afterRemoval.isEmpty && calls.map(\.key) == ["A"], "cancelled transaction never dispatches B")
+                let artifactReasons = await f.store.manifest.artifacts.flatMap { $0.retentionIDs }
+                try playlistRequire(!artifactReasons.contains(saved.id), "removed reason absent after actual metadata/copy completion")
+                try await f.checkQueue()
+            }
+        }
+        try await artworkCancellation()
+    }
+
+    private static func artworkCancellation() async throws {
+        try await withFixture { f in
+            let gate = PlaylistGate()
+            let image = UIGraphicsImageRenderer(size: CGSize(width: 2, height: 2)).pngData { context in
+                UIColor.systemBlue.setFill(); context.fill(CGRect(x: 0, y: 0, width: 2, height: 2))
+            }
+            let artwork = ArtworkStore(root: f.root.appending(path: "FixtureArtwork"), maxMemoryBytes: 1_048_576,
+                maxDiskBytes: 1_048_576, maxRetainedBytes: 1_048_576, loader: { _, _ in await gate.wait(); return image })
+            // Candidate-only same-file setter; no production Artwork authority is replaced by default.
+            f.model.fixtureUseDownloadedPlaylistArtwork(artwork)
+            let track = f.model.tracks.first!
+            let withArtwork = Track(id: track.id, title: track.title, artist: track.artist, album: track.album,
+                artworkPath: "/library/metadata/A/thumb/1", parts: track.parts)
+            _ = try await f.store.saveDownloadedPlaylistSnapshot(collectionID: "downloaded-playlist:artwork-fixture", account: "2",
+                title: "Genuine artwork gate", origin: .plex(f.playlist.id), occurrences: [.init(track: withArtwork)])
+            let context = f.context
+            let retry = Task { await f.model.retryDownloadedPlaylist(collectionID: "downloaded-playlist:artwork-fixture", context: context) }
+            f.keep(retry, gate: gate)
+            defer { gate.release(); retry.cancel() }
+            try await playlistWait("actual ArtworkStore loader") { gate.entered }
+            let removal = Task { await f.model.removeDownloadedPlaylist(collectionID: "downloaded-playlist:artwork-fixture", context: context) }
+            f.keep(removal, gate: gate)
+            defer { gate.release(); removal.cancel() }
+            try await playlistWait("artwork logical removal") { f.model.downloadedPlaylistOperation?.phase == .removing }
+            try playlistRequire((try await f.saved()).contains { $0.id == "downloaded-playlist:artwork-fixture" }, "artwork lifetime is drained before collection removal")
+            gate.release(); await retry.value; await removal.value
+            try playlistRequire(!(try await f.saved()).contains { $0.id == "downloaded-playlist:artwork-fixture" }, "actual artwork completion cannot revive removed capture")
+            try await f.checkQueue()
+        }
+    }
+
+    private static func nextItem() async throws {
+        try await withFixture { f in
+            let gate = PlaylistGate(); await f.acquisition.gateInspection("A", gate: gate)
+            let capture = Task { await f.capture() }; defer { gate.release(); capture.cancel() }
+            f.keep(capture, gate: gate)
+            try await playlistWait("first item metadata") { gate.entered }
+            let saved = try await f.saved()[0], context = f.context
+            let removal = Task { await f.model.removeDownloadedPlaylist(collectionID: saved.id, context: context) }
+            f.keep(removal, gate: gate)
+            defer { gate.release(); removal.cancel() }
+            try await playlistWait("next-item tombstone before completion") { f.model.downloadedPlaylistOperation?.phase == .removing }
+            gate.release(); await capture.value; await removal.value
+            try playlistRequire(await f.acquisition.calls.map(\.key) == ["A"], "old batch never takes a fresh Store generation for B")
+            await f.model.refreshDownloads(context: context)
+            for job in f.model.downloadsSnapshot?.jobs.filter({ $0.retentionID == saved.id }) ?? [] {
+                try playlistRequire(!f.model.canRetryDownload(jobID: job.id, context: context), "removed producer job is not manual retry")
+                await f.model.retryDownload(jobID: job.id, context: context)
+            }
+            await f.capture()
+            let next = try await f.saved()[0]
+            try playlistRequire(next.id != saved.id && next.collection.playlistOccurrenceIDs != saved.collection.playlistOccurrenceIDs,
+                "deliberate independent capture gets new ID/UUIDs after tombstone")
+            try await f.checkQueue()
+        }
+    }
+
+    private static func contextABA() async throws {
+        try await withFixture { f in
+            let gate = PlaylistGate(); await f.transport.gateMetadata("A", gate: gate)
+            let originalContext = f.context
+            let capture = Task { await f.capture() }; defer { gate.release(); capture.cancel() }
+            f.keep(capture, gate: gate)
+            try await playlistWait("ABA held request") { gate.entered }
+            let baselinePaths = await f.transport.paths
+            let switchToDevice = Task { await f.model.selectDeviceLibrary() }
+            f.keep(switchToDevice, gate: gate)
+            defer { gate.release(); switchToDevice.cancel() }
+            try await playlistWait("context synchronously hidden") { f.model.downloadsContext == nil }
+            let duringTransitionPaths = await f.transport.paths
+            try playlistRequire(f.model.downloadedPlaylists == nil && f.model.downloadedPlaylistOperation == nil && duringTransitionPaths == baselinePaths,
+                "new context hides old data and credential/source I/O waits retired lifetime")
+            gate.release(); await capture.value; await switchToDevice.value
+            try playlistRequire(await f.acquisition.calls.isEmpty && f.model.isUsingDeviceLibrary, "held old source cannot acquire after retirement")
+            // Public Home activation creates a new epoch, including a full A→B→A person sequence.
+            await f.model.beginHomeProfileSelection()
+            let b = f.model.homeMembers.first { $0.id == "3" }!
+            await f.model.unlockHomeProfile(b, pin: nil)
+            await f.model.beginHomeProfileSelection()
+            let a = f.model.homeMembers.first { $0.id == "2" }!
+            await f.model.unlockHomeProfile(a, pin: nil)
+            if f.model.selectedServer == nil { await f.model.chooseServer(f.model.servers[0]) }
+            if f.model.selectedLibrary == nil { await f.model.chooseLibrary(f.model.libraries.first { $0.id == "7" }!) }
+            try playlistRequire(f.context != originalContext && f.context.accountID == originalContext.accountID,
+                "account equality never reauthorizes an old ABA operation")
+            let postTransitionQueue = f.model.playback.snapshot
+            await f.model.refreshDownloadedPlaylists(context: originalContext)
+            try playlistRequire(f.model.downloadedPlaylists?.context != originalContext && f.model.playback.snapshot == postTransitionQueue,
+                "stale context read cannot publish or alter intentionally switched queue")
+            try playlistRequire(await f.store.queue(account: "2") == f.queueBaseline && f.actualAudioAdmissions == 0,
+                "old persisted Plex queue survives intentional context transition")
+        }
+        for switchLibrary in [true, false] {
+            try await withFixture { f in
+                let gate = PlaylistGate(); await f.transport.gateMetadata("A", gate: gate)
+                let originalContext = f.context
+                let capture = Task { await f.capture() }; f.keep(capture, gate: gate)
+                defer { gate.release(); capture.cancel() }
+                try await playlistWait("source ABA held request") { gate.entered }
+                let beforePaths = await f.transport.paths
+                let transition = Task {
+                    if switchLibrary { await f.model.chooseLibrary(f.model.libraries.first { $0.id == "8" }!) }
+                    else { await f.model.chooseServer(f.model.servers[0]) }
+                }
+                f.keep(transition, gate: gate)
+                try await playlistWait("source ABA logical retirement") { f.model.libraryPresentationID != originalContext.presentationID }
+                try playlistRequire(await f.transport.paths == beforePaths, "server/library future I/O waits old whole lifetime")
+                gate.release(); await capture.value; await transition.value
+                await f.model.chooseLibrary(f.model.libraries.first { $0.id == "7" }!)
+                let postTransition = f.model.playback.snapshot
+                let postPersisted = await f.store.queue(account: "2")
+                await f.model.retryDownloadedPlaylist(collectionID: "downloaded-playlist:missing-old-id", context: originalContext)
+                try playlistRequire(f.context != originalContext && f.model.playback.snapshot == postTransition,
+                    "same account/server/library after intentional transition has a fresh lifetime")
+                let afterPersisted = await f.store.queue(account: "2"), calls = await f.acquisition.calls
+                try playlistRequire(afterPersisted == postPersisted && calls.isEmpty,
+                    "stale source action preserves fresh post-transition durable queue baseline")
+            }
+        }
+    }
+
+    private static func removalFailures() async throws {
+        try await withFixture { f in
+            let original = try await f.seedA(reason: "manual-fixture")
+            await f.capture(); let saved = try await f.saved()[0]
+            f.writer.failNext()
+            await f.model.removeDownloadedPlaylist(collectionID: saved.id, context: f.context)
+            try playlistRequire((try await f.saved()).contains { $0.id == saved.id }, "failed removal publication leaves actual capture")
+            let beforeRetryCalls = await f.acquisition.calls
+            await f.model.retryDownloadedPlaylist(collectionID: saved.id, context: f.context)
+            let afterRetryCalls = await f.acquisition.calls
+            try playlistRequire(f.model.downloadedPlaylistOperation?.phase == .failed && beforeRetryCalls == afterRetryCalls,
+                "retired capture cannot restart despite failed removal publication")
+            await f.model.removeDownloadedPlaylist(collectionID: saved.id, context: f.context)
+            let artifacts = await f.store.manifest.artifacts.filter { $0.item.artifactID == original.artifactID }
+            try playlistRequire(artifacts.count == 1 && artifacts[0].retentionIDs.contains("manual-fixture"), "other independent reason survives removal")
+            try await f.checkQueue()
+        }
+        try await withFixture { f in
+            await f.capture(); let saved = try await f.saved()[0]
+            f.writer.failCollector(afterRemoving: saved.id)
+            await f.model.removeDownloadedPlaylist(collectionID: saved.id, context: f.context)
+            try playlistRequire(try await f.saved().isEmpty && f.model.downloadedPlaylistOperation?.phase == .failed,
+                "collector failure follows real committed capture removal; never reported rolled back")
+            try await f.store.collectUnretained()
+            try playlistRequire(await f.store.manifest.artifacts.isEmpty, "genuine collector later settles orphaned unretained records")
+            try await f.checkQueue()
+        }
+        try await withFixture { f in
+            await f.capture(); let saved = try await f.saved()[0]
+            let a = saved.occurrences[0].track
+            guard let lease = try await f.store.acquirePlaybackLease(for: a.id) else { throw PlaylistFixtureFailure.boundary }
+            f.keepLease(lease.id)
+            await f.model.removeDownloadedPlaylist(collectionID: saved.id, context: f.context)
+            try playlistRequire(FileManager.default.fileExists(atPath: lease.url.path), "real active Store lease preserves synthetic Original")
+            try await f.releaseLease(lease.id)
+            try playlistRequire(!FileManager.default.fileExists(atPath: lease.url.path), "last real lease release permits final collection")
+            try await f.checkQueue()
+        }
+    }
+
+    private static func projection() async throws {
+        try await withFixture { f in
+            await f.capture()
+            let context = f.context
+            await f.model.refreshDownloadedPlaylists(context: context)
+            guard let presentation = f.model.downloadedPlaylists else { throw PlaylistFixtureFailure.boundary }
+            let snapshot = presentation.snapshots[0]
+            let missing = snapshot.occurrences.last!.track
+            let declaredArtwork = Track(id: missing.id, title: missing.title, artist: missing.artist, album: missing.album,
+                artworkPath: "/library/metadata/M/thumb/1", parts: missing.parts)
+            let beforeArtwork = await f.transport.paths
+            let cached = await f.model.downloadedPlaylistArtworkData(for: declaredArtwork, context: context)
+            let afterArtwork = await f.transport.paths
+            try playlistRequire(cached == nil && beforeArtwork == afterArtwork, "unavailable saved cover cache miss issues zero Plex/HTTP request")
+            let first = snapshot.makeAvailableQueueEntries(), second = snapshot.makeAvailableQueueEntries()
+            try playlistRequire(first.map { $0.track.id.key } == ["A", "A", "B"] && first.allSatisfy { $0.playbackPolicy == .downloadedOnly },
+                "offline queue projection preserves repeated order with downloadedOnly intent")
+            try playlistRequire(Set(first.map(\.id)).isDisjoint(with: Set(second.map(\.id))) && Set(first.map(\.id)).count == 3,
+                "queue occurrence UUIDs are fresh and separate from saved occurrence UUIDs")
+            let readID = presentation.readID
+            async let a: Void = f.model.refreshDownloadedPlaylists(context: context)
+            async let b: Void = f.model.refreshDownloadedPlaylists(context: context)
+            _ = await (a, b)
+            try playlistRequire(f.model.downloadedPlaylists?.readID != readID && f.model.downloadedPlaylists?.isRefreshing == false,
+                "overlapping actual Store refreshes settle the latest read presentation")
+            try await f.checkQueue()
+        }
+    }
+}
+
+@MainActor private func throwawayAudioAdmission() -> Bool {
+    preconditionFailure("Downloaded playlist fixture attempted audio admission")
+}

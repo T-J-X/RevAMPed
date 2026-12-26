@@ -1,0 +1,1374 @@
+{
+  "schema_version": 1,
+  "purpose": "Research acquisition evidence, not an approved runtime dependency lock or verified codec support claim",
+  "checked_date": "2026-09-27",
+  "research_cache_directory": ".cache/codec-sources",
+  "source_archives_stored_in_repository": true,
+  "downloaded_archive_count": 10,
+  "downloaded_archive_bytes": 28956284,
+  "acquisition_notes": [
+    "GitHub unauthenticated API rate limit reached while requesting tags for four repositories; exact release tags for WavPack, FFmpeg and libsndfile resolved using git ls-remote.",
+    "GitHub latest-release API returned Opus v1.5.2; official opus-codec.org downloads page and git tags established v1.6.1 as the inspected release.",
+    "mpg123 official release tarball has content SHA-256 but no asserted mapping to the separately inspected GitHub mirror HEAD.",
+    "Hashes are measurements of downloaded bytes; upstream signature verification, builds, decoded media, runtime app integration and binary-license compliance are NOT RUN.",
+    "One guessed FFmpeg source path libavcodec/ape.c returned 404; tree inspection corrected it to libavcodec/apedec.c, which was downloaded and inspected."
+  ],
+  "official_release_pages": [
+    {
+      "url": "https://ffmpeg.org/download.html",
+      "sha256": "e1b15edebbabe602905de2b10aa4784fa3b0ed6125582248b686ba3aab3c6442",
+      "bytes": 27484
+    },
+    {
+      "url": "https://www.mpg123.de/download.shtml",
+      "sha256": "8dc57572a34280143e5a038b0fe2ed7d1146a73a4fce7841546b83a381579773",
+      "bytes": 6084
+    },
+    {
+      "url": "https://opus-codec.org/downloads/",
+      "sha256": "b38f67fb5d0477d51cc7af34facd98b05bac6926c06654933275ffff8414336e",
+      "bytes": 12307
+    }
+  ],
+  "dependencies": [
+    {
+      "repository": "sbooth/SFBAudioEngine",
+      "repository_url": "https://github.com/sbooth/SFBAudioEngine",
+      "reviewed_head_commit": "9ed712d4ec6a38c0b14015175989100ffb3e09ba",
+      "reviewed_head_commit_date": "2026-09-18T19:25:30Z",
+      "reviewed_head_files": [
+        {
+          "path": "README.md",
+          "url": "https://raw.githubusercontent.com/sbooth/SFBAudioEngine/9ed712d4ec6a38c0b14015175989100ffb3e09ba/README.md",
+          "sha256": "450d1b8ca19e4d911e67aefd2958e6b96cf944deb26bd31ce40a9f544facfe0f",
+          "bytes": 8769,
+          "cache_path": ".cache/codec-sources/reviewed-head/sbooth__SFBAudioEngine/README.md"
+        },
+        {
+          "path": "LICENSE.txt",
+          "url": "https://raw.githubusercontent.com/sbooth/SFBAudioEngine/9ed712d4ec6a38c0b14015175989100ffb3e09ba/LICENSE.txt",
+          "sha256": "59de26e7c7784ae9652a78547004a167933b1a125bbe17de77e8ababf80e180f",
+          "bytes": 1078,
+          "cache_path": ".cache/codec-sources/reviewed-head/sbooth__SFBAudioEngine/LICENSE.txt"
+        },
+        {
+          "path": "Package.swift",
+          "url": "https://raw.githubusercontent.com/sbooth/SFBAudioEngine/9ed712d4ec6a38c0b14015175989100ffb3e09ba/Package.swift",
+          "sha256": "4a4f8165d87055958e56e9db71e6f6d9f32bd9d7be5aea5c89bb5115160f4c5a",
+          "bytes": 6168,
+          "cache_path": ".cache/codec-sources/reviewed-head/sbooth__SFBAudioEngine/Package.swift"
+        },
+        {
+          "path": "Sources/CSFBAudioEngine/Decoders/SFBCoreAudioDecoder.mm",
+          "url": "https://raw.githubusercontent.com/sbooth/SFBAudioEngine/9ed712d4ec6a38c0b14015175989100ffb3e09ba/Sources/CSFBAudioEngine/Decoders/SFBCoreAudioDecoder.mm",
+          "sha256": "44e6ed1cb81a800571dad4ed07be413b0744858f5a19ab2150c1b24e8b3f218e",
+          "bytes": 20199,
+          "cache_path": ".cache/codec-sources/reviewed-head/sbooth__SFBAudioEngine/Sources/CSFBAudioEngine/Decoders/SFBCoreAudioDecoder.mm"
+        },
+        {
+          "path": "Sources/CSFBAudioEngine/Decoders/SFBDSDPCMDecoder.mm",
+          "url": "https://raw.githubusercontent.com/sbooth/SFBAudioEngine/9ed712d4ec6a38c0b14015175989100ffb3e09ba/Sources/CSFBAudioEngine/Decoders/SFBDSDPCMDecoder.mm",
+          "sha256": "9f516f71c5af114dd99561a076dff912878944d758c6fa43301ae1ab4aba5769",
+          "bytes": 16378,
+          "cache_path": ".cache/codec-sources/reviewed-head/sbooth__SFBAudioEngine/Sources/CSFBAudioEngine/Decoders/SFBDSDPCMDecoder.mm"
+        },
+        {
+          "path": "Sources/CSFBAudioEngine/Decoders/SFBDSDIFFDecoder.mm",
+          "url": "https://raw.githubusercontent.com/sbooth/SFBAudioEngine/9ed712d4ec6a38c0b14015175989100ffb3e09ba/Sources/CSFBAudioEngine/Decoders/SFBDSDIFFDecoder.mm",
+          "sha256": "d3d99da0088995b6e0e76f8a4d047fde26a2778a4facefacad316a0656fdf5d0",
+          "bytes": 30544,
+          "cache_path": ".cache/codec-sources/reviewed-head/sbooth__SFBAudioEngine/Sources/CSFBAudioEngine/Decoders/SFBDSDIFFDecoder.mm"
+        },
+        {
+          "path": "Sources/CSFBAudioEngine/Input/SFBInputSource.m",
+          "url": "https://raw.githubusercontent.com/sbooth/SFBAudioEngine/9ed712d4ec6a38c0b14015175989100ffb3e09ba/Sources/CSFBAudioEngine/Input/SFBInputSource.m",
+          "sha256": "b3b2f52545b9c473dbc5e11c384ffc7bb6370a2020033aaae657b696873de7ea",
+          "bytes": 11159,
+          "cache_path": ".cache/codec-sources/reviewed-head/sbooth__SFBAudioEngine/Sources/CSFBAudioEngine/Input/SFBInputSource.m"
+        },
+        {
+          "path": "Sources/CSFBAudioEngine/include/SFBAudioEngine/SFBInputSource.h",
+          "url": "https://raw.githubusercontent.com/sbooth/SFBAudioEngine/9ed712d4ec6a38c0b14015175989100ffb3e09ba/Sources/CSFBAudioEngine/include/SFBAudioEngine/SFBInputSource.h",
+          "sha256": "b5278b78ebf6207d39736a2b2c84142bbf4d7cfc3212f80681176cb9321eddd3",
+          "bytes": 12087,
+          "cache_path": ".cache/codec-sources/reviewed-head/sbooth__SFBAudioEngine/Sources/CSFBAudioEngine/include/SFBAudioEngine/SFBInputSource.h"
+        }
+      ],
+      "downloaded_release_source": {
+        "version": "0.14.0",
+        "commit": "7dea577e74723a182189687ab84d962c4607c3d5",
+        "url": "https://codeload.github.com/sbooth/SFBAudioEngine/tar.gz/7dea577e74723a182189687ab84d962c4607c3d5",
+        "origin": "commit-pinned-github-source-archive",
+        "sha256": "d19a9e859acb6bfa8636a303b72d90ba71fc512644220df1e6c5c221ad247ed1",
+        "bytes": 274609,
+        "download_status": "PASS",
+        "signature_verification": "NOT RUN",
+        "source_file_count": 227,
+        "inspected_archive_files": [
+          {
+            "path": "LICENSE.txt",
+            "sha256": "59de26e7c7784ae9652a78547004a167933b1a125bbe17de77e8ababf80e180f",
+            "bytes": 1078
+          },
+          {
+            "path": "Package.swift",
+            "sha256": "4a4f8165d87055958e56e9db71e6f6d9f32bd9d7be5aea5c89bb5115160f4c5a",
+            "bytes": 6168
+          },
+          {
+            "path": "README.md",
+            "sha256": "450d1b8ca19e4d911e67aefd2958e6b96cf944deb26bd31ce40a9f544facfe0f",
+            "bytes": 8769
+          }
+        ],
+        "cache_path": ".cache/codec-sources/sbooth__SFBAudioEngine-0.14.0.14.0.tar.gz"
+      },
+      "build_status": "NOT RUN",
+      "decode_status": "NOT RUN",
+      "bundled_in_revamped": false
+    },
+    {
+      "repository": "xiph/flac",
+      "repository_url": "https://github.com/xiph/flac",
+      "reviewed_head_commit": "e94ff9f68b8e7dbd3e9f8b1ac18a8eca1914f181",
+      "reviewed_head_commit_date": "2026-07-19T09:32:44Z",
+      "reviewed_head_files": [
+        {
+          "path": "README.md",
+          "url": "https://raw.githubusercontent.com/xiph/flac/e94ff9f68b8e7dbd3e9f8b1ac18a8eca1914f181/README.md",
+          "sha256": "60f6958863c656e55017928edfda20ec26f60b06d673a68cc0030fd24f27f544",
+          "bytes": 9870,
+          "cache_path": ".cache/codec-sources/reviewed-head/xiph__flac/README.md"
+        },
+        {
+          "path": "COPYING.Xiph",
+          "url": "https://raw.githubusercontent.com/xiph/flac/e94ff9f68b8e7dbd3e9f8b1ac18a8eca1914f181/COPYING.Xiph",
+          "sha256": "7866ee98760fc1f0156b4fe6bf530257e02be487ab3fd94e2b63799dd32d6b2c",
+          "bytes": 1509,
+          "cache_path": ".cache/codec-sources/reviewed-head/xiph__flac/COPYING.Xiph"
+        },
+        {
+          "path": "CMakeLists.txt",
+          "url": "https://raw.githubusercontent.com/xiph/flac/e94ff9f68b8e7dbd3e9f8b1ac18a8eca1914f181/CMakeLists.txt",
+          "sha256": "2cff123f4b6127b4b2a9055cd26b408245865a6177e3a07d5d04b55ebfc5401a",
+          "bytes": 12815,
+          "cache_path": ".cache/codec-sources/reviewed-head/xiph__flac/CMakeLists.txt"
+        },
+        {
+          "path": "include/FLAC/stream_decoder.h",
+          "url": "https://raw.githubusercontent.com/xiph/flac/e94ff9f68b8e7dbd3e9f8b1ac18a8eca1914f181/include/FLAC/stream_decoder.h",
+          "sha256": "375f08a6983ce0f75a00169b114d753965d0176fd95c620ecf265244e61be5f3",
+          "bytes": 80537,
+          "cache_path": ".cache/codec-sources/reviewed-head/xiph__flac/include/FLAC/stream_decoder.h"
+        }
+      ],
+      "downloaded_release_source": {
+        "version": "1.5.0",
+        "commit": "1507800de4b70e21be71f38caa0d9079d0bc6e45",
+        "url": "https://codeload.github.com/xiph/flac/tar.gz/1507800de4b70e21be71f38caa0d9079d0bc6e45",
+        "origin": "commit-pinned-github-source-archive",
+        "sha256": "d80ef5facdb21972efe91774da03d6b9abf216aa17093d740fcc411cd8afbb41",
+        "bytes": 976062,
+        "download_status": "PASS",
+        "signature_verification": "NOT RUN",
+        "source_file_count": 552,
+        "inspected_archive_files": [
+          {
+            "path": "CMakeLists.txt",
+            "sha256": "7a4720fe44395e1b56c91e39d5b3cd5debfeb1cec02e02814891884de6c70740",
+            "bytes": 11908
+          },
+          {
+            "path": "COPYING.Xiph",
+            "sha256": "7866ee98760fc1f0156b4fe6bf530257e02be487ab3fd94e2b63799dd32d6b2c",
+            "bytes": 1509
+          },
+          {
+            "path": "README.md",
+            "sha256": "60f6958863c656e55017928edfda20ec26f60b06d673a68cc0030fd24f27f544",
+            "bytes": 9870
+          },
+          {
+            "path": "configure.ac",
+            "sha256": "c24c4ad4e5bd79184c89a1a4fb9c9b6481707fec9474f2f032f992e4550bfdfd",
+            "bytes": 21523
+          }
+        ],
+        "cache_path": ".cache/codec-sources/xiph__flac-1.5.0.5.0.tar.gz"
+      },
+      "build_status": "NOT RUN",
+      "decode_status": "NOT RUN",
+      "bundled_in_revamped": false
+    },
+    {
+      "repository": "xiph/opus",
+      "repository_url": "https://github.com/xiph/opus",
+      "reviewed_head_commit": "503d81b138d76621aae4b12786e90de48aa8db3a",
+      "reviewed_head_commit_date": "2026-09-11T14:06:32Z",
+      "reviewed_head_files": [
+        {
+          "path": "README",
+          "url": "https://raw.githubusercontent.com/xiph/opus/503d81b138d76621aae4b12786e90de48aa8db3a/README",
+          "sha256": "9bdf02594da8c33af8b7bdb7a2ac98f6fdc6abc71d5fb198e7b186286a681dca",
+          "bytes": 7198,
+          "cache_path": ".cache/codec-sources/reviewed-head/xiph__opus/README"
+        },
+        {
+          "path": "COPYING",
+          "url": "https://raw.githubusercontent.com/xiph/opus/503d81b138d76621aae4b12786e90de48aa8db3a/COPYING",
+          "sha256": "01e1167d54a096d123cf6dfbbeb19587278845c6481d2d66d545669846079551",
+          "bytes": 1945,
+          "cache_path": ".cache/codec-sources/reviewed-head/xiph__opus/COPYING"
+        },
+        {
+          "path": "LICENSE_PLEASE_READ.txt",
+          "url": "https://raw.githubusercontent.com/xiph/opus/503d81b138d76621aae4b12786e90de48aa8db3a/LICENSE_PLEASE_READ.txt",
+          "sha256": "7efb4989e0cd1b256229bdf2f09300c5d14e35db0e7476bfb87fac243498273d",
+          "bytes": 703,
+          "cache_path": ".cache/codec-sources/reviewed-head/xiph__opus/LICENSE_PLEASE_READ.txt"
+        },
+        {
+          "path": "CMakeLists.txt",
+          "url": "https://raw.githubusercontent.com/xiph/opus/503d81b138d76621aae4b12786e90de48aa8db3a/CMakeLists.txt",
+          "sha256": "caf18f13b8e459104cced0fbba613c4829f54e959cf764e922af48d44162a7b1",
+          "bytes": 32335,
+          "cache_path": ".cache/codec-sources/reviewed-head/xiph__opus/CMakeLists.txt"
+        },
+        {
+          "path": "include/opus.h",
+          "url": "https://raw.githubusercontent.com/xiph/opus/503d81b138d76621aae4b12786e90de48aa8db3a/include/opus.h",
+          "sha256": "036f6a6e83a20e943505743e113e90d6278cbe8240f7d5bb90b3f86261e783e3",
+          "bytes": 59505,
+          "cache_path": ".cache/codec-sources/reviewed-head/xiph__opus/include/opus.h"
+        }
+      ],
+      "downloaded_release_source": {
+        "version": "v1.6.1",
+        "commit": "22244de5a79bd1d6d623c32e72bf1954b56235be",
+        "url": "https://codeload.github.com/xiph/opus/tar.gz/22244de5a79bd1d6d623c32e72bf1954b56235be",
+        "origin": "commit-pinned-github-source-archive",
+        "sha256": "3267aa969b2b26542417f57819a5bc25d5079355300307dd2dddc7c704aed418",
+        "bytes": 4888967,
+        "download_status": "PASS",
+        "signature_verification": "NOT RUN",
+        "source_file_count": 752,
+        "inspected_archive_files": [
+          {
+            "path": "CMakeLists.txt",
+            "sha256": "5429c90612bf6210e5999452ad98fb3e9d561f3b89a4916cb3a95e8106233c51",
+            "bytes": 31685
+          },
+          {
+            "path": "COPYING",
+            "sha256": "01e1167d54a096d123cf6dfbbeb19587278845c6481d2d66d545669846079551",
+            "bytes": 1945
+          },
+          {
+            "path": "LICENSE_PLEASE_READ.txt",
+            "sha256": "7efb4989e0cd1b256229bdf2f09300c5d14e35db0e7476bfb87fac243498273d",
+            "bytes": 703
+          },
+          {
+            "path": "README",
+            "sha256": "9bdf02594da8c33af8b7bdb7a2ac98f6fdc6abc71d5fb198e7b186286a681dca",
+            "bytes": 7198
+          },
+          {
+            "path": "configure.ac",
+            "sha256": "3ea2e11ef34ca70ef4e861594398da52ef846a07f688f17a99ed1e6b596b9415",
+            "bytes": 41371
+          }
+        ],
+        "cache_path": ".cache/codec-sources/xiph__opus-v1.6.1.6.1.tar.gz"
+      },
+      "build_status": "NOT RUN",
+      "decode_status": "NOT RUN",
+      "bundled_in_revamped": false
+    },
+    {
+      "repository": "xiph/opusfile",
+      "repository_url": "https://github.com/xiph/opusfile",
+      "reviewed_head_commit": "6dfd29e7adb87f2e193575fc3fa88cbf1a0b27df",
+      "reviewed_head_commit_date": "2026-03-28T21:59:03Z",
+      "reviewed_head_files": [
+        {
+          "path": "README.md",
+          "url": "https://raw.githubusercontent.com/xiph/opusfile/6dfd29e7adb87f2e193575fc3fa88cbf1a0b27df/README.md",
+          "sha256": "b23fa4cb652a03a2b909fa11d1e33e3cb86f8e37272937a73cf68987448d1395",
+          "bytes": 769,
+          "cache_path": ".cache/codec-sources/reviewed-head/xiph__opusfile/README.md"
+        },
+        {
+          "path": "COPYING",
+          "url": "https://raw.githubusercontent.com/xiph/opusfile/6dfd29e7adb87f2e193575fc3fa88cbf1a0b27df/COPYING",
+          "sha256": "0267ae795ab744c4e0f9c45e249440fdf2e75dac8c804f36066b28649bf74aaf",
+          "bytes": 1487,
+          "cache_path": ".cache/codec-sources/reviewed-head/xiph__opusfile/COPYING"
+        },
+        {
+          "path": "CMakeLists.txt",
+          "url": "https://raw.githubusercontent.com/xiph/opusfile/6dfd29e7adb87f2e193575fc3fa88cbf1a0b27df/CMakeLists.txt",
+          "sha256": "b2f4dba03ad7a815e043d36cb06ce9181b9906dde7ac0bdf70ebffaee5b8b8c1",
+          "bytes": 9941,
+          "cache_path": ".cache/codec-sources/reviewed-head/xiph__opusfile/CMakeLists.txt"
+        },
+        {
+          "path": "include/opusfile.h",
+          "url": "https://raw.githubusercontent.com/xiph/opusfile/6dfd29e7adb87f2e193575fc3fa88cbf1a0b27df/include/opusfile.h",
+          "sha256": "dbdadd6c81a2732cce3996c630ee6bc44d9f4c3428327a53a2105191959f95a6",
+          "bytes": 115406,
+          "cache_path": ".cache/codec-sources/reviewed-head/xiph__opusfile/include/opusfile.h"
+        }
+      ],
+      "downloaded_release_source": {
+        "version": "v0.12",
+        "commit": "a55c164e9891a9326188b7d4d216ec9a88373739",
+        "url": "https://codeload.github.com/xiph/opusfile/tar.gz/a55c164e9891a9326188b7d4d216ec9a88373739",
+        "origin": "commit-pinned-github-source-archive",
+        "sha256": "005b43e77f06f077332bd67d2ccc1d5af029d681b4f4b064ee92aaaa28d97cbc",
+        "bytes": 145530,
+        "download_status": "PASS",
+        "signature_verification": "NOT RUN",
+        "source_file_count": 46,
+        "inspected_archive_files": [
+          {
+            "path": "COPYING",
+            "sha256": "0267ae795ab744c4e0f9c45e249440fdf2e75dac8c804f36066b28649bf74aaf",
+            "bytes": 1487
+          },
+          {
+            "path": "README.md",
+            "sha256": "efe39e25a51d9399464980aa2daecd3146d1ca395ccd0278e8423181590f0388",
+            "bytes": 908
+          },
+          {
+            "path": "configure.ac",
+            "sha256": "da390c0667519ac2f38317ca4339a8f83b5a6e0807a876edf0bf99b8a0384b1b",
+            "bytes": 6467
+          }
+        ],
+        "cache_path": ".cache/codec-sources/xiph__opusfile-v0.12.12.tar.gz"
+      },
+      "build_status": "NOT RUN",
+      "decode_status": "NOT RUN",
+      "bundled_in_revamped": false
+    },
+    {
+      "repository": "xiph/ogg",
+      "repository_url": "https://github.com/xiph/ogg",
+      "reviewed_head_commit": "06a5e0262cdc28aa4ae6797627a783b5010440f0",
+      "reviewed_head_commit_date": "2026-03-02T13:10:35Z",
+      "reviewed_head_files": [
+        {
+          "path": "README.md",
+          "url": "https://raw.githubusercontent.com/xiph/ogg/06a5e0262cdc28aa4ae6797627a783b5010440f0/README.md",
+          "sha256": "34f7cace65cf4e66de9d2bd820cdf83bec55502a44e067fb6a4aab9ce825aea0",
+          "bytes": 4801,
+          "cache_path": ".cache/codec-sources/reviewed-head/xiph__ogg/README.md"
+        },
+        {
+          "path": "COPYING",
+          "url": "https://raw.githubusercontent.com/xiph/ogg/06a5e0262cdc28aa4ae6797627a783b5010440f0/COPYING",
+          "sha256": "d2ab5758336489da61c12cc5bb757da5339c4ae9001f9bb0562b4370249af814",
+          "bytes": 1466,
+          "cache_path": ".cache/codec-sources/reviewed-head/xiph__ogg/COPYING"
+        },
+        {
+          "path": "CMakeLists.txt",
+          "url": "https://raw.githubusercontent.com/xiph/ogg/06a5e0262cdc28aa4ae6797627a783b5010440f0/CMakeLists.txt",
+          "sha256": "7daae8ead1e293d0e723c95064563eb52986213f12da90b7c6b591be590d3f31",
+          "bytes": 6103,
+          "cache_path": ".cache/codec-sources/reviewed-head/xiph__ogg/CMakeLists.txt"
+        }
+      ],
+      "downloaded_release_source": {
+        "version": "v1.3.6",
+        "commit": "be05b13e98b048f0b5a0f5fa8ce514d56db5f822",
+        "url": "https://codeload.github.com/xiph/ogg/tar.gz/be05b13e98b048f0b5a0f5fa8ce514d56db5f822",
+        "origin": "commit-pinned-github-source-archive",
+        "sha256": "b2ff5c003e5697507169f7d614d64dc4e8bf030c85ad081bec75c164566f8246",
+        "bytes": 254382,
+        "download_status": "PASS",
+        "signature_verification": "NOT RUN",
+        "source_file_count": 125,
+        "inspected_archive_files": [
+          {
+            "path": "CMakeLists.txt",
+            "sha256": "8c93534d189b52c26c66ae4e59d9999cf4284e19ff82f28e5f370b28c55e5a79",
+            "bytes": 6102
+          },
+          {
+            "path": "COPYING",
+            "sha256": "d2ab5758336489da61c12cc5bb757da5339c4ae9001f9bb0562b4370249af814",
+            "bytes": 1466
+          },
+          {
+            "path": "README.md",
+            "sha256": "59e6e1581cef12a1028a7b0f8bfb55b763dcde97620b82fb1eaca800941b62ba",
+            "bytes": 4584
+          },
+          {
+            "path": "configure.ac",
+            "sha256": "8ba7a25442135c5025454f63892fff1a4a07eba432695f574c72bbcc7c99fc43",
+            "bytes": 6361
+          }
+        ],
+        "cache_path": ".cache/codec-sources/xiph__ogg-v1.3.6.3.6.tar.gz"
+      },
+      "build_status": "NOT RUN",
+      "decode_status": "NOT RUN",
+      "bundled_in_revamped": false
+    },
+    {
+      "repository": "xiph/vorbis",
+      "repository_url": "https://github.com/xiph/vorbis",
+      "reviewed_head_commit": "1b75110b5a2754ba1931d82dd83cb822b266a21d",
+      "reviewed_head_commit_date": "2026-08-04T01:51:25Z",
+      "reviewed_head_files": [
+        {
+          "path": "README.md",
+          "url": "https://raw.githubusercontent.com/xiph/vorbis/1b75110b5a2754ba1931d82dd83cb822b266a21d/README.md",
+          "sha256": "d408e3a8d5eeb70e4dec13fffefbd21c4d4c0b584ae3d6fe4245ef7673a2a739",
+          "bytes": 4786,
+          "cache_path": ".cache/codec-sources/reviewed-head/xiph__vorbis/README.md"
+        },
+        {
+          "path": "COPYING",
+          "url": "https://raw.githubusercontent.com/xiph/vorbis/1b75110b5a2754ba1931d82dd83cb822b266a21d/COPYING",
+          "sha256": "ec1815db59fcd302846df949d7424876cb2e2dc5ed1606c5fb0b36787b1cf43a",
+          "bytes": 1470,
+          "cache_path": ".cache/codec-sources/reviewed-head/xiph__vorbis/COPYING"
+        },
+        {
+          "path": "CMakeLists.txt",
+          "url": "https://raw.githubusercontent.com/xiph/vorbis/1b75110b5a2754ba1931d82dd83cb822b266a21d/CMakeLists.txt",
+          "sha256": "8b2c4e2578556e86e38da988b75b5618a26e5e6d6b5e980db0d556e822d78df4",
+          "bytes": 2854,
+          "cache_path": ".cache/codec-sources/reviewed-head/xiph__vorbis/CMakeLists.txt"
+        },
+        {
+          "path": "include/vorbis/vorbisfile.h",
+          "url": "https://raw.githubusercontent.com/xiph/vorbis/1b75110b5a2754ba1931d82dd83cb822b266a21d/include/vorbis/vorbisfile.h",
+          "sha256": "7d98264e57b0190ef0a2701a0bea5f982e82fc1bedd93cd9408a2fff7790f803",
+          "bytes": 7990,
+          "cache_path": ".cache/codec-sources/reviewed-head/xiph__vorbis/include/vorbis/vorbisfile.h"
+        }
+      ],
+      "downloaded_release_source": {
+        "version": "v1.3.7",
+        "commit": "0657aee69dec8508a0011f47f3b69d7538e9d262",
+        "url": "https://codeload.github.com/xiph/vorbis/tar.gz/0657aee69dec8508a0011f47f3b69d7538e9d262",
+        "origin": "commit-pinned-github-source-archive",
+        "sha256": "6ccc3fa4cfd3072f9a772025cc8fd712098d081c00171b09b6627ffced7faa88",
+        "bytes": 1235008,
+        "download_status": "PASS",
+        "signature_verification": "NOT RUN",
+        "source_file_count": 417,
+        "inspected_archive_files": [
+          {
+            "path": "CMakeLists.txt",
+            "sha256": "66083c2c545fab98a075e3c5aa3b73d113ae41dcfeb6040a5f435e58059e69d5",
+            "bytes": 2705
+          },
+          {
+            "path": "COPYING",
+            "sha256": "ec1815db59fcd302846df949d7424876cb2e2dc5ed1606c5fb0b36787b1cf43a",
+            "bytes": 1470
+          },
+          {
+            "path": "README.md",
+            "sha256": "d408e3a8d5eeb70e4dec13fffefbd21c4d4c0b584ae3d6fe4245ef7673a2a739",
+            "bytes": 4786
+          },
+          {
+            "path": "configure.ac",
+            "sha256": "f28f6a79162f31639d12ab86ffcc496c3bcb0b5e3ede9544eb69ec37abf76901",
+            "bytes": 9618
+          }
+        ],
+        "cache_path": ".cache/codec-sources/xiph__vorbis-v1.3.7.3.7.tar.gz"
+      },
+      "build_status": "NOT RUN",
+      "decode_status": "NOT RUN",
+      "bundled_in_revamped": false
+    },
+    {
+      "repository": "dbry/WavPack",
+      "repository_url": "https://github.com/dbry/WavPack",
+      "reviewed_head_commit": "b0e6c05d27dcb8330adad2061d9a2f4b58a81523",
+      "reviewed_head_commit_date": "2026-09-21T22:10:53Z",
+      "reviewed_head_files": [
+        {
+          "path": "README.md",
+          "url": "https://raw.githubusercontent.com/dbry/WavPack/b0e6c05d27dcb8330adad2061d9a2f4b58a81523/README.md",
+          "sha256": "63f6048f8e8136bd06aea1852e01b57427236f25b74e9c933761571ccfc52ef8",
+          "bytes": 8467,
+          "cache_path": ".cache/codec-sources/reviewed-head/dbry__WavPack/README.md"
+        },
+        {
+          "path": "COPYING",
+          "url": "https://raw.githubusercontent.com/dbry/WavPack/b0e6c05d27dcb8330adad2061d9a2f4b58a81523/COPYING",
+          "sha256": "1703dd391c9b422910287add8483a27d9bead0b0b5ccd6d5017e995a7192b3e2",
+          "bytes": 1561,
+          "cache_path": ".cache/codec-sources/reviewed-head/dbry__WavPack/COPYING"
+        },
+        {
+          "path": "license.txt",
+          "url": "https://raw.githubusercontent.com/dbry/WavPack/b0e6c05d27dcb8330adad2061d9a2f4b58a81523/license.txt",
+          "sha256": "1703dd391c9b422910287add8483a27d9bead0b0b5ccd6d5017e995a7192b3e2",
+          "bytes": 1561,
+          "cache_path": ".cache/codec-sources/reviewed-head/dbry__WavPack/license.txt"
+        },
+        {
+          "path": "CMakeLists.txt",
+          "url": "https://raw.githubusercontent.com/dbry/WavPack/b0e6c05d27dcb8330adad2061d9a2f4b58a81523/CMakeLists.txt",
+          "sha256": "426978adb64e6bfa027f8031afd4617a70dd7513ec82235378b44e917a71b1f1",
+          "bytes": 23778,
+          "cache_path": ".cache/codec-sources/reviewed-head/dbry__WavPack/CMakeLists.txt"
+        },
+        {
+          "path": "include/wavpack.h",
+          "url": "https://raw.githubusercontent.com/dbry/WavPack/b0e6c05d27dcb8330adad2061d9a2f4b58a81523/include/wavpack.h",
+          "sha256": "3c61d65511e258c5dc120a6daaee626d6a1051f3254ca9b67ac654a8f6212a97",
+          "bytes": 21004,
+          "cache_path": ".cache/codec-sources/reviewed-head/dbry__WavPack/include/wavpack.h"
+        }
+      ],
+      "downloaded_release_source": {
+        "version": "5.9.0",
+        "commit": "5803634a030e2a11dba602ba057b89cc34486c67",
+        "url": "https://codeload.github.com/dbry/WavPack/tar.gz/5803634a030e2a11dba602ba057b89cc34486c67",
+        "origin": "commit-pinned-github-source-archive",
+        "sha256": "4edfbb4e79815f4f45ecbde7125fde2bd8f5dbdb9b050c17d4f35cfd0549c62d",
+        "bytes": 2036025,
+        "download_status": "PASS",
+        "signature_verification": "NOT RUN",
+        "source_file_count": 206,
+        "inspected_archive_files": [
+          {
+            "path": "CMakeLists.txt",
+            "sha256": "70dbbf9f812888bf1a62e99ab7e10772abd12f1b9cf585c95672947fa2f4e421",
+            "bytes": 23502
+          },
+          {
+            "path": "COPYING",
+            "sha256": "1703dd391c9b422910287add8483a27d9bead0b0b5ccd6d5017e995a7192b3e2",
+            "bytes": 1561
+          },
+          {
+            "path": "README.md",
+            "sha256": "63f6048f8e8136bd06aea1852e01b57427236f25b74e9c933761571ccfc52ef8",
+            "bytes": 8467
+          },
+          {
+            "path": "configure.ac",
+            "sha256": "532fcfe4a16d56c7e4df42dd6e436be8b6f449ed1e1aaee6e2827336e9575783",
+            "bytes": 6541
+          }
+        ],
+        "cache_path": ".cache/codec-sources/dbry__WavPack-5.9.0.9.0.tar.gz"
+      },
+      "build_status": "NOT RUN",
+      "decode_status": "NOT RUN",
+      "bundled_in_revamped": false
+    },
+    {
+      "repository": "FFmpeg/FFmpeg",
+      "repository_url": "https://github.com/FFmpeg/FFmpeg",
+      "reviewed_head_commit": "bfaef02d16a25df7ee5e2b1c63a57095e9a05ca2",
+      "reviewed_head_commit_date": "2026-09-27T03:03:34Z",
+      "reviewed_head_files": [
+        {
+          "path": "README.md",
+          "url": "https://raw.githubusercontent.com/FFmpeg/FFmpeg/bfaef02d16a25df7ee5e2b1c63a57095e9a05ca2/README.md",
+          "sha256": "7e30f809d40454ebc467cf473a063d7306f5eb836dca6b80668c4427d8845914",
+          "bytes": 1798,
+          "cache_path": ".cache/codec-sources/reviewed-head/FFmpeg__FFmpeg/README.md"
+        },
+        {
+          "path": "LICENSE.md",
+          "url": "https://raw.githubusercontent.com/FFmpeg/FFmpeg/bfaef02d16a25df7ee5e2b1c63a57095e9a05ca2/LICENSE.md",
+          "sha256": "e6dc72d5665a1ebd6dcc841de59278dad4ca77ecc47b03f1064a55c3e9ea8bb8",
+          "bytes": 4352,
+          "cache_path": ".cache/codec-sources/reviewed-head/FFmpeg__FFmpeg/LICENSE.md"
+        },
+        {
+          "path": "COPYING.LGPLv2.1",
+          "url": "https://raw.githubusercontent.com/FFmpeg/FFmpeg/bfaef02d16a25df7ee5e2b1c63a57095e9a05ca2/COPYING.LGPLv2.1",
+          "sha256": "246041b6ecf9bc32d718a62c57877c78b5eb397b6467e74ed7ae2626ab189c30",
+          "bytes": 26517,
+          "cache_path": ".cache/codec-sources/reviewed-head/FFmpeg__FFmpeg/COPYING.LGPLv2.1"
+        },
+        {
+          "path": "configure",
+          "url": "https://raw.githubusercontent.com/FFmpeg/FFmpeg/bfaef02d16a25df7ee5e2b1c63a57095e9a05ca2/configure",
+          "sha256": "f30b7e66ce27fcf0ad56aecaee2545ca86faec61e71fa36dcd41b23d7757d5ef",
+          "bytes": 307018,
+          "cache_path": ".cache/codec-sources/reviewed-head/FFmpeg__FFmpeg/configure"
+        },
+        {
+          "path": "libavcodec/ape.c",
+          "error": "HTTP Error 404: Not Found"
+        },
+        {
+          "path": "libavcodec/mpc7.c",
+          "url": "https://raw.githubusercontent.com/FFmpeg/FFmpeg/bfaef02d16a25df7ee5e2b1c63a57095e9a05ca2/libavcodec/mpc7.c",
+          "sha256": "1364810b9ae6fd5eb4d191c09e55fed8105783a226a34f71580caa1dbf9b6aed",
+          "bytes": 11104,
+          "cache_path": ".cache/codec-sources/reviewed-head/FFmpeg__FFmpeg/libavcodec/mpc7.c"
+        },
+        {
+          "path": "libavcodec/mpc8.c",
+          "url": "https://raw.githubusercontent.com/FFmpeg/FFmpeg/bfaef02d16a25df7ee5e2b1c63a57095e9a05ca2/libavcodec/mpc8.c",
+          "sha256": "fefbd4df70245bd5b775cf77a8ddea561b1653ad95b0135ac9dc632de25d4f3c",
+          "bytes": 13358,
+          "cache_path": ".cache/codec-sources/reviewed-head/FFmpeg__FFmpeg/libavcodec/mpc8.c"
+        },
+        {
+          "path": "libavcodec/dsddec.c",
+          "url": "https://raw.githubusercontent.com/FFmpeg/FFmpeg/bfaef02d16a25df7ee5e2b1c63a57095e9a05ca2/libavcodec/dsddec.c",
+          "sha256": "70ec39d32d77ee81001ce666c12aa3a9a8737a91c78362387a0afadc4c9ed12b",
+          "bytes": 5195,
+          "cache_path": ".cache/codec-sources/reviewed-head/FFmpeg__FFmpeg/libavcodec/dsddec.c"
+        },
+        {
+          "path": "libavcodec/wmalosslessdec.c",
+          "url": "https://raw.githubusercontent.com/FFmpeg/FFmpeg/bfaef02d16a25df7ee5e2b1c63a57095e9a05ca2/libavcodec/wmalosslessdec.c",
+          "sha256": "37af74c8eb8216b394b7e61b1861b4bef051b9e18a7e5875eae58febf58b1454",
+          "bytes": 50536,
+          "cache_path": ".cache/codec-sources/reviewed-head/FFmpeg__FFmpeg/libavcodec/wmalosslessdec.c"
+        },
+        {
+          "path": "libavcodec/Makefile",
+          "url": "https://raw.githubusercontent.com/FFmpeg/FFmpeg/bfaef02d16a25df7ee5e2b1c63a57095e9a05ca2/libavcodec/Makefile",
+          "sha256": "5d510a474d8d68c6003438a29ca06ad02473667599540419358ecf97f5f2bbfc",
+          "bytes": 86222,
+          "cache_path": ".cache/codec-sources/reviewed-head/FFmpeg__FFmpeg/libavcodec/Makefile"
+        },
+        {
+          "path": "libavformat/Makefile",
+          "url": "https://raw.githubusercontent.com/FFmpeg/FFmpeg/bfaef02d16a25df7ee5e2b1c63a57095e9a05ca2/libavformat/Makefile",
+          "sha256": "3644561b707a5e687d63b995b6cebdac6c2fe72194f9686b6e1795c257306673",
+          "bytes": 46050,
+          "cache_path": ".cache/codec-sources/reviewed-head/FFmpeg__FFmpeg/libavformat/Makefile"
+        },
+        {
+          "path": "libavcodec/apedec.c",
+          "url": "https://raw.githubusercontent.com/FFmpeg/FFmpeg/bfaef02d16a25df7ee5e2b1c63a57095e9a05ca2/libavcodec/apedec.c",
+          "sha256": "981f664b9a9489979cf499c0eb7eb319c46547849719fa2e06363f357faacb50",
+          "bytes": 58108,
+          "cache_path": ".cache/codec-sources/reviewed-head/FFmpeg__FFmpeg/libavcodec/apedec.c"
+        },
+        {
+          "path": "libavformat/dsfdec.c",
+          "url": "https://raw.githubusercontent.com/FFmpeg/FFmpeg/bfaef02d16a25df7ee5e2b1c63a57095e9a05ca2/libavformat/dsfdec.c",
+          "sha256": "37cbfe4d1df4fb02c6b5c8d83923c7e4ecabeeb9beef1c6b46aae55185cc0cd0",
+          "bytes": 7213,
+          "cache_path": ".cache/codec-sources/reviewed-head/FFmpeg__FFmpeg/libavformat/dsfdec.c"
+        },
+        {
+          "path": "libavformat/iff.c",
+          "url": "https://raw.githubusercontent.com/FFmpeg/FFmpeg/bfaef02d16a25df7ee5e2b1c63a57095e9a05ca2/libavformat/iff.c",
+          "sha256": "c5c6c1a38984f006a10aa17a9df00b78274df004f108307e235284be20f10b78",
+          "bytes": 37959,
+          "cache_path": ".cache/codec-sources/reviewed-head/FFmpeg__FFmpeg/libavformat/iff.c"
+        },
+        {
+          "path": "libavcodec/wmadec.c",
+          "url": "https://raw.githubusercontent.com/FFmpeg/FFmpeg/bfaef02d16a25df7ee5e2b1c63a57095e9a05ca2/libavcodec/wmadec.c",
+          "sha256": "652c5b7ba39606e1a19e55b6ca3a5db174cfc2354c1f09313968d83aaf2d7938",
+          "bytes": 36622,
+          "cache_path": ".cache/codec-sources/reviewed-head/FFmpeg__FFmpeg/libavcodec/wmadec.c"
+        },
+        {
+          "path": "libavcodec/wmaprodec.c",
+          "url": "https://raw.githubusercontent.com/FFmpeg/FFmpeg/bfaef02d16a25df7ee5e2b1c63a57095e9a05ca2/libavcodec/wmaprodec.c",
+          "sha256": "803547a38dea1294891c00402d6b3576a16053b0f00b395768c4983740c86553",
+          "bytes": 82657,
+          "cache_path": ".cache/codec-sources/reviewed-head/FFmpeg__FFmpeg/libavcodec/wmaprodec.c"
+        },
+        {
+          "path": "libavcodec/wmavoice.c",
+          "url": "https://raw.githubusercontent.com/FFmpeg/FFmpeg/bfaef02d16a25df7ee5e2b1c63a57095e9a05ca2/libavcodec/wmavoice.c",
+          "sha256": "f4e77847584383f3a3c145ace8b4bbe6eee13811362b0d9923d4f4cc450a4d37",
+          "bytes": 81308,
+          "cache_path": ".cache/codec-sources/reviewed-head/FFmpeg__FFmpeg/libavcodec/wmavoice.c"
+        }
+      ],
+      "downloaded_release_source": {
+        "version": "n9.0.2",
+        "commit": "946fcce07b6dcd0331c8cc609192aeff5e1924f8",
+        "url": "https://codeload.github.com/FFmpeg/FFmpeg/tar.gz/946fcce07b6dcd0331c8cc609192aeff5e1924f8",
+        "origin": "commit-pinned-github-source-archive",
+        "sha256": "0aa2b1de2a5698b20a23e93d539a9a8e82ca0117496c5bdf05d198805f42bb3b",
+        "bytes": 17333895,
+        "download_status": "PASS",
+        "signature_verification": "NOT RUN",
+        "source_file_count": 10424,
+        "inspected_archive_files": [
+          {
+            "path": "LICENSE.md",
+            "sha256": "2e1d16c72fd74e12063776371da757322f8b77589386532f4fd8634bde7de1af",
+            "bytes": 4346
+          },
+          {
+            "path": "README.md",
+            "sha256": "7e30f809d40454ebc467cf473a063d7306f5eb836dca6b80668c4427d8845914",
+            "bytes": 1798
+          },
+          {
+            "path": "configure",
+            "sha256": "5b281b249ad5ad859030b4da0a24ec105b5abff7b3d87a65b302df8bf5fd9833",
+            "bytes": 311304
+          },
+          {
+            "path": "libavcodec/apedec.c",
+            "sha256": "981f664b9a9489979cf499c0eb7eb319c46547849719fa2e06363f357faacb50",
+            "bytes": 58108
+          },
+          {
+            "path": "libavcodec/dsddec.c",
+            "sha256": "76ea3a7e04baf83eb71c90b53f06c038eca745ce47d8814e4d57cbc83bb15763",
+            "bytes": 4356
+          },
+          {
+            "path": "libavcodec/mpc7.c",
+            "sha256": "1364810b9ae6fd5eb4d191c09e55fed8105783a226a34f71580caa1dbf9b6aed",
+            "bytes": 11104
+          },
+          {
+            "path": "libavcodec/mpc8.c",
+            "sha256": "fefbd4df70245bd5b775cf77a8ddea561b1653ad95b0135ac9dc632de25d4f3c",
+            "bytes": 13358
+          },
+          {
+            "path": "libavcodec/wmalosslessdec.c",
+            "sha256": "37af74c8eb8216b394b7e61b1861b4bef051b9e18a7e5875eae58febf58b1454",
+            "bytes": 50536
+          }
+        ],
+        "cache_path": ".cache/codec-sources/FFmpeg__FFmpeg-n9.0.2.0.2.tar.gz"
+      },
+      "build_status": "NOT RUN",
+      "decode_status": "NOT RUN",
+      "bundled_in_revamped": false
+    },
+    {
+      "repository": "libsndfile/libsndfile",
+      "repository_url": "https://github.com/libsndfile/libsndfile",
+      "reviewed_head_commit": "b9103bd48b6c8fb517ae737fe3baee0c718b804c",
+      "reviewed_head_commit_date": "2026-09-01T09:08:11Z",
+      "reviewed_head_files": [
+        {
+          "path": "README.md",
+          "url": "https://raw.githubusercontent.com/libsndfile/libsndfile/b9103bd48b6c8fb517ae737fe3baee0c718b804c/README.md",
+          "sha256": "9a41bb69194c78407a6a0008b59028bc7e4ba0adde79c738bac1bcf82ea05e5e",
+          "bytes": 12743,
+          "cache_path": ".cache/codec-sources/reviewed-head/libsndfile__libsndfile/README.md"
+        },
+        {
+          "path": "COPYING",
+          "url": "https://raw.githubusercontent.com/libsndfile/libsndfile/b9103bd48b6c8fb517ae737fe3baee0c718b804c/COPYING",
+          "sha256": "ad01ea5cd2755f6048383c8d54c88459cd6fcb17757c5c8892f8c5ea060f6140",
+          "bytes": 26518,
+          "cache_path": ".cache/codec-sources/reviewed-head/libsndfile__libsndfile/COPYING"
+        },
+        {
+          "path": "CMakeLists.txt",
+          "url": "https://raw.githubusercontent.com/libsndfile/libsndfile/b9103bd48b6c8fb517ae737fe3baee0c718b804c/CMakeLists.txt",
+          "sha256": "9ebb2ed7cf38796c02640e9649592963fc3429b089ac8b9782ebeff0525fa8ee",
+          "bytes": 41690,
+          "cache_path": ".cache/codec-sources/reviewed-head/libsndfile__libsndfile/CMakeLists.txt"
+        }
+      ],
+      "downloaded_release_source": {
+        "version": "1.2.2",
+        "commit": "72f6af15e8f85157bd622ed45b979025828b7001",
+        "url": "https://codeload.github.com/libsndfile/libsndfile/tar.gz/72f6af15e8f85157bd622ed45b979025828b7001",
+        "origin": "commit-pinned-github-source-archive",
+        "sha256": "188839b1bedccdf213034fcc74cc2773b170cfa3b2d7a462ac04fb982fcef7b3",
+        "bytes": 685430,
+        "download_status": "PASS",
+        "signature_verification": "NOT RUN",
+        "source_file_count": 359,
+        "inspected_archive_files": [
+          {
+            "path": "CMakeLists.txt",
+            "sha256": "b437038693c553caa852f63b0335184c2d1bcd68facd8bda816d23877a82e5b5",
+            "bytes": 41722
+          },
+          {
+            "path": "COPYING",
+            "sha256": "ad01ea5cd2755f6048383c8d54c88459cd6fcb17757c5c8892f8c5ea060f6140",
+            "bytes": 26518
+          },
+          {
+            "path": "README",
+            "sha256": "1f279a0475740356655768d80a8f19f305927fc47e0d273207103a187f9588fa",
+            "bytes": 2013
+          },
+          {
+            "path": "README.md",
+            "sha256": "8e2d7d35ff9c31958acf70475ecdc2254d1446eb4409946a0f3c89ae8dac2576",
+            "bytes": 12988
+          },
+          {
+            "path": "configure.ac",
+            "sha256": "305e353e61a588df6aa4594f34cd0a7733737cbc62d63442b51c1ab6eb4a9f74",
+            "bytes": 26266
+          }
+        ],
+        "cache_path": ".cache/codec-sources/libsndfile__libsndfile-1.2.2.2.2.tar.gz"
+      },
+      "build_status": "NOT RUN",
+      "decode_status": "NOT RUN",
+      "bundled_in_revamped": false
+    },
+    {
+      "repository": "madebr/mpg123",
+      "repository_url": "https://github.com/madebr/mpg123",
+      "reviewed_head_commit": "db58b4ab4bca95032328b4dd01506aad54cb4ac8",
+      "reviewed_head_commit_date": "2026-09-17T20:45:14Z",
+      "reviewed_head_files": [
+        {
+          "path": "README",
+          "url": "https://raw.githubusercontent.com/madebr/mpg123/db58b4ab4bca95032328b4dd01506aad54cb4ac8/README",
+          "sha256": "2460fe239649aa87cedc83a1014548852d1c4b6292d2cbecc7d7ed4796c49b40",
+          "bytes": 11992,
+          "cache_path": ".cache/codec-sources/reviewed-head/madebr__mpg123/README"
+        },
+        {
+          "path": "README.md",
+          "url": "https://raw.githubusercontent.com/madebr/mpg123/db58b4ab4bca95032328b4dd01506aad54cb4ac8/README.md",
+          "sha256": "3bd9eb324cc0d4626c88907696e05f69dafdd16e0537b3c9310a3e5175c813ed",
+          "bytes": 912,
+          "cache_path": ".cache/codec-sources/reviewed-head/madebr__mpg123/README.md"
+        },
+        {
+          "path": "COPYING",
+          "url": "https://raw.githubusercontent.com/madebr/mpg123/db58b4ab4bca95032328b4dd01506aad54cb4ac8/COPYING",
+          "sha256": "c22482728a634a8dfdb4ff72a96d4c1ed64cd8f3e79335c401751ac591609366",
+          "bytes": 40718,
+          "cache_path": ".cache/codec-sources/reviewed-head/madebr__mpg123/COPYING"
+        },
+        {
+          "path": "configure.ac",
+          "url": "https://raw.githubusercontent.com/madebr/mpg123/db58b4ab4bca95032328b4dd01506aad54cb4ac8/configure.ac",
+          "sha256": "450164601de0650114afa883ca2df3cf97f995e85f773c033049d0dbccaf9253",
+          "bytes": 97180,
+          "cache_path": ".cache/codec-sources/reviewed-head/madebr__mpg123/configure.ac"
+        }
+      ],
+      "downloaded_release_source": {
+        "version": "1.33.7",
+        "url": "https://www.mpg123.de/download/mpg123-1.33.7.tar.bz2",
+        "commit": null,
+        "origin": "official-release-tarball",
+        "sha256": "31d0e35a4ca567ec9b5ebda6c3062bb4435d6d3eacd6ef0d95cadd7854dc03ee",
+        "bytes": 1126376,
+        "download_status": "PASS",
+        "signature_verification": "NOT RUN",
+        "source_file_count": 366,
+        "inspected_archive_files": [
+          {
+            "path": "configure.ac",
+            "sha256": "450164601de0650114afa883ca2df3cf97f995e85f773c033049d0dbccaf9253",
+            "bytes": 97180
+          },
+          {
+            "path": "COPYING",
+            "sha256": "c22482728a634a8dfdb4ff72a96d4c1ed64cd8f3e79335c401751ac591609366",
+            "bytes": 40718
+          },
+          {
+            "path": "README",
+            "sha256": "2460fe239649aa87cedc83a1014548852d1c4b6292d2cbecc7d7ed4796c49b40",
+            "bytes": 11992
+          },
+          {
+            "path": "configure",
+            "sha256": "3e164f45df0eaf3a6a202d0784cd418b157350a28af503235bcb788b39c63920",
+            "bytes": 702414
+          }
+        ],
+        "cache_path": ".cache/codec-sources/madebr__mpg123-1.33.7.33.7.tar.bz2"
+      },
+      "build_status": "NOT RUN",
+      "decode_status": "NOT RUN",
+      "bundled_in_revamped": false
+    }
+  ],
+  "native_runtime_enumeration": {
+    "date": "2026-09-27",
+    "platform": "macOS host process only",
+    "os_version": "27.2",
+    "os_build": "26B5091g",
+    "architecture": "arm64",
+    "decoded_media": false,
+    "decoder_format_ids": {
+      "status": 0,
+      "values": [
+        ".mp1",
+        ".mp2",
+        ".mp3",
+        "aac ",
+        "aace",
+        "aacf",
+        "aacg",
+        "aach",
+        "aacl",
+        "aacp",
+        "ac-3",
+        "aes3",
+        "alac",
+        "alaw",
+        "apac",
+        "dvi8",
+        "ec-3",
+        "flac",
+        "ilbc",
+        "ima4",
+        "lpcm",
+        "ms\u0000\u0002",
+        "ms\u0000\u0011",
+        "ms\u00001",
+        "opus",
+        "paac",
+        "pac3",
+        "pach",
+        "pacp",
+        "pec3",
+        "pusa",
+        "qaac",
+        "qac3",
+        "qach",
+        "qacp",
+        "qapc",
+        "qec3",
+        "qflc",
+        "qlac",
+        "qusa",
+        "samr",
+        "sawb",
+        "ulaw",
+        "usac",
+        "vorb",
+        "zaac",
+        "zac3",
+        "zach",
+        "zacp",
+        "zec3",
+        "zlac"
+      ]
+    },
+    "readable_file_types": {
+      "status": 0,
+      "values": [
+        "3gp2",
+        "3gpp",
+        "AIFC",
+        "AIFF",
+        "BW64",
+        "MPG1",
+        "MPG2",
+        "MPG3",
+        "MooV",
+        "NeXT",
+        "Oggf",
+        "RF64",
+        "Sd2f",
+        "W64f",
+        "WAVE",
+        "ac-3",
+        "adts",
+        "amrf",
+        "caff",
+        "ec-3",
+        "flac",
+        "loas",
+        "m4af",
+        "m4bf",
+        "mp4f"
+      ]
+    },
+    "file_type_formats": {
+      "3gp2": {
+        "status": 0,
+        "values": [
+          "aac ",
+          "aace",
+          "aacf",
+          "aacg",
+          "aach",
+          "aacl",
+          "aacp",
+          "samr",
+          "sawb",
+          "usac"
+        ]
+      },
+      "3gpp": {
+        "status": 0,
+        "values": [
+          "aac ",
+          "aace",
+          "aacf",
+          "aacg",
+          "aach",
+          "aacl",
+          "aacp",
+          "samr",
+          "sawb",
+          "usac"
+        ]
+      },
+      "AIFC": {
+        "status": 0,
+        "values": [
+          "lpcm",
+          "aes3",
+          "alaw",
+          "dvi8",
+          "ilbc",
+          "ima4",
+          "ms\u0000\u0002",
+          "ms\u0000\u0011",
+          "ms\u00001",
+          "ulaw",
+          ".mp2"
+        ]
+      },
+      "AIFF": {
+        "status": 0,
+        "values": [
+          "lpcm"
+        ]
+      },
+      "BW64": {
+        "status": 0,
+        "values": [
+          "lpcm",
+          "ulaw",
+          "alaw",
+          "ms\u0000\u0011",
+          "ms\u0000\u0002",
+          "ms\u00001"
+        ]
+      },
+      "MPG1": {
+        "status": 0,
+        "values": [
+          ".mp1"
+        ]
+      },
+      "MPG2": {
+        "status": 0,
+        "values": [
+          ".mp2"
+        ]
+      },
+      "MPG3": {
+        "status": 0,
+        "values": [
+          ".mp3"
+        ]
+      },
+      "MooV": {
+        "status": 0,
+        "values": [
+          ".mp1",
+          ".mp2",
+          ".mp3",
+          "aac ",
+          "aace",
+          "aacf",
+          "aacg",
+          "aach",
+          "aacl",
+          "aacp",
+          "ac-3",
+          "aes3",
+          "alac",
+          "alaw",
+          "apac",
+          "dvi8",
+          "ec-3",
+          "flac",
+          "ilbc",
+          "ima4",
+          "lpcm",
+          "ms\u0000\u0002",
+          "ms\u0000\u0011",
+          "ms\u00001",
+          "opus",
+          "paac",
+          "pac3",
+          "pach",
+          "pacp",
+          "pec3",
+          "pusa",
+          "qaac",
+          "qac3",
+          "qach",
+          "qacp",
+          "qapc",
+          "qec3",
+          "qflc",
+          "qlac",
+          "qusa",
+          "samr",
+          "sawb",
+          "ulaw",
+          "usac",
+          "vorb",
+          "zaac",
+          "zac3",
+          "zach",
+          "zacp",
+          "zec3",
+          "zlac"
+        ]
+      },
+      "NeXT": {
+        "status": 0,
+        "values": [
+          "lpcm",
+          "ulaw",
+          "alaw"
+        ]
+      },
+      "Oggf": {
+        "status": 0,
+        "values": [
+          "opus",
+          "flac",
+          "vorb"
+        ]
+      },
+      "RF64": {
+        "status": 0,
+        "values": [
+          "lpcm",
+          "ulaw",
+          "alaw",
+          "ms\u0000\u0011",
+          "ms\u0000\u0002",
+          "ms\u00001"
+        ]
+      },
+      "Sd2f": {
+        "status": 0,
+        "values": [
+          "lpcm"
+        ]
+      },
+      "W64f": {
+        "status": 0,
+        "values": [
+          "lpcm",
+          "ulaw",
+          "alaw",
+          "ms\u0000\u0011",
+          "ms\u0000\u0002",
+          "ms\u00001"
+        ]
+      },
+      "WAVE": {
+        "status": 0,
+        "values": [
+          "lpcm",
+          "ulaw",
+          "alaw",
+          "ms\u0000\u0011",
+          "ms\u0000\u0002",
+          "ms\u00001"
+        ]
+      },
+      "ac-3": {
+        "status": 0,
+        "values": [
+          "ac-3"
+        ]
+      },
+      "adts": {
+        "status": 0,
+        "values": [
+          "aac ",
+          "aach",
+          "aacp"
+        ]
+      },
+      "amrf": {
+        "status": 0,
+        "values": [
+          "samr",
+          "sawb"
+        ]
+      },
+      "caff": {
+        "status": 0,
+        "values": [
+          ".mp1",
+          ".mp2",
+          ".mp3",
+          "aac ",
+          "aace",
+          "aacf",
+          "aacg",
+          "aach",
+          "aacl",
+          "aacp",
+          "ac-3",
+          "aes3",
+          "alac",
+          "alaw",
+          "apac",
+          "dvi8",
+          "ec-3",
+          "flac",
+          "ilbc",
+          "ima4",
+          "lpcm",
+          "ms\u0000\u0002",
+          "ms\u0000\u0011",
+          "ms\u00001",
+          "opus",
+          "paac",
+          "pac3",
+          "pach",
+          "pacp",
+          "pec3",
+          "pusa",
+          "qaac",
+          "qac3",
+          "qach",
+          "qacp",
+          "qapc",
+          "qec3",
+          "qflc",
+          "qlac",
+          "qusa",
+          "samr",
+          "sawb",
+          "ulaw",
+          "usac",
+          "vorb",
+          "zaac",
+          "zac3",
+          "zach",
+          "zacp",
+          "zec3",
+          "zlac"
+        ]
+      },
+      "ec-3": {
+        "status": 0,
+        "values": [
+          "ec-3"
+        ]
+      },
+      "flac": {
+        "status": 0,
+        "values": [
+          "flac"
+        ]
+      },
+      "loas": {
+        "status": 0,
+        "values": [
+          ".mp1",
+          ".mp2",
+          "aac ",
+          "aace",
+          "aacf",
+          "aacg",
+          "aach",
+          "aacl",
+          "aacp",
+          "usac"
+        ]
+      },
+      "m4af": {
+        "status": 0,
+        "values": [
+          ".mp1",
+          ".mp2",
+          ".mp3",
+          "aac ",
+          "aace",
+          "aacf",
+          "aacg",
+          "aach",
+          "aacl",
+          "aacp",
+          "ac-3",
+          "alac",
+          "ec-3",
+          "flac",
+          "lpcm",
+          "paac",
+          "pac3",
+          "pec3"
+        ]
+      },
+      "m4bf": {
+        "status": 0,
+        "values": [
+          "aac ",
+          "aace",
+          "aacf",
+          "aacg",
+          "aach",
+          "aacl",
+          "aacp",
+          "paac"
+        ]
+      },
+      "mp4f": {
+        "status": 0,
+        "values": [
+          ".mp1",
+          ".mp2",
+          ".mp3",
+          "aac ",
+          "aace",
+          "aacf",
+          "aacg",
+          "aach",
+          "aacl",
+          "aacp",
+          "ac-3",
+          "alac",
+          "apac",
+          "ec-3",
+          "flac",
+          "lpcm",
+          "opus",
+          "paac",
+          "pac3",
+          "pach",
+          "pacp",
+          "pec3",
+          "pusa",
+          "qaac",
+          "qac3",
+          "qach",
+          "qacp",
+          "qapc",
+          "qec3",
+          "qflc",
+          "qlac",
+          "qusa",
+          "samr",
+          "sawb",
+          "usac"
+        ]
+      }
+    },
+    "reproduction_source": "research/codecs/probe_native_formats.py",
+    "reproduction_command": "python3 research/codecs/probe_native_formats.py",
+    "reproduction_source_sha256": "4b471736c403812527dec742680b8e137171b3aca9634417740422dfd0083e1b",
+    "reproduction_status": "PASS"
+  },
+  "source_archives_git_tracked": false
+}

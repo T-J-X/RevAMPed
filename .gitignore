@@ -1,0 +1,12 @@
+.DS_Store
+.build/
+**/.build/
+.cache/
+DerivedData/
+artifacts/private/
+artifacts/build/
+*.xcuserstate
+xcuserdata/
+
+artifacts/audio-probe/media/
+artifacts/audio-probe/native-decode-probe

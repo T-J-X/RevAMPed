@@ -1,0 +1,234 @@
+import Foundation
+import PlaybackKit
+import RevAMPedDomain
+import Testing
+@testable import LibraryStore
+@testable import MacNative
+
+private let fixtureLibrary = DeviceLibraryID(rawValue: UUID(uuidString: "10000000-0000-0000-0000-000000000001")!)
+
+private func record(_ number: Int, title: String? = "Shared Song", album: String? = "Shared Album",
+                    disc: Int? = 1, track: Int? = 1, availability: LocalMusicAvailability = .ready) -> LocalMusicRecord {
+    let id = UUID(uuidString: String(format: "20000000-0000-0000-0000-%012d", number))!
+    return .init(id: .init(libraryID: fixtureLibrary, rawValue: id), artifactID: id,
+        originalSHA256: String(repeating: "a", count: 64), bytes: 32, displayFilename: "fixture-\(number).audio",
+        metadata: .init(title: title, artist: "Labelled fixture artist", album: album, trackNumber: track, discNumber: disc),
+        // Frozen validation accepts only this backend string; these numbers are fictional fixture inputs.
+        sourceFormat: .init(codec: "CPU fixture"), decoder: .init(backend: "AVFoundation", decodedFrames: 32,
+            sampleRate: 44_100, channels: 1), duration: 1, addedAt: Date(timeIntervalSince1970: 1), availability: availability)
+}
+private func catalog(_ records: [LocalMusicRecord], playlists: [DevicePlaylist] = [], context: UUID = UUID()) throws -> MacMusicIntentCatalog {
+    try .make(contextID: context, libraryID: fixtureLibrary, playlistSessionID: UUID(),
+              records: records, playlists: playlists, canSetEqualizer: true)
+}
+
+/// Fictional inspection evidence only. The real store copies/hashes bytes; no native decoder/output is invoked.
+private struct SiriFixtureInspector: LocalMusicInspecting {
+    func inspect(_ url: URL, control: ManagedOriginalControl) async throws -> LocalMusicInspectionResult {
+        try control.check()
+        return .init(metadata: .init(title: "Fixture Song", artist: "Fixture Artist", album: "Fixture Album"),
+            // Schema-compatible fictional evidence; no AVFoundation object or decoder is created.
+            sourceFormat: .init(codec: "CPU fixture"), decoder: .init(backend: "AVFoundation", decodedFrames: 32,
+                sampleRate: 44_100, channels: 1), duration: 1, artwork: nil, lyrics: nil)
+    }
+    func embedded(_ url: URL, control: ManagedOriginalControl) async throws -> (artwork: Data?, lyrics: String?) {
+        try control.check(); return (nil, nil)
+    }
+}
+private extension LibraryStore {
+    func installSiriFixtureInspector() { localMusicInspector = SiriFixtureInspector() }
+}
+private struct StoreFixture {
+    let root: URL
+    let store: LibraryStore
+    let library: DeviceLibraryID
+    let ids: [LocalMusicID]
+    static func make() async throws -> Self {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("RevAMPed-Siri-CPU-\(UUID())")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let store = try LibraryStore(root: root)
+        await store.installSiriFixtureInspector()
+        let library = try await store.deviceLibrary()
+        let a = root.appendingPathComponent("fixture-a.audio"), b = root.appendingPathComponent("fixture-b.audio")
+        try Data(repeating: 1, count: 32).write(to: a); try Data(repeating: 2, count: 32).write(to: b)
+        let result = try await store.importLocalMusic([a, b, a], into: library, batchID: UUID(),
+            policy: .init(minimumFreeBytes: 0, duplicates: .keepBoth))
+        let ids = try result.outcomes.map { try #require($0.recordingID) }
+        return .init(root: root, store: store, library: library, ids: ids)
+    }
+}
+private actor ProjectionGate {
+    private var isOpen = false
+    private var continuations: [CheckedContinuation<Void, Never>] = []
+    func wait() async { if !isOpen { await withCheckedContinuation { continuations.append($0) } } }
+    func open() { isOpen = true; continuations.forEach { $0.resume() }; continuations = [] }
+}
+
+struct MacMusicIntentChecks {
+    /// Logical command-boundary checks use the real production fence and pure queue.
+    /// They never construct MacAppModel, a controller, an AV player or native UI.
+    @MainActor @Test func admittedSameCurrentSelectionRetiresSuspendedNamedRequest() async {
+        let first = QueueEntry(track: record(1).track), second = QueueEntry(track: record(2).track)
+        var queue = PlaybackQueue(snapshot: .init(entries: [first, second], currentID: first.id))
+        let before = queue.snapshot
+        var fence = MacMusicIntentCommandFence()
+        let request = fence.admit()
+        let gate = ProjectionGate()
+        let pending = Task { await gate.wait(); return fence.isCurrent(request) }
+        fence.admit() // The accepted model select path invokes this before dispatch.
+        queue.select(first.id)
+        #expect(queue.snapshot == before)
+        await gate.open()
+        #expect(await pending.value == false)
+    }
+
+    @MainActor @Test func admittedMoveUndoABARetiresSuspendedNamedRequest() async {
+        let first = QueueEntry(track: record(1).track), second = QueueEntry(track: record(2).track)
+        var queue = PlaybackQueue(snapshot: .init(entries: [first, second], currentID: first.id, position: 12))
+        let before = queue.snapshot
+        var fence = MacMusicIntentCommandFence()
+        let request = fence.admit()
+        let gate = ProjectionGate()
+        let pending = Task { await gate.wait(); return fence.isCurrent(request) }
+        fence.admit() // Accepted move.
+        queue.move(first.id, before: nil)
+        fence.admit() // Accepted undo; restoring values cannot restore authority.
+        queue.undo()
+        #expect(queue.snapshot == before)
+        await gate.open()
+        #expect(await pending.value == false)
+    }
+
+    @Test func matchingRecordingWithoutChildDispatchCannotAcknowledgeRequest() {
+        let same = record(1).track
+        let first = QueueEntry(track: same), repeated = QueueEntry(track: same)
+        var queue = PlaybackQueue(snapshot: .init(entries: [first, repeated], currentID: first.id))
+        var fence = MacMusicIntentCommandFence()
+        let request = fence.admit()
+        queue.select(repeated.id) // Pure occurrence advance; no model command was admitted.
+        #expect(queue.current?.track.id == same.id && queue.snapshot.currentID != first.id)
+        #expect(fence.isCurrent(request) && !fence.didDispatch(request))
+        fence.recordDispatch(request)
+        #expect(fence.didDispatch(request))
+        let replacement = fence.admit()
+        fence.recordDispatch(request) // A stale child's receipt cannot acknowledge its replacement.
+        #expect(!fence.didDispatch(request) && !fence.didDispatch(replacement))
+    }
+
+    @Test func stableScopedIdentifiersSurviveNewProjectionLifetimes() throws {
+        let media = MediaID(account: "a", server: "s", library: "l", key: "k")
+        #expect(MacMusicIntentCatalog.mediaID(media) == "eyJhY2NvdW50IjoiYSIsImtleSI6ImsiLCJsaWJyYXJ5IjoibCIsInNlcnZlciI6InMifQ")
+        let a = try catalog([record(1)]), b = try catalog([record(1)])
+        #expect(a.songs[0].id == b.songs[0].id && a.contextID != b.contextID)
+        let playlist = DevicePlaylistID(libraryID: fixtureLibrary, rawValue: UUID(uuidString: "30000000-0000-0000-0000-000000000001")!)
+        let encoded = MacMusicIntentCatalog.playlistID(playlist)
+        #expect(encoded == "device-playlist-v1:10000000-0000-0000-0000-000000000001:30000000-0000-0000-0000-000000000001")
+        #expect(try MacMusicIntentCatalog.decodePlaylistID(encoded, in: fixtureLibrary) == playlist)
+        #expect(throws: MacMusicIntentError.self) { try MacMusicIntentCatalog.decodePlaylistID(encoded, in: .init(rawValue: UUID())) }
+        #expect(throws: MacMusicIntentError.self) { try MacMusicIntentCatalog.decodePlaylistID("30000000-0000-0000-0000-000000000001", in: fixtureLibrary) }
+    }
+
+    @Test func authoredAlbumOrderStableTiesAndUnknownMetadataIsolation() throws {
+        let rows = [record(1, disc: 2, track: 1), record(2, disc: 1, track: 2), record(3, disc: 1, track: 1),
+                    record(4, disc: 1, track: nil), record(5, disc: nil, track: nil), record(6, disc: 1, track: 1)]
+        let a = try catalog(rows), b = try catalog(rows.reversed())
+        #expect(a.albums[0].tracks.map(\.id) == b.albums[0].tracks.map(\.id))
+        #expect(Set(a.albums[0].tracks.prefix(2).map(\.id)) == Set([rows[2].id.mediaID, rows[5].id.mediaID]))
+        #expect(a.albums[0].tracks.dropFirst(2).map(\.id) == [rows[1], rows[3], rows[0], rows[4]].map { $0.id.mediaID })
+        let unknown = try catalog([record(7, title: nil, album: nil), record(8, title: nil, album: nil)])
+        #expect(unknown.albums.count == 2 && Set(unknown.albums.map(\.id)).count == 2)
+    }
+
+    @Test func genuineQueryHelpersKeepAmbiguityAndRequestedIdentifierOrder() throws {
+        let a = try catalog((1...60).map { record($0) })
+        #expect(a.matchingSongs("Shared Song").count == 50 && a.matchingSongs(" ").count == 20)
+        #expect(a.matchingSongs("Labelled fixture artist").count == 50)
+        #expect(a.matchingAlbums("Shared Album").count == 1)
+        let ids = [a.songs[4].id, "unknown", a.songs[0].id, a.songs[4].id]
+        #expect(MacMusicIntentCatalog.hydrate(ids, from: a.songs).map(\.id) == [ids[0], ids[2], ids[3]])
+        #expect(Set(a.songs.map(\.id)).count == 60)
+    }
+
+    @Test func completeAdmissionRejectsUnavailableAndUnregisteredRows() throws {
+        let a = record(1), missing = record(2, availability: .missing), removed = record(3, availability: .removed)
+        #expect(try MacMusicIntentCatalog.admittedTracks([a.track, a.track], records: [a], in: fixtureLibrary).map(\.id) == [a.id.mediaID, a.id.mediaID])
+        let repeated = try MacMusicIntentCatalog.admittedTracks(Array(repeating: a.track, count: 10_000), records: [a], in: fixtureLibrary)
+        #expect(repeated.count == 10_000 && repeated.allSatisfy { $0.id == a.id.mediaID })
+        #expect(throws: MacMusicIntentError.self) { try MacMusicIntentCatalog.admittedTracks([a.track, missing.track], records: [a, missing], in: fixtureLibrary) }
+        #expect(throws: MacMusicIntentError.self) { try MacMusicIntentCatalog.admittedTracks([removed.track], records: [removed], in: fixtureLibrary) }
+        #expect(throws: MacMusicIntentError.self) { try MacMusicIntentCatalog.admittedTracks([record(4).track], records: [a], in: fixtureLibrary) }
+        #expect(throws: MacMusicIntentError.self) { try MacMusicIntentCatalog.admittedTracks([a.track], records: [a], in: .init(rawValue: UUID())) }
+    }
+
+    @Test func equalizerOnOffAndRetryRetainEveryOtherRealSetting() {
+        let base = EqualizerSettings(enabled: false, gains: [1,2,3,4,5,6,7,8,9,10], preampDB: -7, autoHeadroom: false)
+        let enabled = MacMusicIntentCatalog.equalizerSettings(base, enabled: true)
+        #expect(enabled.enabled && enabled.gains == base.gains && enabled.preampDB == -7 && !enabled.autoHeadroom)
+        #expect(MacMusicIntentCatalog.equalizerSettings(enabled, enabled: true) == enabled)
+        #expect(MacMusicIntentCatalog.equalizerSettings(enabled, enabled: false) == base)
+    }
+
+    @Test func actualStoreCanonicalRepeatsKeepBothUndoAndReopen() async throws {
+        let f = try await StoreFixture.make(); defer { try? FileManager.default.removeItem(at: f.root) }
+        let p = try await f.store.createDevicePlaylist(title: "Repeat fixture", recordings: [f.ids[0], f.ids[0], f.ids[1], f.ids[2]], in: f.library)
+        let s = try #require(try await f.store.devicePlaylist(p.id, in: f.library))
+        let records = await f.store.localMusic(in: f.library)
+        let tracks = try MacMusicIntentCatalog.admittedPlaylist(s, records: records, in: f.library)
+        #expect(tracks.map(\.id) == [f.ids[0], f.ids[0], f.ids[1], f.ids[2]].map(\.mediaID))
+        #expect(s.entries[0].record.originalSHA256 == s.entries[3].record.originalSHA256 && s.entries[0].record.id != s.entries[3].record.id)
+        _ = try await f.store.editDevicePlaylist(p.id, in: f.library, intent: .remove([p.entries[1].id]))
+        _ = try await f.store.undoDevicePlaylistEdit(p.id, in: f.library)
+        let reopened = try LibraryStore(root: f.root)
+        let restored = try #require(try await reopened.devicePlaylist(p.id, in: f.library))
+        #expect(restored.playlist == p)
+        #expect(try MacMusicIntentCatalog.admittedPlaylist(restored, records: await reopened.localMusic(in: f.library), in: f.library) == tracks)
+    }
+
+    @Test func actualRenameDeleteRefreshRetainsOriginalsAndHonestChoices() async throws {
+        let f = try await StoreFixture.make(); defer { try? FileManager.default.removeItem(at: f.root) }
+        let p = try await f.store.createDevicePlaylist(title: "Before", recordings: f.ids, in: f.library)
+        let originals = try FileManager.default.contentsOfDirectory(at: f.root.appendingPathComponent("Media"), includingPropertiesForKeys: nil)
+        let bytes = try originals.map { try Data(contentsOf: $0) }
+        _ = try await f.store.editDevicePlaylist(p.id, in: f.library, intent: .rename("After"))
+        let records = await f.store.localMusic(in: f.library)
+        let refreshed = try MacMusicIntentCatalog.make(contextID: UUID(), libraryID: f.library, playlistSessionID: UUID(),
+            records: records, playlists: try await f.store.devicePlaylists(in: f.library), canSetEqualizer: false)
+        #expect(refreshed.matchingPlaylists("Before").isEmpty && refreshed.matchingPlaylists("After").count == 1)
+        _ = try await f.store.editDevicePlaylist(p.id, in: f.library, intent: .delete)
+        #expect(try await f.store.devicePlaylist(p.id, in: f.library) == nil)
+        #expect(try originals.map { try Data(contentsOf: $0) } == bytes)
+        #expect(await f.store.localMusic(in: f.library).count == 3)
+    }
+
+    @Test func actualMissingOriginalRejectsWholePlaylistAndForeignScope() async throws {
+        let f = try await StoreFixture.make(); defer { try? FileManager.default.removeItem(at: f.root) }
+        let p = try await f.store.createDevicePlaylist(title: "Must stay whole", recordings: [f.ids[0], f.ids[1]], in: f.library)
+        let files = try FileManager.default.contentsOfDirectory(at: f.root.appendingPathComponent("Media"), includingPropertiesForKeys: nil)
+        let missing = try #require(files.first { (try? Data(contentsOf: $0)) == Data(repeating: 2, count: 32) })
+        try FileManager.default.removeItem(at: missing)
+        let snapshot = try #require(try await f.store.devicePlaylist(p.id, in: f.library))
+        let records = await f.store.localMusic(in: f.library)
+        #expect(records.contains { $0.id == f.ids[1] && $0.availability == .missing })
+        #expect(throws: MacMusicIntentError.self) { try MacMusicIntentCatalog.admittedPlaylist(snapshot, records: records, in: f.library) }
+        await #expect(throws: DevicePlaylistError.self) { try await f.store.devicePlaylist(p.id, in: .init(rawValue: UUID())) }
+        #expect(try await f.store.devicePlaylist(p.id, in: f.library)?.playlist == p)
+    }
+
+    @Test func mismatchedCanonicalOccurrenceProjectionIsRejected() throws {
+        let a = record(1), b = record(2)
+        let p = DevicePlaylist(id: .init(libraryID: fixtureLibrary, rawValue: UUID()), title: "Bound rows",
+            entries: [.init(recordingID: a.id), .init(recordingID: b.id)])
+        let reversed = DevicePlaylistSnapshot(playlist: p, entries: [.init(id: p.entries[1].id, record: b), .init(id: p.entries[0].id, record: a)], canUndo: false)
+        #expect(throws: MacMusicIntentError.self) { try MacMusicIntentCatalog.admittedPlaylist(reversed, records: [a,b], in: fixtureLibrary) }
+    }
+    @Test func cancelledProjectionDoesNotPublishAUsableCatalog() async {
+        let gate = ProjectionGate()
+        let task = Task {
+            await gate.wait()
+            return try await MacMusicIntentCatalog.project(contextID: UUID(), libraryID: fixtureLibrary,
+                playlistSessionID: UUID(), records: [record(1)], playlists: [], canSetEqualizer: true)
+        }
+        task.cancel(); await gate.open()
+        await #expect(throws: CancellationError.self) { try await task.value }
+    }
+}

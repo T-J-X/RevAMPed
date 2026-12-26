@@ -1,0 +1,22 @@
+Places a view as the bottom accessory of the tab view.
+DiscussionOn iPhone, the placement of the bottom accessory depends on the tab bar size: when the tab bar is normal size, the accessory appears above it; when the tab bar is collapsed, the accessory displays inline. Use the tabViewBottomAccessoryPlacement environment value to adjust the accessory’s content based on its placement.
+The following example sets a status view as the TabView bottom accessory.
+TabView {
+Tab("Home", systemImage: "house") {
+HomeView()
+}
+Tab("Alerts", systemImage: "bell") {
+AlertsView()
+}
+TabSection("Categories") {
+Tab("Climate", systemImage: "fan") {
+ClimateView()
+}
+Tab("Lights", systemImage: "lightbulb") {
+LightsView()
+}
+}
+}
+.tabViewBottomAccessory {
+HomeStatusView()
+}
