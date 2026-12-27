@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <UseWPF>true</UseWPF>
+    <!-- WPF generates relative XAML #line paths. Exclude the path-dependent
+         symbol ID from the private Release payload. Debug keeps its symbols. -->
+    <DebugType Condition="'$(Configuration)' == 'Release'">none</DebugType>
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <PlatformTarget>x64</PlatformTarget>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <ApplicationManifest>RevAMPed.manifest</ApplicationManifest>
+    <PrismDll Condition="'$(PrismDll)' == ''">$(MSBuildThisFileDirectory)../.artifacts/native/PrismCore.dll</PrismDll>
+  </PropertyGroup>
+  <ItemGroup>
+    <Using Include="System.IO"/>
+    <ProjectReference Include="../Listening/RevAMPed.Listening.csproj"/>
+    <Resource Include="../../ios/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png" Link="Brand.png"/>
+    <Content Include="$(PrismDll)" Link="PrismCore.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Condition="Exists('$(PrismDll)')"/>
+  </ItemGroup>
+  <Target Name="LocatePrismCore" BeforeTargets="PrepareForBuild" Condition="!Exists('$(PrismDll)')">
+    <Message Importance="high" Text="PrismCore.dll missing. Discovery will explain that suggestions are unavailable. See apps/windows/README.md."/>
+  </Target>
+</Project>

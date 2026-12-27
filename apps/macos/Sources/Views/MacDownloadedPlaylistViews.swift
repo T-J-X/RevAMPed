@@ -56,7 +56,7 @@ struct MacDownloadedPlaylistCaptureButton: View {
                 }
             }
             .buttonStyle(.glass)
-            .disabled(actions.isWorking || model.isTransferringDownloads || model.isRemovingDownloads || !model.matchesDownloadedPlaylistContext(context))
+            .disabled(actions.isWorking || !model.canDownload || !model.matchesDownloadedPlaylistContext(context))
             .help("Save the complete current playlist order and download its Original recordings. Later Plex edits do not replace this copy.")
             .accessibilityIdentifier("download-playlist-copy-" + playlist.id.key)
             if let message = actions.message { MacDownloadedPlaylistNotice(message: message) }
@@ -88,13 +88,21 @@ struct MacDownloadedMusicDestinationHeader: View {
 private struct MacDownloadedMusicDestinationControls: View {
     let model: MacAppModel
     @Binding var viewMode: String
+    private var picker: some View {
+        Picker("Browse downloads", selection: $viewMode) {
+            Text("Albums").tag("albums")
+            Text("Artists").tag("artists")
+            Text("Songs").tag("songs")
+            Text("Playlists").tag("playlists")
+        }.labelsHidden()
+    }
+
     var body: some View {
         HStack(spacing: 12) {
-            Picker("Browse downloads", selection: $viewMode) {
-                Text("Albums").tag("albums")
-                Text("Songs").tag("songs")
-                Text("Playlists").tag("playlists")
-            }.pickerStyle(.segmented).frame(width: 240)
+            ViewThatFits(in: .horizontal) {
+                picker.pickerStyle(.segmented).fixedSize()
+                picker.pickerStyle(.menu)
+            }
             MacDownloadedPlaylistTransferButton(model: model)
         }
     }
@@ -107,6 +115,7 @@ struct MacDownloadedPlaylistShelf: View {
     let browsePlaylists: () -> Void
     let open: (String, MacDownloadedPlaylistContext) -> Void
     @State private var cards: [MacDownloadedPlaylistCard] = []
+    @State private var filtered = MacOrderedSearch<DownloadedPlaylistSnapshot>()
     @State private var readiness: MacDownloadedPlaylistReadiness = .all
     @State private var newestFirst = true
     @State private var actions = MacDownloadedPlaylistViewActions()
@@ -122,7 +131,12 @@ struct MacDownloadedPlaylistShelf: View {
                 MacDownloadedPlaylistNotice(message: error).padding(.horizontal, 28).padding(.bottom, 12)
             }
             if let context, model.downloadedPlaylistPresentationContext == context {
-                if cards.isEmpty {
+                if filtered.isSearching {
+                    ProgressView("Searching saved playlists…").frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if cards.isEmpty, !model.canRequestOfflineOriginals, model.downloadedPlaylistSnapshots.isEmpty,
+                   query.isEmpty, readiness == .all {
+                    MacOfflineEmptyState(model: model, title: "No saved playlists")
+                } else if cards.isEmpty {
                     MacDownloadedPlaylistShelfEmpty(isFiltered: !query.isEmpty || readiness != .all,
                         hasSavedCopies: !model.downloadedPlaylistSnapshots.isEmpty, clearSearch: {
                             readiness = .all; clearSearch()
@@ -145,13 +159,12 @@ struct MacDownloadedPlaylistShelf: View {
             } else if model.isLoadingDownloadedPlaylists {
                 ProgressView("Opening saved playlists…").frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                MacEmptyState(title: "Your saved playlists stay with your person", symbol: "person.crop.circle",
-                    message: "Choose your Plex profile to open its copies saved on this Mac. A server connection is needed only for missing originals or a new copy.")
+                MacOfflineEmptyState(model: model, title: "Choose a library in Settings")
             }
         }
         .accessibilityIdentifier("downloaded-playlist-shelf")
         .onAppear { actions.mount() }
-        .onDisappear { actions.retire() }
+        .onDisappear { filtered.retire(); actions.retire() }
         .task(id: context?.id) {
             guard let context else { return }
             try? await model.refreshDownloadedPlaylists(expectedContext: context)
@@ -163,17 +176,26 @@ struct MacDownloadedPlaylistShelf: View {
     }
 
     private func rebuild() {
-        guard let context, model.downloadedPlaylistPresentationContext == context else { cards = []; return }
-        let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        cards = model.downloadedPlaylistSnapshots.filter { snapshot in
+        guard let context, model.downloadedPlaylistPresentationContext == context else {
+            filtered.retire()
+            cards = []
+            return
+        }
+        let ordered = model.downloadedPlaylistSnapshots.filter { snapshot in
             let ready = snapshot.availableOccurrenceCount == snapshot.totalOccurrenceCount
             guard readiness == .all || (readiness == .ready ? ready : !ready) else { return false }
-            return search.isEmpty || snapshot.collection.title.localizedStandardContains(search)
-                || snapshot.occurrences.contains { [$0.track.title, $0.track.artist, $0.track.album].contains { $0.localizedStandardContains(search) } }
+            return true
         }.sorted {
             if $0.collection.savedAt == $1.collection.savedAt { return $0.id < $1.id }
             return newestFirst ? $0.collection.savedAt > $1.collection.savedAt : $0.collection.savedAt < $1.collection.savedAt
-        }.map(MacDownloadedPlaylistCard.init)
+        }
+        filtered.update(ordered, term: query, accepts: { snapshot, query in
+            query.matches(playlistTitle: snapshot.collection.title)
+                || snapshot.occurrences.contains { query.matches($0.track) }
+        }, didFinish: { selected in
+            guard model.matchesDownloadedPlaylistContext(context) else { return }
+            cards = selected.map(MacDownloadedPlaylistCard.init)
+        })
     }
 }
 
@@ -263,7 +285,7 @@ private struct MacDownloadedPlaylistCardView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 Label(card.available == card.count ? "Ready" : "Partial",
                       systemImage: card.available == card.count ? "checkmark.circle" : "circle.lefthalf.filled")
-                    .font(.caption.weight(.medium)).foregroundStyle(card.available == card.count ? MacPalette.azure : Color.secondary)
+                    .font(.caption.weight(.medium)).foregroundStyle(card.available == card.count ? MacPalette.action : Color.secondary)
                 Text("\(card.available) of \(card.count) saved occurrences · \(card.originals) Originals")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 Text(card.savedAt, format: .dateTime.month().day().year()).font(.caption).foregroundStyle(.secondary)
@@ -273,6 +295,32 @@ private struct MacDownloadedPlaylistCardView: View {
         .help("Open \(card.title), including its unavailable songs")
         .accessibilityLabel("\(card.title), \(card.available) of \(card.count) saved occurrences available")
         .accessibilityIdentifier("downloaded-playlist-card-" + card.id)
+    }
+}
+
+/// One quiet route to offline options. Only Settings explains provider eligibility.
+struct MacOfflineEmptyState: View {
+    let model: MacAppModel
+    let title: String
+    var body: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "arrow.down.circle")
+                .font(.largeTitle)
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            Text(title)
+                .font(.title2.weight(.semibold))
+                .accessibilityAddTraits(.isHeader)
+            Text("Saved copies stay with their library. See offline listening options in Settings.")
+                .font(.callout).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: 360)
+            MacConnectedServicesLink(model: model).buttonStyle(.glass)
+        }
+        .multilineTextAlignment(.center)
+        .padding(28)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .accessibilityIdentifier("downloads-empty")
     }
 }
 
@@ -301,7 +349,7 @@ private struct MacDownloadedPlaylistShelfEmpty: View {
 }
 
 /// Every table row has the persisted occurrence UUID; sort/filter never replace saved order.
-private struct MacDownloadedPlaylistRow: Identifiable {
+private struct MacDownloadedPlaylistRow: Identifiable, Sendable {
     let id: UUID
     let position: Int
     let track: Track
@@ -320,7 +368,16 @@ struct MacDownloadedPlaylistDetail: View {
     @State private var selection: Set<UUID> = []
     @State private var query = ""
     @State private var order: MacDownloadedPlaylistRowOrder = .saved
-    @State private var rows: [MacDownloadedPlaylistRow] = []
+    @State private var filtered = MacOrderedSearch<MacDownloadedPlaylistRow>()
+    private var rows: [MacDownloadedPlaylistRow] { filtered.rows }
+    private var tableSelection: Binding<Set<UUID>> {
+        let visible = Set(rows.map(\.id))
+        return Binding(get: { selection.intersection(visible) }, set: { proposed in
+            guard !filtered.isSearching else { return }
+            selection = MacDevicePlaylistSelection.preservingHidden(
+                proposed.intersection(visible), previous: selection, visible: visible)
+        })
+    }
     @State private var actions = MacDownloadedPlaylistViewActions()
     @State private var confirmsRemoval = false
 
@@ -337,14 +394,21 @@ struct MacDownloadedPlaylistDetail: View {
                 MacDownloadedPlaylistDetailActions(model: model, context: context, snapshot: snapshot,
                     selection: selection, actions: actions, remove: { confirmsRemoval = true })
                     .padding(.horizontal, 24).padding(.vertical, 14)
-                MacDownloadedPlaylistTableControls(query: $query, order: $order, selectedCount: selection.count)
+                MacDownloadedPlaylistTableControls(query: $query, order: $order, selectedCount: selection.count,
+                    hiddenCount: filtered.isSearching ? 0 : selection.subtracting(Set(rows.map(\.id))).count)
                     .padding(.horizontal, 24).padding(.bottom, 12)
                 if let message = actions.message ?? model.downloadedPlaylistError {
                     MacDownloadedPlaylistNotice(message: message).padding(.horizontal, 24).padding(.bottom, 12)
                 }
-                MacDownloadedPlaylistOccurrenceTable(model: model, context: context, collectionID: collectionID,
-                    rows: rows, selection: $selection, actions: actions,
-                    emptyMessage: snapshot.occurrences.isEmpty ? "This saved copy is empty." : "No occurrences match this search.")
+                if filtered.isSearching {
+                    ProgressView("Searching…").frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if MusicSearchQuery(query).isTooLong {
+                    MacMusicSearchLimit { query = "" }
+                } else {
+                    MacDownloadedPlaylistOccurrenceTable(model: model, context: context, collectionID: collectionID,
+                        rows: rows, selection: tableSelection, actions: actions,
+                        emptyMessage: snapshot.occurrences.isEmpty ? "This saved copy is empty." : "No occurrences match this search.")
+                }
                 Text("Playback and queueing use saved order, including repeats. Only available Originals are added, and playback verifies them again.")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 24).padding(.vertical, 12)
@@ -355,7 +419,7 @@ struct MacDownloadedPlaylistDetail: View {
         }
         .accessibilityIdentifier("downloaded-playlist-detail")
         .onAppear { actions.mount() }
-        .onDisappear { actions.retire() }
+        .onDisappear { filtered.retire(); actions.retire() }
         .task(id: context.id) { try? await model.refreshDownloadedPlaylists(expectedContext: context) }
         .onChange(of: model.downloadedPlaylistRevision, initial: true) { _, _ in rebuild() }
         .onChange(of: query) { _, _ in rebuild() }
@@ -371,16 +435,14 @@ struct MacDownloadedPlaylistDetail: View {
     }
 
     private func rebuild() {
-        guard let snapshot else { rows = []; selection = []; return }
+        guard let snapshot else { filtered.retire(); selection = []; return }
         selection.formIntersection(Set(snapshot.occurrences.map(\.id)))
-        let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        rows = snapshot.occurrences.enumerated().compactMap { index, occurrence in
-            guard search.isEmpty || [occurrence.track.title, occurrence.track.artist, occurrence.track.album].contains(where: { $0.localizedStandardContains(search) }) else { return nil }
+        var ordered = snapshot.occurrences.enumerated().map { index, occurrence in
             return MacDownloadedPlaylistRow(id: occurrence.id, position: index + 1, track: occurrence.track,
                                             available: snapshot.availableOccurrenceIDs.contains(occurrence.id))
         }
         if order != .saved {
-            rows.sort { lhs, rhs in
+            ordered.sort { lhs, rhs in
                 let left: String, right: String
                 switch order {
                 case .saved: return lhs.position < rhs.position
@@ -392,6 +454,7 @@ struct MacDownloadedPlaylistDetail: View {
                 return comparison == .orderedSame ? lhs.position < rhs.position : comparison == .orderedAscending
             }
         }
+        filtered.update(ordered, term: query, accepts: { row, query in query.matches(row.track) })
     }
 }
 
@@ -399,22 +462,35 @@ private struct MacDownloadedPlaylistTableControls: View {
     @Binding var query: String
     @Binding var order: MacDownloadedPlaylistRowOrder
     let selectedCount: Int
+    let hiddenCount: Int
     var body: some View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 12) {
                 TextField("Search this saved playlist", text: $query).textFieldStyle(.roundedBorder).frame(maxWidth: 300)
                 MacDownloadedPlaylistOrderPicker(order: $order)
                 Spacer(minLength: 6)
-                Text("\(selectedCount) selected").font(.caption).foregroundStyle(.secondary)
+                selectionStatus
             }
             VStack(alignment: .leading, spacing: 12) {
                 TextField("Search this saved playlist", text: $query).textFieldStyle(.roundedBorder)
                 HStack {
                     MacDownloadedPlaylistOrderPicker(order: $order)
                     Spacer(minLength: 6)
-                    Text("\(selectedCount) selected").font(.caption).foregroundStyle(.secondary)
+                    selectionStatus
                 }
             }
+        }
+    }
+
+    @ViewBuilder private var selectionStatus: some View {
+        if hiddenCount > 0 {
+            Button("\(selectedCount) selected · Show \(hiddenCount) hidden") { query = "" }
+                .buttonStyle(.link)
+                .font(.caption)
+                .help("Play Selected includes songs hidden by search. Show them in the saved playlist.")
+                .accessibilityIdentifier("saved-playlist-reveal-hidden")
+        } else {
+            Text("\(selectedCount) selected").font(.caption).foregroundStyle(.secondary)
         }
     }
 }
@@ -456,7 +532,7 @@ private struct MacDownloadedPlaylistIdentity: View {
     var wrapsFullTitle = false
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
-            Label("Saved on This Mac", systemImage: "arrow.down.circle").font(.caption.weight(.semibold)).foregroundStyle(MacPalette.azure)
+            Label("Saved on This Mac", systemImage: "arrow.down.circle").font(.caption.weight(.semibold)).foregroundStyle(MacPalette.action)
             Text(collection.title).font(.system(size: 28, weight: .bold))
                 .lineLimit(wrapsFullTitle ? nil : 3)
                 .fixedSize(horizontal: false, vertical: wrapsFullTitle)
@@ -517,19 +593,26 @@ private struct MacDownloadedPlaylistPlaybackActions: View {
         GlassEffectContainer(spacing: 10) {
             HStack(spacing: 10) {
                 Button(selection == nil ? "Play Available" : "Play Selected", systemImage: "play.fill") {
-                    actions.run(model: model, context: context) { try await model.playDownloadedPlaylist(collectionID, selectedOccurrenceIDs: selection, expectedContext: context) }
-                }.buttonStyle(.glassProminent).tint(MacPalette.azure)
+                    let stamp = model.personalQueueStamp
+                    actions.run(model: model, context: context) {
+                        try await model.playDownloadedPlaylist(collectionID, selectedOccurrenceIDs: selection,
+                                                               expectedContext: context, stamp: stamp)
+                    }
+                }.buttonStyle(.glassProminent).tint(MacPalette.action)
                 Menu("Add to Queue", systemImage: "text.badge.plus") {
                     Button("Play Next") { enqueue(playNext: true) }
                     Button("Play Later") { enqueue(playNext: false) }
-                }.buttonStyle(.glass)
+                }.buttonStyle(.glass).disabled(!model.canAppendToQueue)
             }
         }
         .disabled(!canPlay || actions.isWorking || !model.matchesDownloadedPlaylistContext(context))
     }
     private func enqueue(playNext: Bool) {
+        guard model.canAppendToQueue else { return }
+        let stamp = model.personalQueueStamp
         actions.run(model: model, context: context) {
-            try await model.enqueueDownloadedPlaylist(collectionID, selectedOccurrenceIDs: selection, playNext: playNext, expectedContext: context)
+            try await model.enqueueDownloadedPlaylist(collectionID, selectedOccurrenceIDs: selection,
+                playNext: playNext, expectedContext: context, stamp: stamp)
         }
     }
 }
@@ -544,12 +627,12 @@ private struct MacDownloadedPlaylistStorageActions: View {
     var body: some View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 10) {
-                if needsRetry { MacDownloadedPlaylistRetryButton(model: model, context: context, collectionID: collectionID, actions: actions) }
+                if needsRetry && model.canRequestOfflineOriginals { MacDownloadedPlaylistRetryButton(model: model, context: context, collectionID: collectionID, actions: actions) }
                 MacDownloadedPlaylistRemoveButton(model: model, isWorking: actions.isWorking, remove: remove)
                 MacDownloadedPlaylistTransferButton(model: model)
             }
             VStack(alignment: .leading, spacing: 10) {
-                if needsRetry { MacDownloadedPlaylistRetryButton(model: model, context: context, collectionID: collectionID, actions: actions) }
+                if needsRetry && model.canRequestOfflineOriginals { MacDownloadedPlaylistRetryButton(model: model, context: context, collectionID: collectionID, actions: actions) }
                 HStack(spacing: 10) {
                     MacDownloadedPlaylistRemoveButton(model: model, isWorking: actions.isWorking, remove: remove)
                     MacDownloadedPlaylistTransferButton(model: model)
@@ -567,7 +650,7 @@ private struct MacDownloadedPlaylistRetryButton: View {
     var body: some View {
         Button("Retry Missing Originals", systemImage: "arrow.clockwise") {
             actions.run(model: model, context: context) { try await model.retryDownloadedPlaylist(collectionID, expectedContext: context) }
-        }.buttonStyle(.glass).disabled(actions.isWorking || model.isTransferringDownloads || model.isRemovingDownloads)
+        }.buttonStyle(.glass).disabled(actions.isWorking || !model.canDownload || !model.matchesDownloadedPlaylistContext(context))
     }
 }
 
@@ -607,8 +690,8 @@ private struct MacDownloadedPlaylistOccurrenceTable: View {
         }
         .contextMenu(forSelectionType: UUID.self) { ids in
             Button("Play Selected", systemImage: "play.fill") { play(ids) }.disabled(!canUse(ids))
-            Button("Play Next", systemImage: "text.badge.plus") { enqueue(ids, playNext: true) }.disabled(!canUse(ids))
-            Button("Play Later", systemImage: "text.badge.plus") { enqueue(ids, playNext: false) }.disabled(!canUse(ids))
+            Button("Play Next", systemImage: "text.badge.plus") { enqueue(ids, playNext: true) }.disabled(!model.canAppendToQueue || !canUse(ids))
+            Button("Play Later", systemImage: "text.badge.plus") { enqueue(ids, playNext: false) }.disabled(!model.canAppendToQueue || !canUse(ids))
         } primaryAction: { ids in play(ids) }
         .overlay {
             if rows.isEmpty { Text(emptyMessage).foregroundStyle(.secondary).padding(24) }
@@ -621,11 +704,20 @@ private struct MacDownloadedPlaylistOccurrenceTable: View {
     }
     private func play(_ ids: Set<UUID>) {
         guard canUse(ids) else { return }
-        actions.run(model: model, context: context) { try await model.playDownloadedPlaylist(collectionID, selectedOccurrenceIDs: ids, expectedContext: context) }
+        let stamp = model.personalQueueStamp
+        actions.run(model: model, context: context) {
+            try await model.playDownloadedPlaylist(collectionID, selectedOccurrenceIDs: ids,
+                                                   expectedContext: context, stamp: stamp)
+        }
     }
     private func enqueue(_ ids: Set<UUID>, playNext: Bool) {
         guard canUse(ids) else { return }
-        actions.run(model: model, context: context) { try await model.enqueueDownloadedPlaylist(collectionID, selectedOccurrenceIDs: ids, playNext: playNext, expectedContext: context) }
+        guard model.canAppendToQueue else { return }
+        let stamp = model.personalQueueStamp
+        actions.run(model: model, context: context) {
+            try await model.enqueueDownloadedPlaylist(collectionID, selectedOccurrenceIDs: ids,
+                playNext: playNext, expectedContext: context, stamp: stamp)
+        }
     }
 }
 
@@ -660,8 +752,10 @@ private struct MacDownloadedPlaylistTransferStatus: View {
                 }
             } else { Text("No active transfers.").foregroundStyle(.secondary) }
             if let message = actions.message ?? model.downloadedPlaylistError { MacDownloadedPlaylistNotice(message: message) }
-            Text("Saved music is in Downloads. Cancelling a download keeps its complete saved copy and any already committed Originals.")
-                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if model.canRequestOfflineOriginals {
+                Text("Cancelling a download keeps its saved order and any originals already stored on this Mac.")
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
         }.onAppear { actions.mount() }.onDisappear { actions.retire() }
     }
     private var status: String {
@@ -671,7 +765,7 @@ private struct MacDownloadedPlaylistTransferStatus: View {
         case .retainingOriginals: "Checking retained Originals…"
         case .downloading(_, let completed, let total, _, _): "Downloading Original \(completed + 1) of \(total)…"
         case .ready: "The saved copy is ready. Playback verifies its Originals again."
-        case .partial: "The saved copy is partial. Retry its missing Originals from the playlist."
+        case .partial: "Some songs are missing. Only available originals can play from this copy."
         case .cancelling: "Cancelling and waiting for the current operation…"
         case .cancelled: "Operation cancelled. Check the current saved copy in Downloads."
         case .failed: "The operation could not finish. Check the current saved copy in Downloads."

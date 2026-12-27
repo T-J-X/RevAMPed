@@ -210,8 +210,15 @@ extension LibraryStore {
     public func smartCollections(account: String) -> [SmartCollection] { manifest.smartCollections.filter { $0.account == account } }
     /// Rules are combined with AND against this device's available catalog; unknown values fail a predicate.
     public func evaluate(_ collection: SmartCollection) -> [Track] {
-        let downloaded = Set(downloads(account: collection.account).map(\.id))
         let played = Set(manifest.listeningEvents.filter { $0.trackID.account == collection.account }.map(\.trackID))
+        return evaluate(collection, knownListening: played)
+    }
+
+    /// Composed clients supply only the active Home person's opt-in evidence.
+    /// A missing permission can never turn the entire catalogue into "unplayed".
+    public func evaluate(_ collection: SmartCollection, knownListening: Set<MediaID>?) -> [Track] {
+        if collection.rules.contains(.unplayed), knownListening == nil { return [] }
+        let downloaded = Set(downloads(account: collection.account).map(\.id))
         var unique: [MediaID: Track] = [:]
         for catalog in manifest.catalogs.values where catalog.account == collection.account {
             for track in catalog.tracks { unique[track.id] = track }
@@ -223,7 +230,7 @@ extension LibraryStore {
                 case .genre(let genre): track.genres.contains { $0.localizedCaseInsensitiveCompare(genre) == .orderedSame }
                 case .years(let range): track.year.map(range.contains) ?? false
                 case .downloaded: downloaded.contains(track.id)
-                case .unplayed: !played.contains(track.id)
+                case .unplayed: knownListening?.contains(track.id) == false
                 case .text(let query): [track.title, track.album, track.artist].contains { $0.localizedStandardContains(query) }
                 }
             }

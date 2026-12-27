@@ -1,4 +1,8 @@
+#if os(Linux)
+import Crypto
+#else
 import CryptoKit
+#endif
 import Foundation
 
 /// An explicitly selected device library, independent of Plex authorization.
@@ -14,8 +18,9 @@ public struct LocalMusicID: Codable, Hashable, Sendable {
     public init(libraryID: DeviceLibraryID, rawValue: UUID) { self.libraryID = libraryID; self.rawValue = rawValue }
     /// A compatibility projection, never a proof of authorization or an inferred origin.
     public var mediaID: MediaID {
-        MediaID(account: "device-library.\(libraryID.rawValue.uuidString)", server: "device-original",
-                library: libraryID.rawValue.uuidString, key: rawValue.uuidString)
+        let library = libraryID.rawValue.uuidString
+        return MediaID(account: "device-library.\(library)", server: "device-original",
+                       library: library, key: rawValue.uuidString)
     }
 }
 
@@ -45,10 +50,12 @@ public struct LocalMusicMetadata: Codable, Hashable, Sendable {
     public var discNumber: Int?
     public var year: Int?
     public var genres: [String]
+    public var advisory: ContentAdvisory?
     public init(title: String? = nil, artist: String? = nil, album: String? = nil, albumArtist: String? = nil,
-                trackNumber: Int? = nil, discNumber: Int? = nil, year: Int? = nil, genres: [String] = []) {
+                trackNumber: Int? = nil, discNumber: Int? = nil, year: Int? = nil, genres: [String] = [],
+                advisory: ContentAdvisory? = nil) {
         self.title = title; self.artist = artist; self.album = album; self.albumArtist = albumArtist
-        self.trackNumber = trackNumber; self.discNumber = discNumber; self.year = year; self.genres = genres
+        self.trackNumber = trackNumber; self.discNumber = discNumber; self.year = year; self.genres = genres; self.advisory = advisory
     }
     public var isValid: Bool {
         [title, artist, album, albumArtist].compactMap { $0 }.allSatisfy(Self.validText) &&
@@ -57,8 +64,12 @@ public struct LocalMusicMetadata: Codable, Hashable, Sendable {
         (year == nil || (1...9_999).contains(year!))
     }
     static func validText(_ value: String) -> Bool {
-        !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && value.utf8.count <= 65_536 &&
-        !value.unicodeScalars.contains { CharacterSet.controlCharacters.contains($0) }
+        guard !value.isEmpty, value.utf8.count <= 65_536 else { return false }
+        if value.utf8.allSatisfy({ (32...126).contains($0) }) {
+            return value.utf8.contains(where: { $0 != 32 })
+        }
+        return !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+            !value.unicodeScalars.contains { CharacterSet.controlCharacters.contains($0) }
     }
 }
 
@@ -79,8 +90,13 @@ public struct LocalMusicDecoderEvidence: Codable, Hashable, Sendable {
         self.sampleRate = sampleRate; self.channels = channels
     }
     public var isValid: Bool {
-        backend == "AVFoundation" && version == 1 && (1...4_096).contains(decodedFrames) &&
-        sampleRate.isFinite && sampleRate > 0 && (1...64).contains(channels)
+        #if os(Linux)
+        guard ["AVFoundation", "RevAMPedPCM16", "RevAMPedPCM24", "RevAMPedPCM32"].contains(backend) else { return false }
+        #else
+        guard backend == "AVFoundation" else { return false }
+        #endif
+        return version == 1 && (1...4_096).contains(decodedFrames) &&
+            sampleRate.isFinite && sampleRate > 0 && (1...64).contains(channels)
     }
 }
 
@@ -120,28 +136,51 @@ public struct LocalMusicRecord: Codable, Hashable, Sendable, Identifiable {
     public var titleOrigin: LocalMusicMetadataOrigin { metadata.title == nil ? .filename : .embedded }
     public var artistOrigin: LocalMusicMetadataOrigin { metadata.artist == nil ? .unavailable : .embedded }
     public var albumOrigin: LocalMusicMetadataOrigin { metadata.album == nil ? .unavailable : .embedded }
-    public var isPlayable: Bool { availability == .ready && decoder.isValid }
+    private var hasMatchingDecoder: Bool {
+        guard decoder.isValid else { return false }
+        #if os(Linux)
+        if decoder.backend != "AVFoundation" {
+            guard let depth = sourceFormat.bitDepth else { return false }
+            return decoder.backend == "RevAMPedPCM\(depth)" && sourceFormat.codec == "lpcm" &&
+                sourceFormat.container == "WAVE" && sourceFormat.sampleRate == decoder.sampleRate &&
+                sourceFormat.channels == decoder.channels && decoder.channels <= 8 &&
+                (8_000...384_000).contains(decoder.sampleRate)
+        }
+        #endif
+        return true
+    }
+    public var isPlayable: Bool { availability == .ready && hasMatchingDecoder }
     public var lyricsRecording: LyricsRecording { .init(mediaID: id.mediaID, sourcePartID: originalSHA256) }
 
     /// Known embedded artist/album tags group deterministically. Unknown grouping remains
     /// recording-specific; equal filename titles cannot merge unrelated music.
     public var track: Track {
-        let artistID = groupedID(kind: "artist", fields: metadata.artist.map { [$0] })
+        let recording = id.mediaID
+        let artistID = groupedID(recording, kind: "artist", fields: metadata.artist.map { [$0] })
         let albumFields: [String]?
         if let album = metadata.album, let artist = metadata.albumArtist ?? metadata.artist {
             albumFields = [album, artist, metadata.year.map(String.init) ?? ""]
         } else { albumFields = nil }
-        let fallback = URL(fileURLWithPath: displayFilename).deletingPathExtension().lastPathComponent
-        return Track(id: id.mediaID, title: metadata.title ?? (fallback.isEmpty ? "Imported music" : fallback),
+        let title = metadata.title ?? {
+            let fallback = URL(fileURLWithPath: displayFilename).deletingPathExtension().lastPathComponent
+            return fallback.isEmpty ? "Imported music" : fallback
+        }()
+        return Track(id: recording, title: title,
                      artist: metadata.artist ?? "Unknown Artist", album: metadata.album ?? "Unknown Album",
-                     albumID: groupedID(kind: "album", fields: albumFields), artistID: artistID,
+                     albumID: groupedID(recording, kind: "album", fields: albumFields), artistID: artistID,
                      duration: duration, discNumber: metadata.discNumber, trackNumber: metadata.trackNumber,
-                     year: metadata.year, genres: metadata.genres)
+                     year: metadata.year, genres: metadata.genres, advisory: metadata.advisory)
+    }
+    private var isFilename: Bool {
+        guard displayFilename != ".", displayFilename != "..", !displayFilename.utf8.contains(47) else { return false }
+        // Common leaf names need no filesystem-dependent URL resolution.
+        if displayFilename.utf8.allSatisfy({ (32...126).contains($0) && $0 != 92 }) { return true }
+        return displayFilename == URL(fileURLWithPath: displayFilename).lastPathComponent
     }
     public var isValid: Bool {
         Self.isSHA256(originalSHA256) && bytes > 0 && LocalMusicMetadata.validText(displayFilename) &&
-        displayFilename == URL(fileURLWithPath: displayFilename).lastPathComponent &&
-        metadata.isValid && decoder.isValid && (duration == nil || (duration!.isFinite && duration! >= 0)) &&
+        isFilename &&
+        metadata.isValid && hasMatchingDecoder && (duration == nil || (duration!.isFinite && duration! >= 0)) &&
         (sourceFormat.sampleRate == nil || (sourceFormat.sampleRate!.isFinite && sourceFormat.sampleRate! > 0)) &&
         (sourceFormat.channels == nil || (1...64).contains(sourceFormat.channels!)) &&
         (sourceFormat.bitDepth == nil || (1...64).contains(sourceFormat.bitDepth!)) &&
@@ -153,16 +192,26 @@ public struct LocalMusicRecord: Codable, Hashable, Sendable, Identifiable {
     public static func isSHA256(_ value: String) -> Bool {
         value.utf8.count == 64 && value.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
     }
-    private func groupedID(kind: String, fields: [String]?) -> MediaID {
+    private static let hexDigits = Array("0123456789abcdef".utf8)
+
+    private func groupedID(_ recording: MediaID, kind: String, fields: [String]?) -> MediaID {
         let key: String
         if let fields {
             let framed = (["device-tag-group-v1", kind] + fields).reduce(into: Data()) { data, value in
                 let bytes = Data(value.trimmingCharacters(in: .whitespacesAndNewlines).precomposedStringWithCanonicalMapping.utf8)
                 data.append(contentsOf: String(bytes.count).utf8); data.append(0); data.append(bytes)
             }
-            key = kind + "." + SHA256.hash(data: framed).map { String(format: "%02x", $0) }.joined()
-        } else { key = kind + ".recording." + id.rawValue.uuidString }
-        return MediaID(account: id.mediaID.account, server: id.mediaID.server, library: id.mediaID.library, key: key)
+            // Keep the original v1 bytes and lower-case keys. Per-byte locale
+            // formatting dominates projection for large imported libraries.
+            var hex = [UInt8]()
+            hex.reserveCapacity(64)
+            for byte in SHA256.hash(data: framed) {
+                hex.append(Self.hexDigits[Int(byte >> 4)])
+                hex.append(Self.hexDigits[Int(byte & 15)])
+            }
+            key = kind + "." + String(decoding: hex, as: UTF8.self)
+        } else { key = kind + ".recording." + recording.key }
+        return MediaID(account: recording.account, server: recording.server, library: recording.library, key: key)
     }
 }
 
@@ -170,28 +219,31 @@ public struct LocalMusicRecord: Codable, Hashable, Sendable, Identifiable {
 public enum LocalMusicDuplicatePolicy: String, Codable, Sendable { case reuseExactOriginal, keepBoth }
 /// Resource bounds; these are not a codec allowlist.
 public struct LocalMusicImportPolicy: Codable, Hashable, Sendable {
+    /// The journal records one outcome for each selection, including duplicates.
+    public static let fileLimit = 256
     public var maximumFiles: Int
     public var maximumFileBytes: Int64
     public var maximumBatchBytes: Int64
     public var minimumFreeBytes: Int64
     public var duplicates: LocalMusicDuplicatePolicy
-    public init(maximumFiles: Int = 256, maximumFileBytes: Int64 = 2_147_483_648,
+    public init(maximumFiles: Int = LocalMusicImportPolicy.fileLimit, maximumFileBytes: Int64 = 2_147_483_648,
                 maximumBatchBytes: Int64 = 8_589_934_592, minimumFreeBytes: Int64 = 2_147_483_648,
                 duplicates: LocalMusicDuplicatePolicy = .reuseExactOriginal) {
         self.maximumFiles = maximumFiles; self.maximumFileBytes = maximumFileBytes
         self.maximumBatchBytes = maximumBatchBytes; self.minimumFreeBytes = minimumFreeBytes; self.duplicates = duplicates
     }
-    public var isValid: Bool { (1...256).contains(maximumFiles) && maximumFileBytes > 0 && maximumBatchBytes > 0 && minimumFreeBytes >= 0 }
+    public var isValid: Bool { (1...Self.fileLimit).contains(maximumFiles) && maximumFileBytes > 0 && maximumBatchBytes > 0 && minimumFreeBytes >= 0 }
 }
 /// Safe import failures never carry URLs, paths, media metadata or underlying provider errors.
 public enum LocalMusicImportError: String, Error, Codable, Hashable, Sendable, LocalizedError {
-    case invalidLibrary, invalidPolicy, invalidBatch, accessUnavailable, insufficientSpace, tooLarge
+    case invalidLibrary, invalidPolicy, invalidBatch, tooManyFiles, accessUnavailable, insufficientSpace, tooLarge
     case changedInput, invalidMedia, protectedContent, unsupportedDecoder, cancelled, storageFailure, corruptOriginal
     public var errorDescription: String? {
         switch self {
         case .invalidLibrary: "Choose the device library before importing music."
         case .invalidPolicy: "The import limits are invalid."
         case .invalidBatch: "This import is unavailable or already running."
+        case .tooManyFiles: "Too many files. Choose a smaller group and import the rest separately."
         case .accessUnavailable: "This file is unavailable. Choose it again when its provider is ready."
         case .insufficientSpace: "There is not enough free space to protect this original safely."
         case .tooLarge: "This selection exceeds the configured import limits."

@@ -140,6 +140,7 @@ private func profileDirectory() throws -> URL {
     #expect(try Data(contentsOf: backup.appending(path: "profiles.json")) == original)
 }
 
+#if canImport(AVFoundation)
 @Test @MainActor func profileSelectionDrivesTheExistingPlaybackAuthority() async throws {
     let directory = try profileDirectory(); defer { try? FileManager.default.removeItem(at: directory) }
     let playback = PlaybackController()
@@ -155,6 +156,8 @@ private func profileDirectory() throws -> URL {
     playback.equalizerProfiles.clearSessionOverride()
     #expect(playback.equalizerSettings == .vocal)
 }
+
+#endif
 
 @Test @MainActor func concurrentPresetSavesAreCommittedOrExplicitlyBusyWithoutLostSuccesses() async throws {
     let directory = try profileDirectory(); defer { try? FileManager.default.removeItem(at: directory) }

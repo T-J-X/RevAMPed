@@ -4,6 +4,7 @@ import RevAMPedDomain
 import DesignSystem
 
 enum MacPalette {
+    static let action = Prism.actionTint
     static let azure = Color(red: 0.14, green: 0.42, blue: 0.99)
     static let orchid = Color(red: 0.85, green: 0.21, blue: 0.67)
     static let amber = Color(red: 1, green: 0.71, blue: 0.18)
@@ -14,7 +15,9 @@ struct MacTrackArtwork: View {
     let model: MacAppModel
     let track: Track?
     let size: CGFloat
+    var personalReference: ListeningRecordingReference? = nil
     @Environment(\.displayScale) private var displayScale
+    @Environment(\.macPlaybackPolicy) private var playbackPolicy
     @State private var loadedArtwork: LoadedArtwork?
 
     private struct RequestIdentity: Hashable {
@@ -25,8 +28,12 @@ struct MacTrackArtwork: View {
         let originalSHA256: String?
         let localArtwork: LocalMusicEmbeddedReference?
         let pixels: Int
+        let cacheOnly: Bool
+        let reference: ListeningRecordingReference?
+        let lifetime: UUID?
 
         var canLoadArtwork: Bool {
+            if reference != nil { return lifetime != nil }
             if deviceLibraryID != nil { return localArtwork != nil }
             return path?.isEmpty == false
         }
@@ -41,11 +48,13 @@ struct MacTrackArtwork: View {
         let requested = Int(max(size, 1) * displayScale)
         let pixels = requested <= 128 ? 128 : requested <= 256 ? 256 : requested <= 512 ? 512 : 1_024
         let record = track.flatMap { model.localRecord(for: $0) }
+        let reference = personalReference ?? model.playingPersonalReference(for: track)
         return RequestIdentity(libraryPresentationID: model.libraryPresentationID,
                                deviceLibraryID: model.deviceLibraryID,
                                mediaID: track?.id, path: track?.artworkPath,
                                originalSHA256: record?.originalSHA256,
-                               localArtwork: record?.artwork, pixels: pixels)
+                               localArtwork: record?.artwork, pixels: pixels, cacheOnly: playbackPolicy == .downloadedOnly,
+                               reference: reference, lifetime: reference == nil ? nil : model.personalPlaylistContext?.profileID)
     }
 
     var body: some View {
@@ -63,9 +72,17 @@ struct MacTrackArtwork: View {
         .clipShape(.rect(cornerRadius: max(5, size * 0.055)))
         .accessibilityLabel(loadedArtwork?.identity == identity ? "Album artwork" : "Abstract artwork placeholder")
         .task(id: identity) {
-            guard let track, identity.canLoadArtwork, identity == requestIdentity,
-                  let image = await model.artwork(for: track, maxDimension: identity.pixels),
-                  !Task.isCancelled, identity == requestIdentity else { return }
+            guard let track, identity.canLoadArtwork, identity == requestIdentity else { return }
+            let image: NSImage?
+            if let reference = identity.reference {
+                guard let context = model.personalPlaylistContext, context.profileID == identity.lifetime,
+                      let data = await model.personalArtwork(for: track, reference: reference,
+                                                            in: context, pixels: identity.pixels) else { return }
+                image = NSImage(data: data)
+            } else {
+                image = await model.artwork(for: track, maxDimension: identity.pixels, cacheOnly: identity.cacheOnly)
+            }
+            guard let image, !Task.isCancelled, identity == requestIdentity else { return }
             loadedArtwork = LoadedArtwork(identity: identity, image: image)
         }
     }
@@ -222,55 +239,21 @@ struct MacRibbon: Shape {
 
 struct MacContentBackground: View {
     @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
-        ZStack {
-            PrismBackground()
-            Color(nsColor: .windowBackgroundColor)
-                .opacity(contrast == .increased ? 0.72 : 0)
+        Group {
+            if reduceTransparency {
+                Color(nsColor: .windowBackgroundColor)
+            } else {
+                ZStack {
+                    PrismBackground()
+                    Color(nsColor: .windowBackgroundColor)
+                        .opacity(contrast == .increased ? 0.72 : 0)
+                }
+            }
         }
         .accessibilityHidden(true)
-    }
-}
-
-struct MacAlbum: Identifiable, Hashable {
-    let id: MediaID
-    let title: String
-    let artist: String
-    let year: Int?
-    let tracks: [Track]
-
-    static func grouped(_ tracks: [Track]) -> [MacAlbum] {
-        Dictionary(grouping: tracks, by: { $0.albumID ?? $0.id }).map { id, members in
-            let ordered = members.sorted {
-                if $0.discNumber != $1.discNumber { return ($0.discNumber ?? 1) < ($1.discNumber ?? 1) }
-                if $0.trackNumber != $1.trackNumber { return ($0.trackNumber ?? .max) < ($1.trackNumber ?? .max) }
-                return $0.title.localizedStandardCompare($1.title) == .orderedAscending
-            }
-            let first = ordered[0]
-            return MacAlbum(id: id, title: first.album.isEmpty ? "Unknown album" : first.album,
-                            artist: first.artist, year: first.year, tracks: ordered)
-        }.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
-    }
-}
-
-struct MacArtist: Identifiable {
-    let id: MediaID
-    let name: String
-    let tracks: [Track]
-
-    static func grouped(_ tracks: [Track]) -> [MacArtist] {
-        Dictionary(grouping: tracks, by: { $0.artistID ?? $0.id }).map { id, members in
-            MacArtist(id: id, name: members[0].artist.isEmpty ? "Unknown artist" : members[0].artist, tracks: members)
-        }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-    }
-}
-
-enum MacTime {
-    static func string(_ seconds: Double) -> String {
-        guard seconds.isFinite, seconds >= 0, seconds < Double(Int.max) else { return "—" }
-        let value = Int(seconds)
-        return "\(value / 60):\(String(format: "%02d", value % 60))"
     }
 }
 

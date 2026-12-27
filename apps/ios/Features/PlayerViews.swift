@@ -11,6 +11,8 @@ struct MiniPlayer: View {
 
     var body: some View {
         if let track = model.currentTrack {
+            let context = model.libraryPresentationID
+            let revision = model.playback.queueRevisionID
             HStack(spacing: 12) {
                 Button { showsPlayer = true } label: {
                     HStack(spacing: 12) {
@@ -23,17 +25,24 @@ struct MiniPlayer: View {
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
+                    .frame(minHeight: 44)
                     .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("player.open")
                 .accessibilityLabel("Open Now Playing, \(track.title), \(track.artist)")
-                Button(model.isPlaying ? "Pause" : "Play", systemImage: model.isPlaying ? "pause.fill" : "play.fill") {
+                Button {
+                    guard context == model.libraryPresentationID, revision == model.playback.queueRevisionID else { return }
                     model.togglePlayback()
+                } label: {
+                    Image(systemName: model.isPlaying ? "pause.fill" : "play.fill")
+                        .font(.system(size: 20, weight: .semibold))
+                        .frame(width: 44, height: 44)
+                        .contentShape(.rect)
                 }
-                .labelStyle(.iconOnly)
-                .font(.system(size: 20, weight: .semibold))
-                .frame(width: 44, height: 44)
+                .buttonStyle(.plain)
+                .accessibilityLabel(model.isPlaying ? Text("Pause") : Text("Play"))
+                .accessibilityIdentifier("player.transport")
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 8)
@@ -43,9 +52,12 @@ struct MiniPlayer: View {
 }
 
 struct PlayerView: View {
+    @Environment(MusicWindow.self) private var musicWindow
     let model: AppModel
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var showsQueue = false
+    @State private var libraryRequest: UUID?
     @State private var showsQuality = false
     @State private var showsEqualizer = false
     @State private var showsVisualizer = false
@@ -90,21 +102,36 @@ struct PlayerView: View {
             }
             .background {
                 PrismPlayerAtmosphere(palette: model.ambientPalette,
-                                      isActive: isVisible && !hasUtilitySheet
+                                      isActive: model.playback.phase == .playing && isVisible && !hasUtilitySheet
                                           && coveredPresentation == nil,
                                       colors: atmosphereColors)
+            }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if dynamicTypeSize.isAccessibilitySize, model.currentTrack != nil {
+                    TransportControls(model: model)
+                        .padding(.vertical, 8)
+                        .frame(maxWidth: .infinity)
+                        .background(.regularMaterial)
+                }
             }
             .safeAreaInset(edge: .top, spacing: 0) { StudyModeBanner(model: model) }
             .navigationTitle("Now Playing")
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.hidden, for: .navigationBar)
             .toolbar { ToolbarItem(placement: .topBarLeading) { Button("Close", systemImage: "chevron.down") { dismiss() } } }
-            .sheet(isPresented: $showsQueue) { QueueView(model: model) }
+            .sheet(isPresented: $showsQueue, onDismiss: {
+                defer { libraryRequest = nil }
+                guard libraryRequest == model.libraryPresentationID else { return }
+                musicWindow.show(.library)
+                dismiss()
+            }) {
+                QueueView(model: model, onOpenLibrary: { libraryRequest = model.libraryPresentationID })
+            }
             .sheet(isPresented: $showsQuality) { AudioDetailsView(model: model) }
             .sheet(isPresented: $showsEqualizer) { EqualizerView(model: model) }
             .sheet(isPresented: $showsVisualizer) { VisualizerView(model: model) }
         }
-        .tint(Prism.azure)
+        .tint(Prism.playerActionTint)
         .onAppear { isVisible = true }
         .onDisappear { isVisible = false; resetCoverage() }
         .onChange(of: model.visualizerPreferences.contextID) { _, _ in
@@ -212,15 +239,17 @@ private struct PlayerControlsPanel: View {
 
     var body: some View {
         VStack(spacing: 16) {
-            PlayerTrackHeading(model: model, track: track)
+            PlayerTrackHeading(model: model, track: track, showsQueue: $showsQueue, showsQuality: $showsQuality)
             PlayerTimeline(model: model)
-            TransportControls(model: model)
-            TrackFavouriteControl(model: model, track: track,
-                                  context: favouritesArePresented ? model.favouritesContext : nil)
-                .id(model.playback.currentEntryID)
-                .id(favouritesArePresented)
-                .disabled(!favouritesArePresented)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            if !dynamicTypeSize.isAccessibilitySize { TransportControls(model: model) }
+            if model.canPlay(track) {
+                TrackFavouriteControl(model: model, track: track,
+                                      context: favouritesArePresented ? model.favouritesContext : nil)
+                    .id(model.playback.currentEntryID)
+                    .id(favouritesArePresented)
+                    .disabled(!favouritesArePresented)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
             if let error = model.playbackError { StatusMessage(title: error) }
             if let error = model.error { StatusMessage(title: error) }
             PlayerSecondaryControls(availableWidth: availableWidth, showsQueue: $showsQueue, showsQuality: $showsQuality, showsEqualizer: $showsEqualizer, showsVisualizer: $showsVisualizer)
@@ -252,20 +281,59 @@ private struct PlayerArtworkStage: View {
 }
 
 private struct PlayerTrackHeading: View {
+    var labels = SongLabelSettings()
     let model: AppModel
     let track: Track
+    @Binding var showsQueue: Bool
+    @Binding var showsQuality: Bool
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
-        HStack(alignment: .top, spacing: 16) {
+        let entry = model.playback.currentEntry
+        let source = entry?.listeningReference
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+            : AnyLayout(HStackLayout(alignment: .top, spacing: 16))
+        layout {
             VStack(alignment: .leading, spacing: 8) {
                 Text(track.title).font(.title2.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
                 Text(track.artist).font(.subheadline).foregroundStyle(.primary)
                     .fixedSize(horizontal: false, vertical: true)
                 Text(track.album).font(.footnote).foregroundStyle(.primary)
                     .fixedSize(horizontal: false, vertical: true)
+                if let source {
+                    Group {
+                        switch source.recordingID {
+                        case .device: Label("Imported original", systemImage: "internaldrive")
+                        case .plex: Label("Saved original", systemImage: "arrow.down.circle")
+                        }
+                    }
+                    .font(.caption.weight(.medium))
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+                labels.line(for: track, model: model, onPlayer: true)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            TrackActions(model: model, track: track, isDownloaded: model.offlineTracks.contains { $0.id == track.id })
+            if let entry, source != nil {
+                Menu {
+                    Button("Show in Queue", systemImage: "list.bullet") {
+                        guard model.playback.currentEntry == entry else { return }
+                        showsQueue = true
+                    }
+                    Button("Audio Details", systemImage: "info.circle") {
+                        guard model.playback.currentEntry == entry else { return }
+                        showsQuality = true
+                    }
+                } label: {
+                    Image(systemName: "ellipsis").frame(width: 44, height: 44).contentShape(.rect)
+                }
+                .accessibilityLabel("Actions for \(track.title)")
+                .accessibilityIdentifier("player.personal.actions")
+            } else {
+                TrackActions(model: model, track: track, isDownloaded: model.hasSavedOriginal(track),
+                             playbackPolicy: entry?.playbackPolicy ?? .automatic, onOpenLibrary: { dismiss() })
+            }
         }
     }
 }
@@ -274,6 +342,7 @@ private struct PlayerTrackHeading: View {
 private struct PlayerTimeline: View {
     private struct ScrubContext: Hashable {
         let libraryPresentationID: UUID
+        let revision: UUID
         let entryID: UUID
     }
 
@@ -286,7 +355,13 @@ private struct PlayerTimeline: View {
 
     private var playbackContext: ScrubContext? {
         guard let entryID = model.playback.currentEntryID else { return nil }
-        return ScrubContext(libraryPresentationID: model.libraryPresentationID, entryID: entryID)
+        return ScrubContext(libraryPresentationID: model.libraryPresentationID,
+                            revision: model.playback.queueRevisionID, entryID: entryID)
+    }
+
+    private func commitSeek(to position: Double, context: ScrubContext) {
+        guard isVisible, context == playbackContext else { return }
+        model.seek(to: position)
     }
 
     var body: some View {
@@ -307,7 +382,7 @@ private struct PlayerTimeline: View {
                             scrubPosition = position
                         } else {
                             // Adjustable input can change the value without editing callbacks.
-                            model.seek(to: position)
+                            commitSeek(to: position, context: context)
                         }
                     }
                 ),
@@ -323,7 +398,7 @@ private struct PlayerTimeline: View {
                         guard isScrubbing, scrubContext == context else { return }
                         let position = scrubPosition
                         resetScrub()
-                        model.seek(to: position)
+                        commitSeek(to: position, context: context)
                     }
                 }
             )
@@ -371,21 +446,28 @@ private struct TransportControls: View {
     @ScaledMetric(relativeTo: .largeTitle) private var playSymbolSize = 28.0
 
     var body: some View {
+        let context = model.libraryPresentationID
+        let revision = model.playback.queueRevisionID
         GlassEffectContainer(spacing: 24) {
             HStack(spacing: 32) {
-                Button("Previous track", systemImage: "backward.fill") { Task { await model.previous() } }
+                Button("Previous track", systemImage: "backward.fill") {
+                    model.requestAdvance(previous: true, expectedContextID: context, expectedRevision: revision)
+                }
                     .font(.system(size: min(skipSymbolSize, 32), weight: .semibold))
                     .foregroundStyle(.primary)
                     .frame(minWidth: 48, minHeight: 48)
                     .contentShape(.rect)
                 Button(model.isPlaying ? "Pause" : "Play", systemImage: model.isPlaying ? "pause.fill" : "play.fill") {
+                    guard context == model.libraryPresentationID, revision == model.playback.queueRevisionID else { return }
                     model.togglePlayback()
                 }
                 .font(.system(size: min(playSymbolSize, 40), weight: .semibold))
                 .frame(minWidth: 76, minHeight: 64)
                 .contentShape(.rect)
                 .buttonStyle(.glassProminent)
-                Button("Next track", systemImage: "forward.fill") { Task { await model.next() } }
+                Button("Next track", systemImage: "forward.fill") {
+                    model.requestAdvance(previous: false, expectedContextID: context, expectedRevision: revision)
+                }
                     .font(.system(size: min(skipSymbolSize, 32), weight: .semibold))
                     .foregroundStyle(.primary)
                     .frame(minWidth: 48, minHeight: 48)
@@ -464,7 +546,10 @@ private struct RoutePicker: UIViewRepresentable {
 }
 
 struct QueueView: View {
+    @Environment(MusicWindow.self) private var musicWindow
+    var labels = SongLabelSettings()
     let model: AppModel
+    var onOpenLibrary: (() -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
     @State private var showsSaveQueue = false
     @State private var deviceSaveRequest: DevicePlaylistAdditionRequest?
@@ -481,12 +566,12 @@ struct QueueView: View {
                 Section {
                     Toggle("Shuffle", isOn: Binding(get: { model.playback.isShuffled }, set: { value in
                         guard canAct(context: context, mount: mount) else { return }
-                        model.playback.setShuffled(value)
+                        model.setQueueShuffled(value)
                     }))
                     .disabled(!model.canUseSelectedLibrary)
                     Picker("Repeat", selection: Binding(get: { model.playback.repeatMode }, set: { value in
                         guard canAct(context: context, mount: mount) else { return }
-                        model.playback.repeatMode = value
+                        model.setQueueRepeatMode(value)
                     })) {
                         Text("Off").tag(RepeatMode.off)
                         Text("One track").tag(RepeatMode.one)
@@ -495,7 +580,9 @@ struct QueueView: View {
                     .disabled(!model.canUseSelectedLibrary)
                     Button("Undo queue edit", systemImage: "arrow.uturn.backward") { undoQueue(context: context, mount: mount) }
                         .disabled(!model.canUseSelectedLibrary || !model.playback.canUndoQueue)
-                    if usesDeviceQueueSave {
+                    if model.isPersonalQueue {
+                        PersonalQueueSaveButton(model: model)
+                    } else if usesDeviceQueueSave {
                         Button("Save queue as playlist", systemImage: "text.badge.plus") {
                             guard canAct(context: context, mount: mount) else { return }
                             captureDeviceQueue()
@@ -516,7 +603,7 @@ struct QueueView: View {
                         Button("Open Library", systemImage: "music.note.house") { openLibrary(context: context, mount: mount) }
                     }
                 }
-                if usesDeviceQueueSave {
+                if !model.isPersonalQueue && usesDeviceQueueSave {
                     Section {
                         if model.isLoadingDeviceLibrary || model.deviceCollection.isLoading {
                             ProgressView("Opening device playlists…")
@@ -543,7 +630,15 @@ struct QueueView: View {
                         if model.isLoadingDeviceLibrary {
                             ProgressView("Opening imported music…")
                         } else {
-                            ContentUnavailableView("Your queue is empty", systemImage: "text.line.first.and.arrowtriangle.forward", description: Text("Choose music in Library and add it to Up Next. Adding music does not start playback."))
+                            ContentUnavailableView {
+                                Label("Your queue is empty", systemImage: "text.line.first.and.arrowtriangle.forward")
+                            } description: {
+                                if model.isPersonalQueue {
+                                    Text("Play a personal playlist or start a new queue from Library.")
+                                } else {
+                                    Text("Choose music in Library and add it to Up Next. Adding music does not start playback.")
+                                }
+                            }
                             Button("Open Library", systemImage: "music.note.house") { openLibrary(context: context, mount: mount) }
                         }
                     } else if model.playback.currentEntryID == nil {
@@ -555,8 +650,8 @@ struct QueueView: View {
                             .foregroundStyle(.primary).fixedSize(horizontal: false, vertical: true)
                         Button("Open Library", systemImage: "music.note.house") { openLibrary(context: context, mount: mount) }
                     }
-                    ForEach(model.queue) { entry in
-                        QueueEntryRow(model: model, entry: entry,
+                    ForEach(model.queue.enumerated(), id: \.element.id) { index, entry in
+                        QueueEntryRow(model: model, entry: entry, position: index + 1, count: model.queue.count,
                                       select: { selectEntry(entry, context: context, mount: mount) },
                                       remove: { removeEntry(entry, context: context, mount: mount) },
                                       moveEarlier: { moveEntry(entry, earlier: true, context: context, mount: mount) },
@@ -569,6 +664,7 @@ struct QueueView: View {
                             VStack(alignment: .leading, spacing: 5) {
                                 Text(entry.track.title).font(.headline)
                                 Text(entry.track.artist).foregroundStyle(.primary)
+                                labels.line(for: entry.track, model: model)
                             }
                         }
                     }
@@ -589,7 +685,10 @@ struct QueueView: View {
             }
             .onAppear { mountID = UUID() }
             .onDisappear { mountID = nil; retireActions(); retireDeviceSave(); showsSaveQueue = false }
-            .onChange(of: context) { _, _ in
+            .onChange(of: context) { previous, current in
+                // An accepted operation can itself publish a revision before it
+                // finishes loading. Only a session change retires that task.
+                guard !previous.sharesSession(with: current) else { return }
                 retireActions(); retireDeviceSave(); showsSaveQueue = false
                 if mountID != nil { mountID = UUID() }
             }
@@ -611,14 +710,17 @@ struct QueueView: View {
         actionError = nil
         let id = UUID()
         actions[id] = Task { @MainActor in
-            defer { actions[id] = nil }
-            guard !Task.isCancelled, actions[id] != nil, canAct(context: context, mount: mount) else { return }
+            // A dismissal can retire a pending tap. Once dispatched, the
+            // controller owns playback and any newer command supersedes it.
+            guard !Task.isCancelled, actions.removeValue(forKey: id) != nil,
+                  canAct(context: context, mount: mount) else { return }
             await operation()
         }
     }
 
     private func undoQueue(context: ActionContext, mount: UUID?) {
-        guard canAct(context: context, mount: mount), model.playback.canUndoQueue else { return }
+        guard canAct(context: context, mount: mount), model.playback.canUndoQueue,
+              let claim = model.admitQueueCommand(.undo) else { return }
         let entries = model.queue
         let currentID = model.playback.currentEntryID
         let shuffled = model.playback.isShuffled
@@ -628,34 +730,36 @@ struct QueueView: View {
                 actionError = String(localized: "The queue changed before Undo was applied. Review the current queue and try again.")
                 return
             }
-            await model.playback.undoQueue()
+            await model.undoQueue(admitted: claim)
         }
     }
 
     private func currentEntry(_ entry: QueueEntry) -> QueueEntry? {
-        model.queue.first { $0.id == entry.id && $0.track.id == entry.track.id }
+        model.queue.first { $0 == entry }
     }
 
     private func selectEntry(_ entry: QueueEntry, context: ActionContext, mount: UUID?) {
         guard canAct(context: context, mount: mount), let current = currentEntry(entry) else { return }
-        guard model.canPlay(current.track) else {
+        guard model.canControl(current) else {
             actionError = String(localized: "This queued recording is unavailable. Open Library to recover your music; your queue is unchanged.")
             return
         }
+        guard let claim = model.admitQueueCommand(.select(current.id)) else { return }
         perform(context: context, mount: mount) {
-            guard let current = currentEntry(entry), model.canPlay(current.track) else {
+            guard let current = currentEntry(entry), model.canControl(current) else {
                 actionError = String(localized: "This queued recording is no longer available. Your queue is unchanged.")
                 return
             }
-            await model.selectQueueEntry(current.id)
+            await model.selectQueueEntry(current.id, admitted: claim)
         }
     }
 
     private func removeEntry(_ entry: QueueEntry, context: ActionContext, mount: UUID?) {
-        guard canAct(context: context, mount: mount), currentEntry(entry) != nil else { return }
+        guard canAct(context: context, mount: mount), currentEntry(entry) != nil,
+              let claim = model.admitQueueCommand(.remove([entry.id])) else { return }
         perform(context: context, mount: mount) {
             guard let current = currentEntry(entry) else { return }
-            await model.playback.remove(current.id)
+            await model.removeQueueEntries([current.id], admitted: claim)
         }
     }
 
@@ -672,7 +776,7 @@ struct QueueView: View {
             destination = entries.indices.contains(index + 2) ? entries[index + 2].id : nil
         }
         actionError = nil
-        model.playback.move(entry.id, before: destination)
+        model.moveQueueEntry(entry.id, before: destination)
     }
 
     private func retireActions() {
@@ -738,18 +842,27 @@ struct QueueView: View {
         retireActions()
         retireDeviceSave()
         showsSaveQueue = false
-        model.requestedDestination = "library"
+        if let onOpenLibrary { onOpenLibrary() }
+        else { musicWindow.show(.library) }
         dismiss()
     }
 
     private struct ActionContext: Equatable {
         let presentationID: UUID
+        let revision: UUID
         let deviceLibraryID: DeviceLibraryID?
         let accountID: String?
         let collectionSessionID: UUID
         let deviceSessionID: UUID
 
+        func sharesSession(with other: Self) -> Bool {
+            presentationID == other.presentationID && deviceLibraryID == other.deviceLibraryID
+                && accountID == other.accountID && collectionSessionID == other.collectionSessionID
+                && deviceSessionID == other.deviceSessionID
+        }
+
         @MainActor init(model: AppModel) {
+            revision = model.playback.queueRevisionID
             presentationID = model.libraryPresentationID
             deviceLibraryID = model.deviceLibraryID
             accountID = model.accountID
@@ -760,14 +873,24 @@ struct QueueView: View {
 }
 
 private struct QueueEntryRow: View {
+    var labels = SongLabelSettings()
     let model: AppModel
     let entry: QueueEntry
+    let position: Int
+    let count: Int
     let select: () -> Void
     let remove: () -> Void
     let moveEarlier: () -> Void
     let moveLater: () -> Void
 
+    private var spokenPosition: Text {
+        entry.id == model.playback.currentEntryID
+            ? Text("Current track, \(position) of \(count)")
+            : Text("Track \(position) of \(count)")
+    }
+
     var body: some View {
+        let facts = labels.line(for: entry.track, model: model)
         HStack(spacing: 12) {
             Button {
                 select()
@@ -776,6 +899,7 @@ private struct QueueEntryRow: View {
                     VStack(alignment: .leading, spacing: 5) {
                         Text(entry.track.title).font(.headline).foregroundStyle(.primary)
                         Text(entry.track.artist).foregroundStyle(.primary)
+                        facts
                     }
                     Spacer(minLength: 0)
                     if entry.id == model.playback.currentEntryID {
@@ -783,10 +907,12 @@ private struct QueueEntryRow: View {
                             .accessibilityLabel("Current track")
                     }
                 }
+                .frame(minHeight: 44)
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Play \(entry.track.title), \(entry.track.artist)")
+            .accessibilityLabel(Text(verbatim: facts.spoken(after: String(localized: "Play \(entry.track.title), \(entry.track.artist)"))))
+            .accessibilityValue(spokenPosition)
             Menu {
                 Button("Move earlier", systemImage: "arrow.up") {
                     moveEarlier()
@@ -802,7 +928,8 @@ private struct QueueEntryRow: View {
             } label: {
                 Image(systemName: "ellipsis").frame(width: 44, height: 44).contentShape(.rect)
             }
-            .accessibilityLabel("Queue actions for \(entry.track.title)")
+            .accessibilityLabel("Queue actions for \(entry.track.title), \(entry.track.artist)")
+            .accessibilityValue(spokenPosition)
         }
         .padding(.vertical, 5)
     }
@@ -819,9 +946,10 @@ private struct SleepTimerControl: View {
         let context = SourceContext(model: model)
         let current = model.queue.first { $0.id == model.playback.currentEntryID }
         let occurrence = current.map { Occurrence(id: $0.id, mediaID: $0.track.id) }
-        let request = Request(context: context, mountID: mountID, wasActiveScene: scenePhase == .active, occurrence: occurrence)
-        let timerActive = model.playback.isSleepTimerActive
-        let timerDescription = model.playback.sleepTimerDescription
+        let timer = model.playback.sleepTimer
+        let request = Request(context: context, mountID: mountID, wasActiveScene: scenePhase == .active,
+                              occurrence: occurrence, timerRevision: timer.revision)
+        let timerActive = timer.isActive
         let canConfigure = hasSurface(request) && context.source != nil && model.canUseSelectedLibrary
         let canUseBoundary = canConfigure && hasCurrentOccurrence(request)
         VStack(alignment: .leading, spacing: 8) {
@@ -853,11 +981,12 @@ private struct SleepTimerControl: View {
             }
             .buttonStyle(.glass)
             .disabled(!hasSurface(request) || (!canConfigure && !timerActive))
-            .accessibilityValue(Text(timerActive ? (timerDescription ?? String(localized: "Timer active")) : String(localized: "Off")))
+            .accessibilityValue(timerLabel(timer.mode))
             .accessibilityHint(timerActive ? "Choose a new stop or cancel the current timer." : "Choose a duration or a stop at the current track or album boundary.")
             .accessibilityIdentifier("player.sleepTimer.menu")
             if timerActive {
-                TimerStatus(description: timerDescription)
+                TimerStatus(timer: timer, target: model.queue.first { $0.id == timer.targetOccurrenceID }?.track,
+                            visible: isMounted && scenePhase == .active)
                 Button {
                     apply(.cancel, request: request)
                 } label: {
@@ -892,6 +1021,15 @@ private struct SleepTimerControl: View {
         actionError = nil
     }
 
+    private func timerLabel(_ mode: PlaybackSleepTimer.Mode) -> Text {
+        switch mode {
+        case .off: Text("Off")
+        case .duration: Text("Timed stop")
+        case .endOfTrack: Text("End of track")
+        case .endOfAlbum: Text("End of album")
+        }
+    }
+
     private func hasSurface(_ request: Request) -> Bool {
         guard isMounted, request.wasActiveScene, scenePhase == .active,
               let expectedMount = request.mountID, expectedMount == mountID else { return false }
@@ -901,25 +1039,30 @@ private struct SleepTimerControl: View {
     private func hasCurrentOccurrence(_ request: Request) -> Bool {
         guard let occurrence = request.occurrence, model.playback.currentEntryID == occurrence.id,
               let entry = model.queue.first(where: { $0.id == occurrence.id && $0.track.id == occurrence.mediaID }) else { return false }
-        return model.canUseSelectedLibrary && model.canPlay(entry.track)
+        return model.canUseSelectedLibrary && model.canControl(entry)
     }
 
     private func apply(_ choice: Choice, request: Request) {
         guard hasSurface(request) else { return }
         actionError = nil
+        let accepted: Bool
         switch choice {
         case .cancel:
-            guard model.playback.isSleepTimerActive else { return }
-            model.playback.setSleepTimer()
+            guard model.playback.sleepTimer.isActive else { return }
+            accepted = model.playback.setSleepTimer(expectedRevision: request.timerRevision)
         case .duration(let seconds):
             guard request.context.source != nil, model.canUseSelectedLibrary else { return }
-            model.playback.setSleepTimer(seconds: seconds)
+            accepted = model.playback.setSleepTimer(seconds: seconds, expectedRevision: request.timerRevision)
         case .endOfTrack, .endOfAlbum:
             guard request.context.source != nil, hasCurrentOccurrence(request) else {
                 actionError = String(localized: "The current recording is no longer available. Choose an available track before setting a boundary stop.")
                 return
             }
-            model.playback.setSleepTimer(endOfTrack: choice == .endOfTrack, endOfAlbum: choice == .endOfAlbum)
+            accepted = model.playback.setSleepTimer(endOfTrack: choice == .endOfTrack, endOfAlbum: choice == .endOfAlbum,
+                                                    expectedRevision: request.timerRevision)
+        }
+        if !accepted {
+            actionError = String(localized: "The sleep timer changed. Check its current stop and try again.")
         }
     }
 
@@ -965,16 +1108,37 @@ private struct SleepTimerControl: View {
         let mountID: UUID?
         let wasActiveScene: Bool
         let occurrence: Occurrence?
+        let timerRevision: UUID
     }
 
     private struct TimerStatus: View {
-        let description: String?
+        let timer: PlaybackSleepTimer
+        let target: Track?
+        let visible: Bool
 
         var body: some View {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Sleep timer active").font(.footnote.weight(.semibold))
-                if let description { Text(description).font(.footnote) }
+                switch timer.mode {
+                case .off: EmptyView()
+                case .duration:
+                    if visible {
+                        TimelineView(.periodic(from: .now, by: 1)) { _ in
+                            if let seconds = timer.remainingSeconds() {
+                                let remaining = Duration.seconds(seconds.rounded(.up)).formatted(.time(pattern: .minuteSecond))
+                                Text("Playback stops in \(remaining)").monospacedDigit()
+                            }
+                        }
+                    }
+                case .endOfTrack, .endOfAlbum:
+                    if let target {
+                        Text("Playback stops after \(target.title) by \(target.artist).")
+                    } else {
+                        Text(timer.mode == .endOfTrack ? "Playback stops at the end of this track." : "Playback stops at the end of this album.")
+                    }
+                }
             }
+            .font(.footnote)
             .foregroundStyle(.primary)
             .fixedSize(horizontal: false, vertical: true)
             .accessibilityElement(children: .combine)
@@ -986,11 +1150,14 @@ private struct SleepTimerControl: View {
 private struct AudioDetailsView: View {
     let model: AppModel
     @Environment(\.dismiss) private var dismiss
+    @State private var inspectsNext = false
+    @State private var inspection: UpcomingAudioInspection?
+    @State private var unavailableID: UUID?
 
     var body: some View {
         NavigationStack {
             Form {
-                if let track = model.currentTrack, let quality = model.sourceQuality(for: track) {
+                if let track = model.currentTrack, let quality = model.savedQuality(for: track) ?? model.sourceQuality(for: track) {
                     Section {
                         LabeledContent("Codec", value: quality.codec?.uppercased() ?? "Unknown")
                         LabeledContent("Container", value: quality.container?.uppercased() ?? "Unknown")
@@ -1000,6 +1167,8 @@ private struct AudioDetailsView: View {
                     } header: {
                         if model.isUsingDeviceLibrary {
                             Text("Source · inspected on this device")
+                        } else if model.savedQuality(for: track) != nil {
+                            Text("Saved original · inspected on this device")
                         } else {
                             Text("Source · reported by Plex")
                         }
@@ -1015,6 +1184,33 @@ private struct AudioDetailsView: View {
                         LabeledContent("PCM channels", value: status.channelCount.formatted())
                     }
                 }
+                if let id = model.playback.upcomingInspectionID {
+                    Section {
+                        DisclosureGroup("Next track’s opening", isExpanded: $inspectsNext) {
+                            if let inspection, inspection.id == id {
+                                LabeledContent("Measured duration", value: "\(inspection.seconds.formatted(.number.precision(.fractionLength(0...2)))) s")
+                                LabeledContent("Sample peak", value: level(inspection.samplePeakDBFS))
+                                LabeledContent("Average level (RMS)", value: level(inspection.rmsDBFS))
+                                Text("Measured before EQ and output volume, using only audio already prepared for playback.")
+                                    .font(.footnote).foregroundStyle(.secondary)
+                            } else if unavailableID == id {
+                                Text("Levels are unavailable for this opening.")
+                            } else if inspectsNext {
+                                ProgressView("Measuring levels…")
+                            }
+                        }
+                        .accessibilityIdentifier("audio.upcoming.inspect")
+                        .task(id: inspectsNext ? id : nil) {
+                            inspection = nil
+                            unavailableID = nil
+                            guard inspectsNext else { return }
+                            let result = await model.playback.inspectUpcomingAudio(id: id)
+                            guard !Task.isCancelled, inspectsNext, model.playback.upcomingInspectionID == id else { return }
+                            inspection = result
+                            if result == nil { unavailableID = id }
+                        }
+                    }
+                }
                 Section("Output") {
                     Text(model.playback.outputDescription)
                     Text("Source format does not establish Bluetooth, AirPlay or wired output quality.")
@@ -1024,5 +1220,10 @@ private struct AudioDetailsView: View {
             .navigationTitle("Audio details")
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
+    }
+
+    private func level(_ value: Double?) -> String {
+        guard let value, value.isFinite else { return String(localized: "Silence") }
+        return "\(value.formatted(.number.precision(.fractionLength(1)))) dBFS"
     }
 }

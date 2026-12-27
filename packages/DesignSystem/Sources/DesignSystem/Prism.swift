@@ -9,6 +9,10 @@ public enum Prism {
     public static let orchid = Color(red: 217 / 255, green: 54 / 255, blue: 170 / 255)
     public static let amber = Color(red: 1, green: 181 / 255, blue: 46 / 255)
     public static let glacier = Color(red: 127 / 255, green: 229 / 255, blue: 224 / 255)
+    /// Tab, link and status tint. Decorative chrome keeps the original Azure seed.
+    public static let actionTint = Color("ActionTint", bundle: .module)
+    /// The vivid player field needs more contrast than the library background.
+    public static let playerActionTint = Color("PlayerActionTint", bundle: .module)
     /// Readable secondary content text, with separate light, dark and increased-contrast assets.
     public static let secondaryText = Color("SecondaryText", bundle: .module)
 
@@ -22,18 +26,21 @@ public enum Prism {
 public struct PrismBackground: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.prismPalette) private var palette
+    @AppStorage("useArtworkColors") private var useArtworkColors = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorSchemeContrast) private var contrast
 
     public init() {}
 
     public var body: some View {
+        let effective = useArtworkColors && contrast == .standard ? palette : nil
         LinearGradient(
-            colors: PrismAtmosphere.background(palette, dark: colorScheme == .dark),
+            colors: PrismAtmosphere.background(effective, dark: colorScheme == .dark),
             startPoint: .topLeading,
             endPoint: .bottomTrailing
         )
         .ignoresSafeArea()
-        .animation(Prism.response(reduceMotion: reduceMotion), value: palette)
+        .animation(reduceMotion ? nil : Prism.response(reduceMotion: false), value: effective)
     }
 }
 
@@ -43,8 +50,10 @@ public struct PrismRibbon: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.prismPalette) private var palette
+    @AppStorage("useArtworkColors") private var useArtworkColors = true
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @AppStorage("animateArtworkBackgrounds") private var animateArtworkBackgrounds = true
     @State private var isVisible = false
     @State private var permitsMotion = !ProcessInfo.processInfo.isLowPowerModeEnabled
@@ -59,7 +68,7 @@ public struct PrismRibbon: View {
             RibbonShape(phase: phase)
                 .stroke(
                     LinearGradient(
-                        colors: PrismAtmosphere.ribbon(palette, dark: colorScheme == .dark),
+                        colors: PrismAtmosphere.ribbon(useArtworkColors ? palette : nil, dark: colorScheme == .dark),
                         startPoint: .leading,
                         endPoint: .trailing
                     ),
@@ -81,7 +90,9 @@ public struct PrismRibbon: View {
     }
 
     private var canAnimate: Bool {
-        isAnimated && isVisible && scenePhase == .active && !reduceMotion && animateArtworkBackgrounds && permitsMotion
+        PlayerAtmosphereMotion.permits(isActive: isAnimated, isVisible: isVisible, sceneActive: scenePhase == .active,
+            reduceMotion: reduceMotion, reduceTransparency: reduceTransparency, increasedContrast: contrast == .increased,
+            animationEnabled: animateArtworkBackgrounds, energyPermits: permitsMotion)
     }
 
     private func updateEnergyPolicy() {

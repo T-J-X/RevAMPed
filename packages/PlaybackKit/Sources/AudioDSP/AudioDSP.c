@@ -5,6 +5,17 @@
 #include <stdlib.h>
 #include <string.h>
 
+// ISO C11 does not require the POSIX math constants.
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
+#ifndef M_PI_2
+#define M_PI_2 1.57079632679489661923
+#endif
+#ifndef M_SQRT2
+#define M_SQRT2 1.41421356237309504880
+#endif
+
 _Static_assert(ATOMIC_LLONG_LOCK_FREE == 2, "Render atomics must be lock-free");
 _Static_assert(ATOMIC_INT_LOCK_FREE == 2, "Render atomics must be lock-free");
 
@@ -141,13 +152,14 @@ static double filterResponseDB(const REVEQConfiguration *configuration, double f
 void REVEQMakeConfiguration(double sampleRate, const double gains[REVEQBandCount],
                             double preampDB, bool autoHeadroom, bool enabled,
                             REVEQConfiguration *configuration) {
+    if (!configuration) return;
     memset(configuration, 0, sizeof *configuration);
     configuration->sampleRate = isfinite(sampleRate) && sampleRate >= 8000 && sampleRate <= 768000
         ? sampleRate : 48000;
     configuration->enabled = enabled;
     preampDB = isfinite(preampDB) ? fmax(-24, fmin(0, preampDB)) : 0;
     for (unsigned band = 0; band < REVEQBandCount; ++band) {
-        const double gain = isfinite(gains[band]) ? fmax(-12, fmin(12, gains[band])) : 0;
+        const double gain = gains && isfinite(gains[band]) ? fmax(-12, fmin(12, gains[band])) : 0;
         configuration->bands[band] = peak(configuration->sampleRate, centers[band], gain);
     }
     // A response-derived estimate plus 1 dB margin; this is not a true-peak limiter.
@@ -162,6 +174,7 @@ void REVEQMakeConfiguration(double sampleRate, const double gains[REVEQBandCount
 }
 
 double REVEQResponseDB(const REVEQConfiguration *configuration, double frequency) {
+    if (!configuration) return NAN;
     if (!configuration->enabled) return 0;
     if (!isfinite(frequency) || frequency <= 0 || frequency >= configuration->sampleRate / 2) return NAN;
     return filterResponseDB(configuration, frequency) + 20 * log10(configuration->linearGain);
@@ -199,6 +212,7 @@ void REVEQRelease(REVEQState *state) {
 }
 
 bool REVEQPublish(REVEQState *state, const REVEQConfiguration *configuration) {
+    if (!state || !configuration) return false;
     // A publisher may replace an unconsumed ready slot, but never a reading slot.
     for (unsigned i = 0; i < SlotCount; ++i) {
         ConfigurationSlot *slot = &state->slots[i];
@@ -277,6 +291,7 @@ REVEQVisualizationLevels REVEQReadVisualizationLevels(const REVEQState *state) {
 }
 
 bool REVEQPrepare(REVEQState *state, const AudioStreamBasicDescription *format) {
+    if (!state || !format) return false;
     clearVisualization(state);
     state->format = *format;
     state->active = 0;
@@ -321,14 +336,15 @@ static double runBank(FilterBank *bank, unsigned channel, double input) {
 }
 
 bool REVEQProcess(REVEQState *state, AudioBufferList *buffers, uint32_t frames, bool discontinuity) {
+    if (!state) return false;
     if (!REVEQFormatSupported(state)) { clearVisualization(state); return false; }
     if (frames == 0) { clearVisualization(state); return true; }
     const bool planar = (state->format.mFormatFlags & kAudioFormatFlagIsNonInterleaved) != 0;
     const uint32_t channels = state->format.mChannelsPerFrame;
-    if (buffers->mNumberBuffers != (planar ? channels : 1)) { clearVisualization(state); return false; }
+    if (!buffers || (uintptr_t)buffers % _Alignof(AudioBufferList) || buffers->mNumberBuffers != (planar ? channels : 1)) { clearVisualization(state); return false; }
     for (unsigned buffer = 0; buffer < buffers->mNumberBuffers; ++buffer) {
         const AudioBuffer *b = &buffers->mBuffers[buffer];
-        if (!b->mData || b->mNumberChannels != (planar ? 1 : channels)
+        if (!b->mData || (uintptr_t)b->mData % (state->format.mBitsPerChannel / 8u) || b->mNumberChannels != (planar ? 1 : channels)
             || (uint64_t)b->mDataByteSize < (uint64_t)frames * state->format.mBytesPerFrame) {
             clearVisualization(state); return false;
         }
@@ -395,6 +411,7 @@ bool REVEQProcess(REVEQState *state, AudioBufferList *buffers, uint32_t frames, 
     return true;
 }
 
+#if defined(__APPLE__)
 static void tapInit(MTAudioProcessingTapRef tap, void *clientInfo, void **storage) {
     (void)tap;
     REVEQState *state = clientInfo;
@@ -446,6 +463,8 @@ OSStatus REVEQCreateTap(REVEQState *state, MTAudioProcessingTapRef *tapOut) {
     return MTAudioProcessingTapCreateWithPreferredFormat(kCFAllocatorDefault, &callbacks,
         kMTAudioProcessingTapCreationFlag_PostEffects, NULL, tapOut);
 }
+
+#endif
 
 // Pure transition preparation/rendering. Original EQ/tap definitions above are unchanged.
 #include <stddef.h>
@@ -547,6 +566,152 @@ REVPCMTransitionStatus REVPCMChooseOverlap(const AudioStreamBasicDescription *fo
     return REVPCMOK;
 }
 
+// Window analysis is deliberately separate from the real-time mix. Buckets
+// are 100 ms from the boundary, including the short distal bucket exactly.
+static bool revpcmEdgeShape(uint32_t rate, uint32_t channels, uint32_t frames, REVPCMEdge edge) {
+    return rate >= 8000 && rate <= 768000 && channels > 0 && channels <= REVEQMaximumChannels
+        && frames > 0 && frames <= 12u * rate && (uint64_t)frames * channels * sizeof(float) <= 32u*1024u*1024u
+        && (edge == REVPCMOutgoingTail || edge == REVPCMIncomingHead);
+}
+static bool revpcmEdgeFormat(const AudioStreamBasicDescription *format) {
+    return revpcmFormatSupported(format) && format->mBitsPerChannel == 32
+        && !(format->mFormatFlags & (kAudioFormatFlagIsNonInterleaved | kAudioFormatFlagIsSignedInteger))
+        && format->mSampleRate == floor(format->mSampleRate);
+}
+static bool revpcmValidMeter(const REVPCMEdgeMeter *meter) {
+    return meter && meter->version == REVPCMAnalysisVersion
+        && revpcmEdgeShape(meter->sampleRate, meter->channels, meter->frames, meter->edge)
+        && meter->binFrames == (meter->sampleRate + 9) / 10 && meter->consumed <= meter->frames;
+}
+
+REVPCMTransitionStatus REVPCMStartEdge(REVPCMEdgeMeter *meter,
+    const AudioStreamBasicDescription *format, uint32_t frames, REVPCMEdge edge) {
+    if (!meter || !format) return REVPCMInvalidArgument;
+    if (!revpcmEdgeFormat(format)) return REVPCMInvalidFormat;
+    const uint32_t rate = (uint32_t)format->mSampleRate;
+    if (!revpcmEdgeShape(rate, format->mChannelsPerFrame, frames, edge)) return REVPCMInvalidArgument;
+    REVPCMMemoryRange a, b;
+    if (!revpcmRange(format, sizeof *format, &a) || !revpcmRange(meter, sizeof *meter, &b)
+        || revpcmOverlaps(a,b)) return REVPCMUnsupportedAlias;
+    *meter = (REVPCMEdgeMeter){.version=REVPCMAnalysisVersion, .sampleRate=rate,
+        .channels=format->mChannelsPerFrame, .frames=frames, .binFrames=(rate + 9) / 10, .edge=edge};
+    return REVPCMOK;
+}
+
+REVPCMTransitionStatus REVPCMAppendEdge(REVPCMEdgeMeter *meter, uint32_t startFrame,
+    const void *interleaved, uint32_t byteCount) {
+    if (!revpcmValidMeter(meter) || startFrame != meter->consumed) return REVPCMInvalidArgument;
+    const uint32_t stride = meter->channels * (uint32_t)sizeof(float);
+    if (!interleaved || !byteCount || byteCount % stride || byteCount / stride > meter->frames - startFrame)
+        return REVPCMInvalidBuffer;
+    REVPCMMemoryRange a, b;
+    if (!revpcmRange(interleaved, byteCount, &a) || !revpcmRange(meter, sizeof *meter, &b)
+        || revpcmOverlaps(a,b)) return REVPCMUnsupportedAlias;
+    // A failed chunk cannot partially advance a future measurement.
+    REVPCMEdgeMeter next = *meter;
+    const uint8_t *source = interleaved;
+    const uint32_t count = byteCount / stride;
+    const uint32_t immediateFrames = (next.sampleRate + 39) / 40;
+    for (uint32_t frame = 0; frame < count; ++frame) {
+        const uint32_t position = startFrame + frame;
+        const uint32_t fromEdge = next.edge == REVPCMIncomingHead ? position : next.frames - position - 1;
+        const uint32_t bin = fromEdge / next.binFrames;
+        for (uint32_t channel = 0; channel < next.channels; ++channel) {
+            float sample;
+            memcpy(&sample, source, sizeof sample);
+            source += sizeof sample;
+            if (!isfinite(sample)) return REVPCMInvalidSamples;
+            const double magnitude = fabs((double)sample);
+            next.energy[bin] += magnitude * magnitude;
+            if (magnitude > next.peaks[bin]) next.peaks[bin] = magnitude;
+            if (fromEdge < immediateFrames && magnitude > next.immediatePeak) next.immediatePeak = magnitude;
+        }
+    }
+    next.consumed += count;
+    *meter = next;
+    return REVPCMOK;
+}
+
+REVPCMEdgeSummary REVPCMFinishEdge(const REVPCMEdgeMeter *meter) {
+    REVPCMEdgeSummary result = {0};
+    if (!revpcmValidMeter(meter) || meter->consumed != meter->frames) return result;
+    const uint32_t count = (meter->frames + meter->binFrames - 1) / meter->binFrames;
+    double total = 0, peak = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        if (!(isfinite(meter->energy[i]) && meter->energy[i] >= 0
+            && isfinite(meter->peaks[i]) && meter->peaks[i] >= 0)) return result;
+        total += meter->energy[i];
+        if (meter->peaks[i] > peak) peak = meter->peaks[i];
+    }
+    if (!isfinite(total) || !isfinite(meter->immediatePeak)
+        || meter->immediatePeak < 0 || meter->immediatePeak > peak) return result;
+    result = (REVPCMEdgeSummary){.version=REVPCMAnalysisVersion, .sampleRate=meter->sampleRate,
+        .channels=meter->channels, .frames=meter->frames, .edge=meter->edge,
+        .rms=sqrt(total / ((double)meter->frames * meter->channels)), .peak=peak,
+        .immediatePeak=meter->immediatePeak};
+    for (uint32_t i = 0; i < count; ++i) {
+        const uint32_t start = i * meter->binFrames;
+        const uint32_t length = (uint32_t)revpcmMin(meter->frames - start, meter->binFrames);
+        const double rms = sqrt(meter->energy[i] / ((double)length * meter->channels));
+        if (!i) result.edgeRMS = rms;
+        if (start == result.quietFrames && rms <= result.rms * 0.65 && meter->peaks[i] <= peak * 0.85)
+            result.quietFrames += length;
+        if (start == result.silentFrames && meter->peaks[i] <= 0.00001)
+            result.silentFrames += length;
+    }
+    return result;
+}
+
+static bool revpcmValidSummary(const REVPCMEdgeSummary *summary, REVPCMEdge edge) {
+    return summary && summary->version == REVPCMAnalysisVersion && summary->edge == edge
+        && revpcmEdgeShape(summary->sampleRate, summary->channels, summary->frames, summary->edge)
+        && summary->quietFrames <= summary->frames && summary->silentFrames <= summary->frames
+        && isfinite(summary->peak) && summary->peak >= 0 && isfinite(summary->rms)
+        && summary->rms >= 0 && summary->rms <= summary->peak * (1.0 + 1e-9)
+        && isfinite(summary->edgeRMS) && summary->edgeRMS >= 0 && summary->edgeRMS <= summary->peak * (1.0 + 1e-9)
+        && isfinite(summary->immediatePeak) && summary->immediatePeak >= 0 && summary->immediatePeak <= summary->peak;
+}
+
+REVPCMSmartChoice REVPCMChooseMeasuredOverlap(const AudioStreamBasicDescription *format,
+    const REVPCMOverlapRequest *request, const REVPCMEdgeSummary *outgoing,
+    const REVPCMEdgeSummary *incoming, bool verifiedPostTrim, bool knownSpoken) {
+    if (!request || request->mode != REVPCMSmart || !isfinite(request->seconds)
+        || request->seconds < 1 || request->seconds > 12) return (REVPCMSmartChoice){0, REVPCMSmartUnavailable};
+    if (knownSpoken) return (REVPCMSmartChoice){0, REVPCMSmartProtectedSpeech};
+    if (!verifiedPostTrim) return (REVPCMSmartChoice){0, REVPCMSmartUnverifiedTrim};
+    if (!request->incomingReady) return (REVPCMSmartChoice){0, REVPCMSmartWaiting};
+    if (!revpcmValidSummary(outgoing, REVPCMOutgoingTail) || !revpcmValidSummary(incoming, REVPCMIncomingHead))
+        return (REVPCMSmartChoice){0, REVPCMSmartUnavailable};
+    if (!revpcmEdgeFormat(format) || format->mSampleRate != outgoing->sampleRate
+        || format->mSampleRate != incoming->sampleRate || format->mChannelsPerFrame != outgoing->channels
+        || format->mChannelsPerFrame != incoming->channels)
+        return (REVPCMSmartChoice){0, REVPCMSmartMismatchedFormat};
+    if (outgoing->frames > request->outgoingFrames || incoming->frames > request->incomingFrames)
+        return (REVPCMSmartChoice){0, REVPCMSmartUnavailable};
+
+    REVPCMOverlapRequest measured = *request;
+    measured.analysisValid = true;
+    uint64_t limit = 0;
+    if (REVPCMChooseOverlap(format, &measured, &limit) != REVPCMOK)
+        return (REVPCMSmartChoice){0, REVPCMSmartUnavailable};
+    const uint32_t rate = incoming->sampleRate;
+    if (incoming->frames < rate / 2 || outgoing->frames < rate / 2 || limit < rate / 4)
+        return (REVPCMSmartChoice){0, REVPCMSmartShortWindow};
+    if (outgoing->peak > 1 || incoming->peak > 1)
+        return (REVPCMSmartChoice){0, REVPCMSmartOverload};
+    if (outgoing->rms < 0.0001 || incoming->rms < 0.0001
+        || outgoing->silentFrames >= rate / 5 || incoming->silentFrames >= rate / 5)
+        return (REVPCMSmartChoice){0, REVPCMSmartPreserveSilence};
+    if (outgoing->rms > 8 * incoming->rms || incoming->rms > 8 * outgoing->rms)
+        return (REVPCMSmartChoice){0, REVPCMSmartLevelDifference};
+    // Even a very short attack can disappear under a long transition.
+    if (incoming->immediatePeak >= 0.50 * incoming->peak || incoming->edgeRMS >= 0.85 * incoming->rms)
+        return (REVPCMSmartChoice){0, REVPCMSmartImmediateAttack};
+    const uint64_t frames = revpcmMin(limit, revpcmMin(outgoing->quietFrames, incoming->quietFrames));
+    if (frames < rate / 4) return (REVPCMSmartChoice){0, REVPCMSmartActiveBoundary};
+    return (REVPCMSmartChoice){frames, REVPCMSmartMeasured};
+}
+
 REVPCMTransitionStatus REVPCMPrepareTransition(REVEQState *eqState,
     const AudioStreamBasicDescription *format, uint64_t outgoingFrames,
     uint64_t incomingFrames, uint64_t overlapFrames, uint64_t generation,
@@ -599,7 +764,14 @@ REVPCMTransitionStatus REVPCMPrepareTransition(REVEQState *eqState,
                 const double incoming = curve == REVPCMSmoothEqualGain ? x * x * (3 - 2 * x) : x;
                 a = 1 - incoming; b = incoming;
             }
-            if (protectUnityHeadroom) { const double sum = a + b; a /= sum; b /= sum; }
+            if (protectUnityHeadroom) {
+                // Independent divisions can round upwards together. Preserve
+                // the quieter side near a boundary, then form its complement
+                // so coherent full-scale signals stay within the unity sum.
+                const double sum = a + b;
+                if (a < b) { a /= sum; b = 1.0 - a; }
+                else { b /= sum; a = 1.0 - b; }
+            }
         }
         gainStorage[j] = (REVPCMTransitionGain){a, b};
     }

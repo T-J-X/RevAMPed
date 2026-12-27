@@ -1,10 +1,41 @@
 #ifndef REVAMPED_AUDIO_DSP_H
 #define REVAMPED_AUDIO_DSP_H
 
-#include <AudioToolbox/AudioToolbox.h>
-#include <MediaToolbox/MediaToolbox.h>
 #include <stdbool.h>
 #include <stdint.h>
+#if defined(__APPLE__)
+#include <AudioToolbox/AudioToolbox.h>
+#include <MediaToolbox/MediaToolbox.h>
+#else
+// Standalone in-memory PCM for the portable numeric engine. These identifiers
+// have meaning only within this build. They are not an OS interchange format.
+// A platform adapter must populate these fields from its own verified decoder.
+typedef int32_t OSStatus;
+static const uint32_t kAudioFormatLinearPCM = 1;
+static const uint32_t kAudioFormatFlagIsFloat = 1u << 0;
+static const uint32_t kAudioFormatFlagIsBigEndian = 1u << 1;
+static const uint32_t kAudioFormatFlagIsPacked = 1u << 2;
+static const uint32_t kAudioFormatFlagIsNonInterleaved = 1u << 3;
+static const uint32_t kAudioFormatFlagIsSignedInteger = 1u << 4;
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+static const uint32_t kAudioFormatFlagsNativeEndian = 1u << 1;
+#else
+static const uint32_t kAudioFormatFlagsNativeEndian = 0;
+#endif
+typedef struct {
+    double mSampleRate;
+    uint32_t mFormatID, mFormatFlags, mBytesPerPacket, mFramesPerPacket;
+    uint32_t mBytesPerFrame, mChannelsPerFrame, mBitsPerChannel, mReserved;
+} AudioStreamBasicDescription;
+typedef struct {
+    uint32_t mNumberChannels, mDataByteSize;
+    void *mData;
+} AudioBuffer;
+typedef struct {
+    uint32_t mNumberBuffers;
+    AudioBuffer mBuffers[1];
+} AudioBufferList;
+#endif
 
 enum { REVEQBandCount = 10, REVEQMaximumChannels = 8 };
 
@@ -66,9 +97,11 @@ bool REVEQPrepare(REVEQState *state, const AudioStreamBasicDescription *format);
 bool REVEQProcess(REVEQState *state, AudioBufferList *buffers, uint32_t frames,
                   bool discontinuity);
 
+#if defined(__APPLE__)
 /// Returns a retained tap. It retains state independently until finalization.
 OSStatus REVEQCreateTap(REVEQState *state, MTAudioProcessingTapRef *tapOut)
     API_AVAILABLE(macos(27.0), ios(27.0));
+#endif
 
 /// Pure two-span PCM foundation. No decoder, trim inference, route, queue or player authority.
 /// Caller retains all immutable spans/tables and serializes prepare/render with the same EQ
@@ -95,6 +128,48 @@ typedef struct {
     REVPCMTransitionIntensity intensity;
     bool analysisValid, incomingReady;
 } REVPCMOverlapRequest;
+
+/// Control-thread analysis of authorized, verified and already-trimmed PCM.
+/// A meter consumes contiguous native Float32 interleaved chunks in playback
+/// order. The window starts at the song head or ends exactly at the song tail.
+/// Sample peaks are not true-peak or loudness measurements. No file access,
+/// heap allocation, silence removal, sample storage or render callback work.
+enum { REVPCMAnalysisVersion = 1, REVPCMAnalysisBins = 120 };
+typedef enum { REVPCMOutgoingTail = 1, REVPCMIncomingHead = 2 } REVPCMEdge;
+typedef struct {
+    uint32_t version, sampleRate, channels, frames, consumed, binFrames;
+    REVPCMEdge edge;
+    double energy[REVPCMAnalysisBins], peaks[REVPCMAnalysisBins];
+    double immediatePeak;
+} REVPCMEdgeMeter;
+
+typedef struct {
+    uint32_t version, sampleRate, channels, frames, quietFrames, silentFrames;
+    REVPCMEdge edge;
+    double rms, peak, edgeRMS, immediatePeak;
+} REVPCMEdgeSummary;
+
+typedef enum {
+    REVPCMSmartUnavailable = 0, REVPCMSmartProtectedSpeech, REVPCMSmartUnverifiedTrim,
+    REVPCMSmartWaiting, REVPCMSmartMismatchedFormat, REVPCMSmartShortWindow,
+    REVPCMSmartOverload, REVPCMSmartPreserveSilence, REVPCMSmartLevelDifference,
+    REVPCMSmartImmediateAttack, REVPCMSmartActiveBoundary, REVPCMSmartMeasured
+} REVPCMSmartReason;
+
+typedef struct { uint64_t frames; REVPCMSmartReason reason; } REVPCMSmartChoice;
+
+REVPCMTransitionStatus REVPCMStartEdge(REVPCMEdgeMeter *meter,
+    const AudioStreamBasicDescription *format, uint32_t frames, REVPCMEdge edge);
+REVPCMTransitionStatus REVPCMAppendEdge(REVPCMEdgeMeter *meter, uint32_t startFrame,
+    const void *interleaved, uint32_t byteCount);
+/// Returns version zero for an incomplete measurement.
+REVPCMEdgeSummary REVPCMFinishEdge(const REVPCMEdgeMeter *meter);
+/// A missing, unrelated, unsafe or late analysis never requests a fade. The
+/// caller validates source/queue identity, route and album continuity first.
+/// The analysisValid bit in the request is ignored. Measurements decide.
+REVPCMSmartChoice REVPCMChooseMeasuredOverlap(const AudioStreamBasicDescription *format,
+    const REVPCMOverlapRequest *request, const REVPCMEdgeSummary *outgoing,
+    const REVPCMEdgeSummary *incoming, bool verifiedPostTrim, bool knownSpoken);
 
 /// Gains include optional disclosed conservative overlap attenuation, for unity prior gains.
 typedef struct { double outgoing, incoming; } REVPCMTransitionGain;
@@ -165,5 +240,26 @@ REVPCMTransitionReceipt REVPCMRenderTransition(const REVPCMTransitionPlan *plan,
     uint64_t expectedGeneration, REVEQState *eqState, uint64_t *nextOutputFrame,
     const REVPCMSpan *outgoing, const REVPCMSpan *incoming,
     AudioBufferList *output, uint32_t outputBufferListBytes, uint32_t requestedFrames);
+
+/// Serialized manual rendering of two complete, independently verified voices.
+/// All operations belong to one owner. No background producer or audio unit
+/// may access these pointers. The control side reserves PCM before Create,
+/// disposes storage after its last render returns and then releases the pins.
+typedef struct REVPCMFinitePair REVPCMFinitePair;
+REVPCMFinitePair *REVPCMFiniteCreate(const AudioStreamBasicDescription *format,
+    uint32_t outgoingFrames, uint32_t incomingFrames, uint64_t generation,
+    const REVEQConfiguration *configuration);
+bool REVPCMFiniteAppend(REVPCMFinitePair *pair, bool incoming, uint32_t startFrame,
+    const void *samples, uint32_t bytes);
+bool REVPCMFiniteSeal(REVPCMFinitePair *pair);
+bool REVPCMFiniteSetPaused(REVPCMFinitePair *pair, uint64_t generation, bool paused);
+/// Accepts at most REVPCMMaximumRenderFrames interleaved frames. The caller
+/// supplies independent aligned storage. Pause and EOF fill unused frames
+/// with silence. Neither advances the one authoritative plan clock.
+REVPCMTransitionReceipt REVPCMFiniteRender(REVPCMFinitePair *pair, uint64_t generation,
+    float *output, uint32_t outputSampleCapacity, uint32_t requestedFrames);
+/// Control only. Reclaim A independently after the last successful read.
+bool REVPCMFiniteReleaseOutgoing(REVPCMFinitePair *pair, uint64_t generation);
+void REVPCMFiniteDispose(REVPCMFinitePair *pair);
 
 #endif

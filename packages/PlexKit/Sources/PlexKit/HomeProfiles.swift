@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationXML)
+import FoundationXML
+#endif
 import RevAMPedDomain
 
 /// Safe Home-directory metadata. Restricted is a wire fact, not an inferred account type.
@@ -34,7 +37,7 @@ enum HomeWire {
         let members = try rows.map { row in
             let id = try PlexWire.pathID(try PlexWire.identifier(row.text("id")))
             guard let protected = boolean(row["protected"]) else { throw MusicError.invalidResponse }
-            let title = row.text("title") ?? row.text("friendlyName") ?? row.text("username") ?? String(localized: "Plex Home member")
+            let title = row.text("title") ?? row.text("friendlyName") ?? row.text("username") ?? NSLocalizedString("Plex Home member", comment: "Member without a display name")
             guard !title.isEmpty, title.count <= 512 else { throw MusicError.invalidResponse }
             return PlexHomeMember(id: id, title: title, isProtected: protected,
                                   isRestricted: boolean(row["restricted"]), isAdministrator: boolean(row["admin"]))

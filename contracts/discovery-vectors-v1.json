@@ -1,0 +1,45 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "no-history-never-invents-preference",
+      "rows": [[1,1,1,7,2026,8,0,-1], [2,1,1,7,2026,8,0,-1]],
+      "options": 0, "limit": 12, "expected": []
+    },
+    {
+      "name": "diversify-before-second-song-by-same-artist",
+      "rows": [[1,1,1,7,2026,2,0,-1], [2,1,1,7,2026,8,0,-1], [3,1,2,7,2022,0,0,-1], [4,2,3,7,2024,0,0,-1]],
+      "options": 2, "limit": 4, "expected": [[1,2,0,138], [3,3,0,96], [2,1,0,123]]
+    },
+    {
+      "name": "offline-with-unavailable-hidden-and-queued-songs",
+      "rows": [[1,1,1,7,2026,2,0,-1], [2,1,1,7,2026,8,0,-1], [3,1,1,7,2026,0,0,-1], [4,1,1,7,2026,24,0,-1], [5,1,1,7,2026,40,0,-1], [6,1,1,7,2026,12,0,-1]],
+      "options": 3, "limit": 4, "expected": [[1,2,0,138]]
+    },
+    {
+      "name": "rediscovery-requires-real-evidence",
+      "rows": [[1,0,0,0,0,0,2,30], [2,0,0,0,0,0,2,29], [3,0,0,0,0,1,0,-1]],
+      "options": 0, "limit": 2, "expected": [[0,5,0,82], [2,4,2,68]]
+    },
+    {
+      "name": "do-not-use-favourites-as-playlist-seeds",
+      "rows": [[1,1,1,3,2000,1,2,60], [2,1,1,3,2000,8,0,-1]],
+      "options": 2, "limit": 2, "expected": []
+    },
+    {
+      "name": "duplicate-recording-ordinal",
+      "rows": [[1,1,1,3,2000,1,0,-1], [1,1,1,3,2000,0,0,-1]],
+      "options": 0, "limit": 2, "invalid": true
+    },
+    {
+      "name": "reserved-flag",
+      "rows": [[1,1,1,3,2000,64,0,-1]],
+      "options": 0, "limit": 1, "invalid": true
+    },
+    {
+      "name": "too-many-results",
+      "rows": [[1,1,1,3,2000,1,0,-1]],
+      "options": 0, "limit": 51, "invalid": true
+    }
+  ]
+}

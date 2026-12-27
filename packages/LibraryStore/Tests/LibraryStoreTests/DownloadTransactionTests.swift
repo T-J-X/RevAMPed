@@ -1,7 +1,17 @@
+#if canImport(CryptoKit)
 import CryptoKit
+#else
+import Crypto
+#endif
+#if canImport(Darwin)
 import Darwin
+#else
+import Glibc
+#endif
 import Foundation
-import os
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 import RevAMPedDomain
 import Testing
 @testable import LibraryStore
@@ -34,7 +44,7 @@ private final class DownloadTransactionWriter: Sendable {
         var accepted: [Data] = []
         var onReady: (@Sendable () -> Void)?
     }
-    let state = OSAllocatedUnfairLock(initialState: State())
+    let state = StoreStateLock(initialState: State())
     func write(_ data: Data, _ url: URL) throws {
         let manifest = try JSONDecoder().decode(StoreManifest.self, from: data)
         let ready = manifest.jobs.contains { $0.completionKind != nil }
@@ -56,7 +66,7 @@ private struct DownloadTransactionFixture: Sendable {
     let writer: DownloadTransactionWriter
     let track: Track
     let bytes: Data
-    let transfers = OSAllocatedUnfairLock(initialState: 0)
+    let transfers = StoreStateLock(initialState: 0)
     var manifestURL: URL { root.appendingPathComponent("library-v1.json") }
     var part: MediaPart { track.parts[0] }
     var request: AuthorizedRequest {
@@ -107,6 +117,179 @@ private struct DownloadTransactionFixture: Sendable {
 
 @Suite("Atomic original Downloads transactions")
 struct DownloadTransactionTests {
+    @Test func explicitAlternateLeadsOnlyTheRetainedCopyAndCannotBeRelabelled() async throws {
+        let f = try DownloadTransactionFixture()
+        defer { f.remove() }
+        let source = f.root.appendingPathComponent("alternate.bin")
+        try f.bytes.write(to: source)
+        func edition(_ version: String) -> MediaPart {
+            .init(id: f.part.id, path: f.part.path, size: f.part.size, mediaVersionID: version)
+        }
+        let a = edition("300"), b = edition("301"), c = edition("302")
+        var catalogue = f.track
+        catalogue.parts = [a, b, c]
+        let item = try await f.store.importOriginalFile(source, track: catalogue, part: c, retentionID: "alternate",
+            metadataInspector: { _ in .init() })
+        #expect(catalogue.parts == [a, b, c])
+        #expect(item.track.parts == [c, a, b])
+        #expect(item.retainedEdition?.parts.first == c)
+        let restored = try LibraryStore(root: f.root)
+        #expect(try await restored.acquirePlaybackLease(matching: catalogue) == nil)
+        let lease = try #require(await restored.acquirePlaybackLease(matching: item.track))
+        #expect(try Data(contentsOf: lease.url) == f.bytes)
+        try await restored.releasePlaybackLease(lease.id)
+        #expect(try await restored.receiverOriginalSelection(for: catalogue.id, part: c) != nil)
+        let id = catalogue.id
+        await #expect(throws: ReceiverDeliveryLeaseError.invalidSelection) {
+            try await restored.receiverOriginalSelection(for: id, part: a)
+        }
+    }
+
+    @Test func legacySelectionAgreesAcrossLibraryLeaseAndRetentionWithoutRewritingMetadata() async throws {
+        let f = try DownloadTransactionFixture()
+        defer { f.remove() }
+        let prior = try await f.seed()
+        let older = MediaPart(id: "earlier", path: "/library/parts/earlier/original.bin", size: f.part.size)
+        var raw = f.track
+        raw.parts.insert(older, at: 0)
+        var preUpgrade = try JSONDecoder().decode(StoreManifest.self, from: Data(contentsOf: f.manifestURL))
+        let record = try #require(preUpgrade.artifacts.first)
+        let saved = OfflineTrack(artifactID: prior.artifactID, track: raw, bytes: prior.bytes,
+            quality: .original, storedAudioQuality: prior.storedAudioQuality, addedAt: prior.addedAt)
+        preUpgrade.artifacts[0] = ArtifactRecord(item: saved, filename: record.filename,
+            sharedAssetID: record.sharedAssetID, sha256: record.sha256, sourcePartID: record.sourcePartID,
+            sourceSize: record.sourceSize, sourcePath: record.sourcePath,
+            verifiedModificationDate: record.verifiedModificationDate, retentionIDs: record.retentionIDs)
+        try JSONEncoder().encode(preUpgrade).write(to: f.manifestURL, options: .atomic)
+
+        let restored = try LibraryStore(root: f.root)
+        let snapshot = try await restored.downloadsSnapshot(account: raw.id.account)
+        let selected = try #require(snapshot.offlineTracks.first)
+        #expect(selected.track.parts == [f.part, older] && selected.artifactID == prior.artifactID)
+        #expect(selected.retainedEdition?.parts.first == f.part)
+        #expect(try await restored.acquirePlaybackLease(matching: raw) == nil)
+        let lease = try #require(await restored.acquirePlaybackLease(matching: selected.track))
+        #expect(try Data(contentsOf: lease.url) == f.bytes)
+        try await restored.releasePlaybackLease(lease.id)
+        try await restored.retain(original: selected, retentionID: "other")
+        try await restored.removeRetention("other", account: raw.id.account, matching: selected)
+        let after = try JSONDecoder().decode(StoreManifest.self, from: Data(contentsOf: f.manifestURL))
+        #expect(after.artifacts.first?.item.track.parts == [older, f.part])
+        #expect(after.artifacts.first?.retentionIDs == record.retentionIDs)
+    }
+
+    @Test func legacyStoredTupleMustResolveUniquelyWithoutNewRequestEvidence() throws {
+        let f = try DownloadTransactionFixture()
+        defer { f.remove() }
+        let older = MediaPart(id: "old", path: "/library/parts/old/original.bin", size: f.part.size)
+        func legacy(_ parts: [MediaPart]) -> ArtifactRecord {
+            var track = f.track
+            track.parts = parts
+            let row = OfflineTrack(artifactID: UUID(), track: track, bytes: 512, quality: .original,
+                                   storedAudioQuality: .init(), addedAt: .distantPast)
+            return .init(item: row, filename: "fixture.bin", sha256: String(repeating: "0", count: 64),
+                         sourcePartID: f.part.id, sourceSize: f.part.size, sourcePath: f.part.path,
+                         verifiedModificationDate: nil, retentionIDs: ["saved"])
+        }
+        let old = legacy([older, f.part])
+        #expect(old.selectedOriginal?.parts == [f.part, older])
+        #expect(old.item.track.parts == [older, f.part])
+        #expect(legacy([older, f.part, f.part]).selectedOriginal == nil)
+        #expect(legacy([older]).selectedOriginal == nil)
+        #expect(legacy([f.part]).selectedOriginal?.parts == [f.part])
+    }
+
+    @Test func versionChangeRequiresFreshBytesAndKeepsThePriorLeaseUsable() async throws {
+        let f = try DownloadTransactionFixture()
+        defer { f.remove() }
+        func edition(_ version: String) -> Track {
+            var next = f.track
+            next.parts = [.init(id: f.part.id, path: f.part.path, size: f.part.size, mediaVersionID: version)]
+            return next
+        }
+        func keep(_ track: Track, bytes: Data) async throws -> OfflineTrack {
+            try await f.store.downloadOriginal(track: track, part: track.parts[0], request: f.request,
+                retentionID: "kept", maximumBytes: 1_024, minimumFreeBytes: 0,
+                transfer: f.transfer(data: bytes), metadataInspector: { _ in AudioQuality() })
+        }
+        var a = edition("300")
+        let b = edition("301")
+        a.parts.append(b.parts[0])
+        let saved = try await keep(a, bytes: f.bytes)
+        await #expect(throws: ReceiverDeliveryLeaseError.invalidSelection) {
+            try await f.store.receiverOriginalSelection(for: b.id, part: b.parts[0])
+        }
+        let repeated = try await keep(a, bytes: f.bytes)
+        #expect(saved.artifactID == repeated.artifactID && f.transfers.withLock { $0 } == 1)
+        let lease = try #require(await f.store.acquirePlaybackLease(matching: a))
+        #expect(try await f.store.acquirePlaybackLease(matching: b) == nil)
+        let changed = Data(f.bytes.reversed())
+        let replacement = try await keep(b, bytes: changed)
+        #expect(replacement.artifactID != saved.artifactID && f.transfers.withLock { $0 } == 2)
+        #expect(try Data(contentsOf: lease.url) == f.bytes)
+        #expect(try await f.store.acquirePlaybackLease(matching: a) == nil)
+        let newLease = try #require(await f.store.acquirePlaybackLease(matching: b))
+        #expect(try Data(contentsOf: newLease.url) == changed)
+        try await f.store.releasePlaybackLease(newLease.id)
+        try await f.store.releasePlaybackLease(lease.id)
+        let restored = try LibraryStore(root: f.root)
+        #expect(try await restored.acquirePlaybackLease(matching: a) == nil)
+        let reopened = try #require(await restored.acquirePlaybackLease(matching: b))
+        #expect(try Data(contentsOf: reopened.url) == changed)
+        try await restored.releasePlaybackLease(reopened.id)
+    }
+
+    @Test(arguments: [nil, "", "download=0", "download=1&download=1", "download=1&quality=128", "download=1"] as [String?])
+    func ordinaryPlaybackOrModifiedSelectorCannotStartProductionAcquisition(query: String?) async throws {
+        let f = try DownloadTransactionFixture(); defer { f.remove() }
+        let url = try originalURL(f.part, query: query)
+        let read = AuthorizedRequest(url: url, headers: [:])
+        let study = AuthorizedRequest(url: url, headers: [:], purpose: .syntheticOriginal,
+                                      isCurrent: { true }, reject: { true })
+        for request in [read, study] {
+            do {
+                _ = try await f.store.downloadOriginal(track: f.track, part: f.part, request: request, retentionID: "manual")
+                Issue.record("An unverified or synthetic request was admitted")
+            } catch {
+                if query == "download=1" { #expect(error as? PlexError == .downloadEligibilityUnverified) }
+                else { #expect(error as? MusicError == .unsafeURL) }
+            }
+        }
+        #expect(try await f.snapshot().jobs.isEmpty)
+        #expect(try await f.snapshot().offlineTracks.isEmpty)
+    }
+
+    @Test(arguments: ["before", "metadata", "response401", "response498"])
+    func invalidationDuringDownloadNeverPublishesAnOriginal(stage: String) async throws {
+        let f = try DownloadTransactionFixture(); defer { f.remove() }
+        let current = StoreStateLock(initialState: stage != "before")
+        let request = AuthorizedRequest(url: try originalURL(f.part, query: "download=1"), headers: [:],
+            purpose: .syntheticOriginal, isCurrent: { current.withLock { $0 } },
+            reject: { current.withLock { open in let wasOpen = open; open = false; return wasOpen } })
+        let code = stage == "response401" ? 401 : stage == "response498" ? 498 : 200
+        let acquired = f.transfer(status: code)
+        do {
+            _ = try await f.store.downloadOriginal(track: f.track, part: f.part, request: request, retentionID: "manual",
+                maximumBytes: 1_024, minimumFreeBytes: 0, transfer: acquired,
+                metadataInspector: { _ in
+                    #expect(stage == "metadata")
+                    current.withLock { $0 = false }
+                    return AudioQuality()
+                })
+            Issue.record("Retired acquisition committed a ready file")
+        } catch {
+            #expect(error as? MusicError == (code == 200 ? .cancelled : .authenticationRequired))
+        }
+        #expect(!request.isCurrent)
+        #expect(f.transfers.withLock { $0 } == (stage == "before" ? 0 : 1))
+        let reopened = try LibraryStore(root: f.root)
+        let after = try await reopened.downloadsSnapshot(account: f.track.id.account)
+        #expect(after.offlineTracks.isEmpty)
+        #expect(after.jobs.count == (stage == "before" ? 0 : 1))
+        #expect(after.jobs.allSatisfy { $0.state == .cancelled || $0.state == .failed })
+        #expect(try await reopened.localURL(for: f.track.id) == nil)
+    }
+
     private func originalURL(_ part: MediaPart, query: String?) throws -> URL {
         var components = try #require(URLComponents(string: "https://fixture.invalid" + part.path))
         components.percentEncodedQuery = query
@@ -152,7 +335,7 @@ struct DownloadTransactionTests {
         }
         let request = AuthorizedRequest(url: try originalURL(changedPart, query: queries.0), headers: [:])
         let responseURL = try originalURL(changedPart, query: queries.1)
-        let inspected = OSAllocatedUnfairLock(initialState: 0)
+        let inspected = StoreStateLock(initialState: 0)
         await #expect(throws: LibraryStoreError.transferFailed) {
             try await f.store.downloadOriginal(track: track, part: changedPart, request: request,
                 retentionID: "new", maximumBytes: 1_024, minimumFreeBytes: 0,
@@ -400,7 +583,7 @@ struct DownloadTransactionTests {
 
     @Test func lateCancellationInsideWinningWriterDoesNotRelabelOrRollBackReady() async throws {
         let f = try DownloadTransactionFixture(); defer { f.remove() }
-        let taskCell = OSAllocatedUnfairLock<Task<OfflineTrack, any Error>?>(initialState: nil)
+        let taskCell = StoreStateLock<Task<OfflineTrack, any Error>?>(initialState: nil)
         let gate = DownloadTransactionGate()
         f.writer.state.withLock { $0.onReady = { taskCell.withLock { $0?.cancel() } } }
         let task = Task { try await f.download(inspector: { url in await gate.hold(url); return AudioQuality() }) }
@@ -416,11 +599,19 @@ struct DownloadTransactionTests {
         var before = stat(); #expect(lstat(lease.url.path, &before) == 0)
         var damaged = f.bytes; damaged[damaged.count - 1] ^= 1
         let handle = try FileHandle(forWritingTo: lease.url); try handle.write(contentsOf: damaged)
+        #if canImport(Darwin)
         let dates = [before.st_atimespec, before.st_mtimespec]
+        #else
+        let dates = [before.st_atim, before.st_mtim]
+        #endif
         #expect(dates.withUnsafeBufferPointer { futimens(handle.fileDescriptor, $0.baseAddress) } == 0)
         try handle.close()
         var after = stat(); #expect(lstat(lease.url.path, &after) == 0)
+        #if canImport(Darwin)
         #expect(before.st_mtimespec.tv_sec == after.st_mtimespec.tv_sec && before.st_mtimespec.tv_nsec == after.st_mtimespec.tv_nsec)
+        #else
+        #expect(before.st_mtim.tv_sec == after.st_mtim.tv_sec && before.st_mtim.tv_nsec == after.st_mtim.tv_nsec)
+        #endif
         let repaired = try await f.download()
         #expect(f.transfers.withLock { $0 } == 1 && repaired.artifactID != old.artifactID)
         let verified = try #require(await f.store.acquirePlaybackLease(for: f.track.id))

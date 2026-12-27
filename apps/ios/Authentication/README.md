@@ -1,6 +1,6 @@
 # Plex Home profile interface
 
-`HomeProfileView(model:)` is the native account gate. The app root must present it while `requiresProfileSelection` is true, prevent interactive dismissal of that outer presentation, and clear or hide the previous profile's content before setting the gate. These views do not own authentication or cache access.
+`HomeProfileView(model:contextID:)` appears only in Settings → Connected Services. The five tabs and explicit device-library selection stay available while a profile is locked. AppModel clears or hides the previous profile’s content before setting `requiresProfileSelection`. Dismissing Settings leaves that lock in place. These views do not own authentication or cache access.
 
 The chooser uses safe `PlexHomeMember` metadata and explicit Select/Unlock actions. Protected profiles open a native SecureField form. An exact four-ASCII-digit validator enables submission; unsupported characters are rejected rather than transformed. The secure field clears immediately on submission and on cancellation, leaving the scene active state, dismissal, or successful authorization. The PIN is only passed in memory to `AppModel.unlockHomeProfile`; this layer never persists, prints, copies or places it in a URL. Clearing a Swift String is not a guarantee of cryptographic memory zeroization.
 
@@ -12,10 +12,10 @@ Use native sheet/form controls and the shared Prism background. The chooser boun
 
 - Add `apps/ios/Authentication` to the app target, excluding `Tests` and `README.md` from app sources/resources.
 - Import `PlexKit` at the composition layer for the declared facade; this directory imports it itself.
-- Keep the root full-screen gate interactive-dismiss disabled. It should end only when the model clears `requiresProfileSelection` after authorization or explicit sign-out.
+- Keep the Settings navigation stack outside the library identity boundary. Reset the music stacks, player, queue and protected profile controls when the profile or library changes. Only an explicit unlock through AppModel may reveal that person’s music. Use the current library presentation ID to fence cancellation of old PIN attempts.
 - The backend remains responsible for sanitized `profileError`, retries, server reachability, account isolation and revocation.
 
-## Validation
+## Historical validation before the cloud navigation change
 
 Skill integrity: 29 vendored skill trees verified. The three Swift source files pass frontend parsing and isolated iOS 27 simulator typechecking with Swift 6 strict concurrency and warnings as errors. That check uses the actual DesignSystem module and a temporary declared-facade/PlexHomeMember stub; it is not an integrated app build. The standalone validator check passes 13 synthetic cases, including non-ASCII numeral rejection, whitespace/control characters and exact length.
 

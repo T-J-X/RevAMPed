@@ -1,6 +1,5 @@
 import Foundation
 import Observation
-import os
 import RevAMPedDomain
 @testable import LibraryStore
 
@@ -52,13 +51,13 @@ private struct Fixture {
     let store: LibraryStore
     let library: DeviceLibraryID
     let records: [LocalMusicRecord]
-    let denyWriter: OSAllocatedUnfairLock<Bool>
+    let denyWriter: StoreStateLock<Bool>
     var tracks: [Track] { records.map(\.track) }
     func bytes() throws -> Data { try Data(contentsOf: root.appendingPathComponent("library-v1.json")) }
     static func make() async throws -> Self {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("RevAMPed-device-adapter-fixture-\(UUID())")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        let deny = OSAllocatedUnfairLock(initialState: false)
+        let deny = StoreStateLock(initialState: false)
         let store = try LibraryStore(root: root, manifestWriter: { data, url in
             if deny.withLock({ $0 }) { throw LibraryStoreError.invalidManifest }
             try data.write(to: url, options: .atomic)

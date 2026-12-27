@@ -1,5 +1,8 @@
+import Foundation
+#if canImport(MetalKit) && canImport(SwiftUI)
 import SwiftUI
 import MetalKit
+#endif
 import RevAMPedDomain
 
 /// Requested render-texture resolution; the containing view remains a 16:9 composition.
@@ -32,6 +35,7 @@ public struct PrismVisualizerStatus: Equatable, Sendable {
     }
 }
 
+#if canImport(MetalKit) && canImport(SwiftUI)
 /// Optional artwork-coloured motion. RMS/peak affect the composition only when both are finite.
 /// This is an abstract level-reactive illustration, not a frequency spectrum or fidelity meter.
 @MainActor
@@ -106,6 +110,8 @@ public struct PrismVisualizerView: View {
     }
 }
 
+#endif
+
 struct PrismVisualizerInput {
     let palette: ArtworkPalette?
     let rms: Double?
@@ -134,6 +140,7 @@ struct PrismVisualizerInput {
     var hasAudioLevels: Bool { rms?.isFinite == true && peak?.isFinite == true }
 }
 
+#if canImport(MetalKit) && canImport(SwiftUI)
 @MainActor
 final class PrismMetalSurface: MTKView {
     var visibilityChanged: (() -> Void)?
@@ -174,4 +181,5 @@ private struct PrismNativeVisualizer: UIViewRepresentable {
     }
     static func dismantleUIView(_ view: PrismMetalSurface, coordinator: PrismMetalRenderer) { coordinator.shutdown() }
 }
+#endif
 #endif

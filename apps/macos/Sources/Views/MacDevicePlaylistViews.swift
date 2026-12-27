@@ -11,6 +11,7 @@ struct MacDevicePlaylistShelf: View {
     @State private var selection: Set<DevicePlaylistID> = []
     @State private var rows: [MacDevicePlaylistCardValue] = []
     @State private var rowsContext: MacDevicePlaylistContext?
+    @State private var shelfFilter = MusicSearchQuery("")
     @State private var preparationID = UUID()
     @State private var sheet: MacDevicePlaylistSheetRequest?
     @State private var deleting: MacDevicePlaylistDeleteRequest?
@@ -32,7 +33,11 @@ struct MacDevicePlaylistShelf: View {
                 TextField("Search device playlists", text: $query)
                     .textFieldStyle(.roundedBorder)
                     .accessibilityIdentifier("device-playlist-shelf-search")
-                if model.deviceCollection.playlists.isEmpty && model.deviceCollection.isLoading {
+                if MusicSearchQuery(query).isTooLong {
+                    MacMusicSearchLimit { query = "" }
+                } else if shelfFilter != MusicSearchQuery(query) {
+                    ProgressView("Searching playlists…").frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if model.deviceCollection.playlists.isEmpty && model.deviceCollection.isLoading {
                     ProgressView("Loading device playlists…").frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if model.deviceCollection.error != nil && !model.deviceCollection.canEdit {
                     ContentUnavailableView {
@@ -52,7 +57,7 @@ struct MacDevicePlaylistShelf: View {
                                               delete: { if context.matches(model) { deleting = .init(playlist: $0, context: context) } },
                                               model: model)
                 }
-                if !selection.isEmpty {
+                if !selection.isEmpty, shelfFilter == MusicSearchQuery(query) {
                     let selected = model.deviceCollection.playlists.filter { selection.contains($0.id) }
                     MacDeviceShelfSelectionActions(count: selection.count, playlist: selected.count == 1 ? selected.first : nil,
                                                    canEdit: model.deviceCollection.canEdit,
@@ -80,13 +85,14 @@ struct MacDevicePlaylistShelf: View {
             Text("Delete “\(request.playlist.title)” from this Mac? Imported music stays in your library. You can undo the playlist deletion.")
         }
         .onChange(of: model.deviceCollection.playlists, initial: true) { _, _ in prepare() }
-        .onChange(of: model.localMusicRecords) { _, _ in prepare() }
+        .onChange(of: model.deviceMusicProjection?.generation) { _, _ in prepare() }
         .onChange(of: query) { _, _ in prepare() }
         .onChange(of: MacDevicePlaylistContext.capture(model)) { _, _ in
             sheet = nil; deleting = nil; selection = []; rows = []; rowsContext = nil; query = ""
             operationID = nil; errorMessage = nil; dismissedStoreError = nil; prepare()
         }
         .onChange(of: model.deviceCollection.error) { _, _ in dismissedStoreError = nil }
+        .onDisappear { preparationID = UUID() }
         .accessibilityIdentifier("device-playlist-shelf")
     }
 
@@ -98,6 +104,9 @@ struct MacDevicePlaylistShelf: View {
         Task {
             let prepared = await MacDevicePlaylistCardValue.prepare(playlists: playlists, records: records, query: search)
             guard !Task.isCancelled, preparationID == ticket, context == MacDevicePlaylistContext.capture(model) else { return }
+            guard search == query else { return }
+            selection.formIntersection(Set(prepared.map(\.id)))
+            shelfFilter = MusicSearchQuery(search)
             rows = prepared; rowsContext = context
         }
     }
@@ -109,7 +118,7 @@ struct MacDevicePlaylistShelf: View {
         guard let context = MacDevicePlaylistContext.capture(model), !model.deviceCollection.isWorking else { return }
         Task {
             guard context.matches(model), !Task.isCancelled else { return }
-            await model.deviceCollection.refresh(records: model.localMusicRecords)
+            await model.deviceCollection.refresh(projection: model.deviceMusicProjection)
         }
     }
     private func delete(_ request: MacDevicePlaylistDeleteRequest) {
@@ -133,6 +142,7 @@ struct MacDevicePlaylistDetail: View {
     private let context: MacDevicePlaylistContext?
     @State private var snapshot: DevicePlaylistSnapshot?
     @State private var rows: [MacDevicePlaylistRowValue] = []
+    @State private var filtered = MacOrderedSearch<MacDevicePlaylistRowValue>()
     @State private var query = ""
     @State private var selection: Set<UUID> = []
     @State private var readID = UUID()
@@ -193,6 +203,10 @@ struct MacDevicePlaylistDetail: View {
                                 Button("Add Music", systemImage: "plus") { showsMusic = true }
                                     .buttonStyle(.glassProminent).disabled(!model.deviceCollection.canEdit)
                             }
+                        } else if filtered.isSearching {
+                            ProgressView("Searching…")
+                        } else if MusicSearchQuery(query).isTooLong {
+                            MacMusicSearchLimit { query = "" }
                         } else if visibleRows.isEmpty {
                             ContentUnavailableView.search(text: query)
                         }
@@ -236,17 +250,22 @@ struct MacDevicePlaylistDetail: View {
             Text("Only the playlist is deleted. Imported music stays on this Mac, and Undo can restore the playlist.")
         }
         .onChange(of: model.deviceCollection.playlist(playlistID), initial: true) { _, _ in reload() }
-        .onChange(of: model.localMusicRecords) { _, _ in reload() }
+        .onChange(of: model.deviceMusicProjection?.generation) { _, _ in reload() }
         .onChange(of: model.deviceCollection.isWorking) { _, working in if !working { reload() } }
         .onChange(of: model.deviceCollection.isLoading) { _, loading in if !loading { reload() } }
         .onChange(of: MacDevicePlaylistContext.capture(model)) { _, _ in retireIfNeeded() }
         .accessibilityIdentifier("device-playlist-detail")
-        .onDisappear { readID = UUID(); operationID = nil; exportRequest = nil; showsExporter = false }
+        .onChange(of: query) { _, _ in filterRows() }
+        .onDisappear { filtered.retire(); readID = UUID(); operationID = nil; exportRequest = nil; showsExporter = false }
     }
 
-    private var visibleRows: [MacDevicePlaylistRowValue] {
-        let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        return search.isEmpty ? rows : rows.filter { [$0.record.track.title, $0.record.track.artist, $0.record.track.album].contains { $0.localizedStandardContains(search) } }
+    private var visibleRows: [MacDevicePlaylistRowValue] { filtered.rows }
+
+    private func filterRows() {
+        filtered.update(rows, term: query, accepts: { row, query in
+            query.matches(row.record.track, quality: row.record.sourceFormat,
+                          excludingDisplayTitle: row.record.metadata.title == nil)
+        })
     }
     private var hiddenSelectionCount: Int { selection.subtracting(Set(visibleRows.map(\.id))).count }
     private var tableSelection: Binding<Set<UUID>> {
@@ -258,7 +277,7 @@ struct MacDevicePlaylistDetail: View {
 
     private func retireIfNeeded() {
         guard context?.matches(model) != true else { return }
-        readID = UUID(); operationID = nil; snapshot = nil; rows = []; selection = []; query = ""
+        readID = UUID(); operationID = nil; snapshot = nil; rows = []; filtered.retire(); selection = []; query = ""
         sheet = nil; showsMusic = false; confirmsDelete = false
         showsExporter = false; exportRequest = nil; errorMessage = nil; isLoading = false
     }
@@ -274,11 +293,12 @@ struct MacDevicePlaylistDetail: View {
                 // A publication fence or failed read is not proof the playlist was deleted.
                 guard !model.deviceCollection.isWorking, !model.deviceCollection.isLoading else { return }
                 if let error = model.deviceCollection.error { errorMessage = error }
-                if model.deviceCollection.playlist(playlistID) == nil { snapshot = nil; rows = []; selection = [] }
+                if model.deviceCollection.playlist(playlistID) == nil { snapshot = nil; rows = []; filtered.retire(); selection = [] }
                 return
             }
             snapshot = value
             rows = value.entries.enumerated().map { .init(id: $0.element.id, number: $0.offset + 1, record: $0.element.record) }
+            filterRows()
             selection.formIntersection(Set(rows.map(\.id)))
         }
     }
@@ -287,7 +307,7 @@ struct MacDevicePlaylistDetail: View {
         let ticket = UUID(); readID = ticket; isLoading = snapshot == nil
         Task {
             guard context.matches(model), readID == ticket, !Task.isCancelled else { return }
-            await model.deviceCollection.refresh(records: model.localMusicRecords)
+            await model.deviceCollection.refresh(projection: model.deviceMusicProjection)
             guard context.matches(model), readID == ticket, !Task.isCancelled else { return }
             reload()
         }
@@ -362,12 +382,12 @@ struct MacDevicePlaylistAdditionRequest: Sendable {
     let tracks: [Track]
 
     @MainActor init?(model: MacAppModel, tracks: [Track]) {
-        guard let context = MacDevicePlaylistContext.capture(model),
-              let canonical = MacDevicePlaylistSelection.canonicalTracks(tracks, records: model.localMusicRecords, library: context.library) else { return nil }
+        guard let context = MacDevicePlaylistContext.capture(model), !tracks.isEmpty,
+              model.deviceMusicProjection?.playlistIDs(for: tracks, in: context.library) != nil else { return nil }
         libraryID = context.library
         librarySessionID = context.session
         libraryPresentationID = context.presentation
-        self.tracks = canonical
+        self.tracks = tracks
     }
 
     @MainActor func matches(_ model: MacAppModel) -> Bool { context.matches(model) }
@@ -472,7 +492,7 @@ struct MacDeviceAddToPlaylistSheet: View {
 
     private var existingIDs: Set<LocalMusicID> { Set(model.deviceCollection.playlists.first { $0.id == destination }?.entries.map(\.recordingID) ?? []) }
     private var recordingIDs: [MediaID: LocalMusicID] {
-        MacDevicePlaylistSelection.recordingIDs(model.localMusicRecords, library: context?.library)
+        model.deviceMusicProjection?.playlistIDs(for: tracks, in: context?.library) ?? [:]
     }
     private var allRecordsPresent: Bool {
         let index = recordingIDs
@@ -504,7 +524,7 @@ struct MacDeviceAddToPlaylistSheet: View {
                 errorMessage = model.deviceCollection.error ?? String(localized: "Playlist editing is currently unavailable. Your selection is preserved.")
                 return
             }
-            let index = MacDevicePlaylistSelection.recordingIDs(model.localMusicRecords, library: context.library)
+            let index = model.deviceMusicProjection?.playlistIDs(for: incoming, in: context.library) ?? [:]
             let destinationPlaylist = target.flatMap { model.deviceCollection.playlist($0) }
             guard creates || destinationPlaylist != nil else {
                 operationID = nil; errorMessage = String(localized: "The destination playlist changed. Choose a current playlist; your song selection is preserved."); return
@@ -554,14 +574,14 @@ private struct MacDevicePlaylistCardValue: Identifiable, Sendable {
     }
     @concurrent static func prepare(playlists: [DevicePlaylist], records: [LocalMusicRecord], query: String) async -> [Self] {
         let index = Dictionary(records.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        return playlists.filter { search.isEmpty || $0.title.localizedStandardContains(search) }.map { playlist in
+        let search = MusicSearchQuery(query)
+        return playlists.filter { search.matches(playlistTitle: $0.title) }.map { playlist in
             .init(playlist: playlist, covers: covers(from: playlist.entries.lazy.compactMap { index[$0.recordingID] }))
         }
     }
 }
 
-private struct MacDevicePlaylistRowValue: Identifiable {
+private struct MacDevicePlaylistRowValue: Identifiable, Sendable {
     let id: UUID
     let number: Int
     let record: LocalMusicRecord
@@ -795,33 +815,11 @@ private struct MacDeviceArtworkTile: View {
 
 /// Pure selection rules used by both add paths. Recording membership never deduplicates input order.
 enum MacDevicePlaylistSelection {
-    static func canonicalTracks(_ incoming: [Track], records: [LocalMusicRecord], library: DeviceLibraryID) -> [Track]? {
-        guard !incoming.isEmpty else { return nil }
-        var registered: [MediaID: Track] = [:]
-        for record in records where record.id.libraryID == library && record.isValid && record.availability != .removed {
-            let track = record.track
-            guard registered.updateValue(track, forKey: track.id) == nil else { return nil }
-        }
-        var canonical: [Track] = []
-        canonical.reserveCapacity(incoming.count)
-        for track in incoming {
-            guard let current = registered[track.id] else { return nil }
-            canonical.append(current)
-        }
-        return canonical
-    }
     static func completeSelection<Row: Identifiable>(_ rows: [Row], ids: Set<Row.ID>) -> [Row]? {
         guard !ids.isEmpty else { return nil }
         let selected = rows.filter { ids.contains($0.id) }
         guard selected.count == ids.count, Set(selected.map(\.id)) == ids else { return nil }
         return selected
-    }
-    static func recordingIDs(_ records: [LocalMusicRecord], library: DeviceLibraryID?) -> [MediaID: LocalMusicID] {
-        var index: [MediaID: LocalMusicID] = [:]
-        for record in records where record.id.libraryID == library && record.isValid && record.availability != .removed {
-            index[record.track.id] = record.id
-        }
-        return index
     }
     static func additions(_ tracks: [Track], recordingIDs: [MediaID: LocalMusicID], existing: Set<LocalMusicID>) -> [Track] {
         tracks.filter { recordingIDs[$0.id].map { !existing.contains($0) } == true }
@@ -1232,23 +1230,28 @@ private struct MacDevicePlaylistMusicPicker: View {
     @State private var records: [LocalMusicRecord] = []
     @State private var preparationID = UUID()
     @State private var isPreparing = true
-    private var visible: [LocalMusicRecord] {
-        let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        return records.filter { search.isEmpty || [$0.track.title, $0.track.artist, $0.track.album].contains { $0.localizedStandardContains(search) } }
+    @State private var filtered = MacOrderedSearch<LocalMusicRecord>()
+    private var visible: [LocalMusicRecord] { filtered.rows }
+    private func filterRecords() {
+        filtered.update(records, term: query, accepts: { record, query in
+            query.matches(record.track, quality: record.sourceFormat, excludingDisplayTitle: record.metadata.title == nil)
+        })
     }
-    private var chosen: [Track] { records.filter { selection.contains($0.track.id) }.map(\.track) }
+    private var chosen: [Track] { records.filter { selection.contains($0.id.mediaID) }.map(\.track) }
     private var selectionIsCurrent: Bool {
-        let index = MacDevicePlaylistSelection.recordingIDs(model.localMusicRecords, library: context.library)
-        return chosen.count == selection.count && selection.allSatisfy { index[$0] != nil }
+        let tracks = chosen
+        return tracks.count == selection.count && model.deviceMusicProjection?.playlistIDs(for: tracks, in: context.library) != nil
     }
     private var existingIDs: Set<LocalMusicID> { Set(model.deviceCollection.playlist(playlistID)?.entries.map(\.recordingID) ?? []) }
     private var repeatedCount: Int {
         let existing = existingIDs
-        return records.count { selection.contains($0.track.id) && existing.contains($0.id) }
+        return records.count { selection.contains($0.id.mediaID) && existing.contains($0.id) }
     }
     private var additions: [Track] {
         guard skipExisting else { return chosen }
-        return MacDevicePlaylistSelection.additions(chosen, recordingIDs: MacDevicePlaylistSelection.recordingIDs(records, library: context.library), existing: existingIDs)
+        let tracks = chosen
+        guard let index = model.deviceMusicProjection?.playlistIDs(for: tracks, in: context.library) else { return [] }
+        return MacDevicePlaylistSelection.additions(tracks, recordingIDs: index, existing: existingIDs)
     }
     private var tableSelection: Binding<Set<MediaID>> {
         Binding(get: { selection.intersection(Set(visible.map { $0.track.id })) },
@@ -1278,6 +1281,8 @@ private struct MacDevicePlaylistMusicPicker: View {
                 .overlay {
                     if isPreparing && records.isEmpty { ProgressView("Preparing imported music…") }
                     else if records.isEmpty { ContentUnavailableView("Import music first", systemImage: "music.note", description: Text("Songs imported into this device library appear here.")) }
+                    else if filtered.isSearching { ProgressView("Searching…") }
+                    else if MusicSearchQuery(query).isTooLong { MacMusicSearchLimit { query = "" } }
                     else if visible.isEmpty { ContentUnavailableView.search(text: query) }
                 }
                 .frame(minHeight: 150, idealHeight: 230, maxHeight: 320)
@@ -1307,9 +1312,10 @@ private struct MacDevicePlaylistMusicPicker: View {
         }
         .padding(26).frame(minWidth: 490, idealWidth: 630, maxWidth: 820)
         .interactiveDismissDisabled(operationID != nil)
-        .onChange(of: model.localMusicRecords, initial: true) { _, _ in prepare() }
+        .onChange(of: model.deviceMusicProjection?.generation, initial: true) { _, _ in prepare() }
         .onChange(of: MacDevicePlaylistContext.capture(model)) { _, _ in if !context.matches(model) { operationID = nil; dismiss() } }
-        .onDisappear { operationID = nil; preparationID = UUID() }
+        .onChange(of: query) { _, _ in filterRecords() }
+        .onDisappear { filtered.retire(); operationID = nil; preparationID = UUID() }
     }
     private func prepare() {
         guard context.matches(model) else { return }
@@ -1317,7 +1323,7 @@ private struct MacDevicePlaylistMusicPicker: View {
         Task {
             let prepared = await MacDeviceMusicPickerCatalog.prepare(source, library: context.library)
             guard context.matches(model), preparationID == ticket, !Task.isCancelled else { return }
-            records = prepared; isPreparing = false
+            records = prepared; filterRecords(); isPreparing = false
         }
     }
     private func selectAlbums() {
@@ -1338,7 +1344,7 @@ private struct MacDevicePlaylistMusicPicker: View {
             guard let destination = model.deviceCollection.playlist(playlistID) else {
                 operationID = nil; errorMessage = String(localized: "The destination playlist changed. Your song selection is preserved."); return
             }
-            let index = MacDevicePlaylistSelection.recordingIDs(model.localMusicRecords, library: context.library)
+            let index = model.deviceMusicProjection?.playlistIDs(for: incoming, in: context.library) ?? [:]
             guard let tracks = MacDevicePlaylistSelection.admittedTracks(incoming, recordingIDs: index,
                                                                          existing: Set(destination.entries.map(\.recordingID)), skipExisting: skips) else {
                 operationID = nil; errorMessage = String(localized: "Some chosen songs are no longer in this device library. No songs were added; your selection is preserved."); return

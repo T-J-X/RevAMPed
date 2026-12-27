@@ -1,5 +1,6 @@
 import Foundation
 import RevAMPedDomain
+#if canImport(SwiftUI)
 import SwiftUI
 
 /// The full player content backdrop, shared by Artwork, Visualizer and Lyrics.
@@ -15,6 +16,7 @@ public struct PrismPlayerAtmosphere: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @AppStorage("useArtworkColors") private var useArtworkColors = true
     @AppStorage("animateArtworkBackgrounds") private var animateArtworkBackgrounds = true
     @State private var isVisible = false
     @State private var permitsMotion = !ProcessInfo.processInfo.isLowPowerModeEnabled
@@ -30,12 +32,13 @@ public struct PrismPlayerAtmosphere: View {
 
     public var body: some View {
         let style = PlayerAtmosphereStyle(palette: palette, dark: colorScheme == .dark,
-                                         increasedContrast: contrast == .increased, colors: colors)
+                                         increasedContrast: contrast == .increased, colors: colors,
+                                         useArtworkColors: useArtworkColors)
         let canMove = PlayerAtmosphereMotion.permits(isActive: isActive, isVisible: isVisible,
             sceneActive: scenePhase == .active, reduceMotion: reduceMotion,
             reduceTransparency: reduceTransparency, increasedContrast: contrast == .increased,
             animationEnabled: animateArtworkBackgrounds, energyPermits: permitsMotion)
-        PlayerAtmosphereField(style: style, canMove: canMove, solid: reduceTransparency)
+        PlayerAtmosphereField(style: style, canMove: canMove, solid: reduceTransparency || contrast == .increased)
             .ignoresSafeArea()
             .clipped()
             .allowsHitTesting(false)
@@ -98,6 +101,8 @@ private struct PlayerAtmosphereRibbon: View {
     }
 }
 
+#endif
+
 /// Opaque hue-preserving luminance mapping protects primary text without whitening
 /// each channel. Primary/secondary artwork colour leads the center/right; the genuine
 /// accent stays at an edge highlight instead of whitening most of a colourful album.
@@ -105,7 +110,9 @@ private struct PlayerAtmosphereRibbon: View {
 struct PlayerAtmosphereStyle: Equatable, Sendable {
     let swatches: [ArtworkColor]
 
-    init(palette: ArtworkPalette?, dark: Bool, increasedContrast: Bool, colors: PrismVisualizerColors? = nil) {
+    init(palette source: ArtworkPalette?, dark: Bool, increasedContrast: Bool, colors: PrismVisualizerColors? = nil,
+         useArtworkColors: Bool = true) {
+        let palette = useArtworkColors ? source : nil
         let fallbackPrimary = ArtworkColor(red: 36.0 / 255, green: 107.0 / 255, blue: 253.0 / 255)
         let fallbackSecondary = ArtworkColor(red: 217.0 / 255, green: 54.0 / 255, blue: 170.0 / 255)
         let fallbackAccent = ArtworkColor(red: 1, green: 181.0 / 255, blue: 46.0 / 255)
@@ -123,10 +130,12 @@ struct PlayerAtmosphereStyle: Equatable, Sendable {
                     second, Self.mix(second, third, fraction: 0.12), Self.mix(second, first, fraction: 0.05)]
     }
 
-    var colors: [Color] { swatches.map(Self.color) }
     var ribbonSwatches: [ArtworkColor] { [swatches[0], swatches[6]] }
+    #if canImport(SwiftUI)
+    var colors: [Color] { swatches.map(Self.color) }
     var ribbonColors: [Color] { ribbonSwatches.map(Self.color) }
     var solidColor: Color { Self.color(swatches[0]) }
+    #endif
 
     static func luminance(_ color: ArtworkColor) -> Double {
         0.2126 * linear(color.red) + 0.7152 * linear(color.green) + 0.0722 * linear(color.blue)
@@ -165,9 +174,11 @@ struct PlayerAtmosphereStyle: Equatable, Sendable {
               green: first.green * (1 - fraction) + second.green * fraction,
               blue: first.blue * (1 - fraction) + second.blue * fraction)
     }
+    #if canImport(SwiftUI)
     private static func color(_ swatch: ArtworkColor) -> Color {
         Color(.sRGB, red: swatch.red, green: swatch.green, blue: swatch.blue, opacity: 1)
     }
+    #endif
 }
 
 enum PlayerAtmosphereMotion {
@@ -208,12 +219,18 @@ struct PlayerAtmosphereRibbonGeometry: Equatable, Sendable {
     let upper: [SIMD2<Double>]
     let lower: [SIMD2<Double>]
 
-    func path(in size: CGSize) -> Path? {
+    func vertices(in size: CGSize) -> (upper: [CGPoint], lower: [CGPoint])? {
         guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 else { return nil }
         let top = upper.map { CGPoint(x: $0.x * size.width, y: $0.y * size.height) }
         let bottom = lower.map { CGPoint(x: $0.x * size.width, y: $0.y * size.height) }
         guard top.count == 4, bottom.count == 4,
               (top + bottom).allSatisfy({ $0.x.isFinite && $0.y.isFinite }) else { return nil }
+        return (top, bottom)
+    }
+
+    #if canImport(SwiftUI)
+    func path(in size: CGSize) -> Path? {
+        guard let (top, bottom) = vertices(in: size) else { return nil }
         var path = Path()
         path.move(to: top[0])
         path.addCurve(to: top[3], control1: top[1], control2: top[2])
@@ -222,6 +239,7 @@ struct PlayerAtmosphereRibbonGeometry: Equatable, Sendable {
         path.closeSubpath()
         return path
     }
+    #endif
 }
 
 /// A pause keeps the same phase. Returning from background does not jump through

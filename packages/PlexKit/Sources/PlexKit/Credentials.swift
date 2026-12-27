@@ -1,6 +1,12 @@
+#if canImport(CryptoKit)
 import CryptoKit
+#else
+import Crypto
+#endif
 import Foundation
+#if canImport(Security)
 import Security
+#endif
 import RevAMPedDomain
 
 protocol CredentialStore: Sendable {
@@ -9,6 +15,7 @@ protocol CredentialStore: Sendable {
     func remove() throws
 }
 
+#if canImport(Security)
 struct KeychainCredentialStore: CredentialStore {
     private let service = "app.revamped.plex.credentials.v1"
     private let account = "device-and-session"
@@ -47,6 +54,8 @@ struct KeychainCredentialStore: CredentialStore {
         guard status == errSecSuccess || status == errSecItemNotFound else { throw PlexError.credentialStorage }
     }
 }
+
+#endif
 
 struct DeviceCredentials: Codable, Sendable {
     let clientID: String

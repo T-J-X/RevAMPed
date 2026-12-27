@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 import RevAMPedDomain
 import Synchronization
 
@@ -20,7 +23,7 @@ public final class ReceiverMediaAuthorization: Sendable, CustomStringConvertible
     /// The request policy checked at issuance.
     public let purpose: ReceiverMediaRequestPurpose
     /// Synchronous retirement status. This is not receiver-use or offline permission.
-    public var isCurrent: Bool { lifetime.contains(epoch) }
+    public var isCurrent: Bool { lifetime.contains(epoch) && request.isCurrent }
     public var description: String { "ReceiverMediaAuthorization" }
     public var customMirror: Mirror { Mirror(self, children: [:]) }
 
@@ -92,11 +95,13 @@ enum ReceiverMediaDispatch {
     // This admission is immediately inside the transport operation, after any executor hop.
     // Retirement after admission may overlap physical I/O; no zero-byte guarantee is made.
     static func send(_ request: URLRequest, maximumBytes: Int, transport: any PlexTransport,
-                     lifetime: ReceiverMediaLifetime, epoch: UUID) async throws -> HTTPResult {
+                     lifetime: ReceiverMediaLifetime, epoch: UUID, grant: AuthorizedRequest) async throws -> HTTPResult {
         if let hook = lifetime.takeDispatchAdmissionHook() { await hook() }
         try lifetime.admit(epoch)
+        guard grant.isCurrent else { throw CancellationError() }
         do {
             let result = try await transport.send(request, maximumBytes: maximumBytes)
+            guard grant.observeResponse(status: result.status) else { throw CancellationError() }
             try lifetime.admit(epoch)
             return result
         } catch {

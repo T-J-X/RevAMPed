@@ -6,7 +6,7 @@ These instructions govern `apps/macos/`. Read the root `AGENTS.md` as well. The 
 
 Build a native Swift/SwiftUI macOS 27.2 personal Plex music application, coordinated with the iOS application through shared packages. Native source and provisional build evidence now exist; neither is a completed production release. Resume from [the production polish handover](../../docs/PRODUCTION_POLISH_HANDOVER.md) and [active queue](../../docs/POLISH_WORK_QUEUE.md), preserving existing work.
 
-When implementation is invoked, use [the macOS orchestrator prompt](../../prompts/MACOS_ORCHESTRATOR.md), [platform skill routing](skills.md), and the shared architecture/design/acceptance documents under `docs/`.
+Use [the macOS orchestrator prompt](../../prompts/MACOS_ORCHESTRATOR.md) for product context. Follow the active queue for assignments. Read [platform skill routing](skills.md) and the shared architecture, design and acceptance documents under `docs/`.
 Read [Settings and playback specification](../../docs/SETTINGS_AND_PLAYBACK_SPEC.md) for authoritative shared defaults, transition policies, quality choices, and caching semantics.
 Read [Features and options](../../docs/FEATURES_AND_OPTIONS.md) as a required v1 specification with `FE-*` acceptance gates; the owner explicitly made the announced features essentials, not a separate optional backlog.
 
@@ -15,7 +15,7 @@ Read [Features and options](../../docs/FEATURES_AND_OPTIONS.md) as a required v1
 - Expressive, energetic, vivid colour, dynamic backgrounds, playful motion, and full appropriate Liquid Glass support.
 - Equally complete System/Light/Dark appearances, accessible controls, and intentional low-motion/high-contrast behavior.
 - Real Plex music, accurate quality provenance, half-star personal ratings, fresh provider-backed artist artwork, and excellent playlists.
-- Stream directly from the owner's authorized Plex server; support both online playback and local downloaded playback through verified capability-aware paths.
+- Support direct playback from the owner's authorized Plex server. Verify download rights separately before retaining a copy for offline playback.
 - **Offline downloads in the first release.** Shared contracts must also support the iOS application's first-release CarPlay requirements; no Mac CarPlay imitation.
 - Downloads is a first-class sidebar **offline library** with beautiful album/artist/playlist artwork browsing, track tables, local search, sort, Ready/Partial and quality filters, and cached artwork on disconnected cold launch.
 - Keep transfers in a separate tray/job inspector. A progress list is not the Downloads music experience; downloaded album detail must show rendition quality, local availability, and clear storage usage.
@@ -27,7 +27,7 @@ Read [Features and options](../../docs/FEATURES_AND_OPTIONS.md) as a required v1
 ## Environment and implementation defaults
 
 - Requested release target is macOS 27.2. Initial observed toolchain was Xcode 27.0 build 27A5252f with macOS SDK 27.0 and Swift 6.4, on arm64 macOS 27.2 build 26B5091g; re-verify before implementation.
-- Mac runtime testing on 27.2 is available now. Distinguish that from unavailable/unverified 27.2-specific SDK declarations; do not postpone Mac runtime checks unnecessarily.
+- Confirm available tools against the [toolchain baseline](../../docs/TOOLCHAIN_BASELINE.md). Linux checks cannot qualify Mac windows, SwiftUI controls, Keychain or Core Audio routes.
 - Never claim 27.2 API/runtime verification without an actual SDK/runtime and evidence. Record temporary local development targets separately.
 - Prefer Xcode-native application targets and local Swift packages. Do not require Tuist, a menubar-only product, or an SPM-only .app packaging framework.
 - Use SwiftUI first and narrow AppKit/Core Audio seams where justified. Verify current signatures against the active SDK.
@@ -58,9 +58,9 @@ Read [Features and options](../../docs/FEATURES_AND_OPTIONS.md) as a required v1
 - Prove actual gapless boundaries using known continuous audio; do not replace intentional album gaps with overlap or call a micro-crossfade gapless. Measure smart/fixed fade gain, timing, clipping, and interruption behavior.
 - Keep decoder overlap inside the single process-wide engine, with safe cancellation for skip/seek/queue changes. Crossfade and other DSP must be disclosed separately from source/delivered quality and any bit-perfect claim.
 - Full EQ includes preamp, factory/custom presets, per-output profiles, response curve, bypass, safe headroom/clipping behavior, and smooth live parameter ramps without zipper noise. Apply it identically to stream/cache/download playback through the one engine; measure response, bypass, transitions, and combined fade headroom.
-- Read `docs/CODEC_DEPENDENCY_AUDIT.md`; acquire needed source at pinned public revisions and run measurable decode/seek/offline probes before adopting runtime dependencies.
+- Read `docs/CODEC_DEPENDENCY_AUDIT.md`. Evaluate only approved, pinned dependencies. Measure decoding, seeking and offline behavior before adoption.
 - Do not clone proprietary Plexamp code, circumvent protected media, or assume its internal codecs are known.
-- Public-source research and bounded black-box observation of the owner's authorized server are in scope to resolve undocumented interoperability behavior; record evidence and confidence.
+- Use official provider documentation and synthetic responses for interoperability checks. Record evidence and any behavior that still needs verification.
 - Do not change system sample rate or enable hog/exclusive mode by default; such advanced behavior requires evidence and safe restoration.
 - Complete downloads atomically, keep pinned assets distinct from caches, and prove network-disabled playback after relaunch.
 - Keep streaming, automatic-cache, and download quality independently configurable. Original/Maximum Quality preserves source media bytes; lower codec/bitrate choices must be negotiated and verified on the selected server.
@@ -85,11 +85,11 @@ Read [Features and options](../../docs/FEATURES_AND_OPTIONS.md) as a required v1
 
 ## Skills, authorization, and evidence
 
-- Run `python3 scripts/bootstrap_skills.py --check` from the repository root and read the relevant local skills before domain work.
-- Routine reversible local implementation, builds, tests, skill installation, and fixes are authorized; avoid repeated permission prompts.
+- Run `python3 -B scripts/bootstrap_skills.py --check-project` from the repository root and read the relevant project skills.
+- Keep current development and tests in the cloud. Do not install missing skills, sign in to services, contact a personal library or publish changes.
 - Keep Plex tokens in Keychain, redact diagnostics, and never search another app's private credential storage.
 - Use a versioned Plex authentication adapter informed by current JWT PIN documentation, secure device key storage, refresh behavior, and explicitly verified legacy compatibility.
-- Use sanitized fixtures and a disposable live test playlist; do not run destructive tests against the owner's music or established playlists.
-- Run meaningful targeted tests, record evidence, and mark unavailable credentials/hardware/SDK-only capabilities as OPEN rather than PASS. Use the available macOS 27.2 host for runtime checks.
+- Use synthetic metadata, non-musical audio fixtures and disposable local test playlists. Keep private media and personal listening data out of evidence.
+- Run portable checks while awaiting an authorized Apple cloud host. Record the command, result and unresolved SDK, entitlement and hardware gates.
 - Finish packets with touched paths, contract changes, exact checks, results, and unresolved limitations.
 - Assign owners and evidence to every applicable `FE-*` gate; Siri/App Intents/widgets must be exercised through real Mac system surfaces, not counted complete from shared stubs or previews.

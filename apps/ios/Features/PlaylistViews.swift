@@ -5,18 +5,40 @@ import LibraryStore
 
 struct PlaylistsView: View {
     let model: AppModel
+    let openServices: () -> Void
     @State private var showsLocalCollections = false
 
     var body: some View {
-        if model.isLoadingDeviceLibrary || model.isUsingDeviceLibrary
-            || (model.accountID == nil && model.musicImportError != nil) {
+        let session = model.libraryPresentationID
+        if model.isUsingDeviceLibrary {
             DevicePlaylistsView(model: model)
                 .id(model.libraryPresentationID)
-        } else if model.accountID == nil {
-            ContentUnavailableView("Your playlists belong here", systemImage: "music.note.list", description: Text("Connect with Plex from Listen to browse your playlists."))
         } else {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 20) {
+                    if let context = model.personalPlaylistContext {
+                        NavigationLink {
+                            PersonalPlaylistsView(model: model, context: context)
+                                .id(context.presentationID)
+                        } label: {
+                            HStack(spacing: 16) {
+                                Image(systemName: "music.note.list").font(.title2).accessibilityHidden(true)
+                                VStack(alignment: .leading, spacing: 5) {
+                                    Text("Personal playlists").font(.headline)
+                                    Text("Imported songs and saved originals")
+                                        .font(.subheadline).foregroundStyle(Prism.secondaryText)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                Image(systemName: "chevron.right").font(.subheadline.weight(.semibold))
+                                    .accessibilityHidden(true)
+                            }
+                            .padding(16)
+                            .background(.background, in: .rect(cornerRadius: 18))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("personal.open")
+                    }
                     Button {
                         showsLocalCollections = true
                     } label: {
@@ -36,25 +58,35 @@ struct PlaylistsView: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("collections.open")
-                    Text("On Plex").font(.title2.bold())
-                    if model.selectedServer == nil {
-                        NavigationLink("Choose your Plex library") { SourceSelectionView(model: model) }
+                    Text("Library playlists").font(.title2.bold())
+                        .accessibilityAddTraits(.isHeader)
+                    if model.selectedLibrary == nil && !model.isDesignStudy && !model.isLoading {
+                        Text("Choose a library to see its playlists here.")
+                            .foregroundStyle(Prism.secondaryText)
+                        OpenServicesButton(action: openServices)
                     }
-                    if let error = model.error { StatusMessage(title: error) }
+                    if let error = model.error ?? model.playlistRefreshMessage { StatusMessage(title: error) }
                     if model.isLoading { ProgressView("Loading playlists…") }
                     ForEach(model.playlists) { playlist in
                         NavigationLink {
                             PlaylistDetailView(model: model, playlist: playlist)
                         } label: {
-                            PlaylistSummary(playlist: playlist)
+                            PlaylistSummary(model: model, playlist: playlist)
                         }
                         .buttonStyle(.plain)
                     }
-                    if model.playlists.isEmpty && !model.isLoading && model.error == nil && model.selectedServer != nil {
-                        ContentUnavailableView("No playlists yet", systemImage: "music.note.list", description: Text("Your Plex music playlists will appear here. Pull to refresh."))
+                    if model.playlists.isEmpty && !model.isLoading && model.error == nil &&
+                        model.playlistRefreshMessage == nil && (model.selectedLibrary != nil || model.isDesignStudy) {
+                        ContentUnavailableView("No playlists yet", systemImage: "music.note.list", description: Text("Pull to refresh your library playlists."))
                     }
-                    if model.error != nil {
-                        Button("Try again", systemImage: "arrow.clockwise") { Task { await model.refresh() } }
+                    if model.error != nil || model.playlistRefreshMessage != nil {
+                        Button("Try again", systemImage: "arrow.clockwise") {
+                            Task {
+                                guard session == model.libraryPresentationID else { return }
+                                await model.refresh()
+                            }
+                        }
+                            .accessibilityIdentifier("playlists.retry")
                             .buttonStyle(.glass)
                             .disabled(model.isLoading)
                     }
@@ -65,7 +97,7 @@ struct PlaylistsView: View {
             .scrollEdgeEffectStyle(.soft, for: .bottom)
             .sheet(isPresented: $showsLocalCollections) {
                 LocalCollectionsView(model: model.collection) { tracks, index in
-                    await model.play(tracks, startingAtIndex: index)
+                    model.requestPlayback(tracks, startingAtIndex: index, expectedContextID: session)
                 }
             }
         }
@@ -73,15 +105,29 @@ struct PlaylistsView: View {
 }
 
 private struct PlaylistSummary: View {
+    let model: AppModel
     let playlist: MusicPlaylist
+    var loadedCover: Track?
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
-        HStack(spacing: 16) {
-            Image(systemName: playlist.isSmart ? "line.3.horizontal.decrease.circle" : "music.note.list")
-                .font(.title)
-                .foregroundStyle(Prism.azure)
-                .frame(width: 70, height: 70)
-                .background(.background, in: .rect(cornerRadius: 16))
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+            : AnyLayout(HStackLayout(spacing: 16))
+        layout {
+            if let cover = loadedCover ?? playlist.entries.first?.track,
+               cover.id.account == model.accountID, cover.id.server == model.selectedServer?.id {
+                CoverArt(model: model, track: cover, pixels: 240)
+                    .frame(width: 76, height: 76)
+            } else {
+                Image(systemName: playlist.isSmart ? "line.3.horizontal.decrease.circle" : "music.note.list")
+                    .font(.title)
+                    .foregroundStyle(.white)
+                    .frame(width: 76, height: 76)
+                    .background { PrismArtworkField() }
+                    .clipShape(.rect(cornerRadius: 12))
+                    .accessibilityHidden(true)
+            }
             VStack(alignment: .leading, spacing: 6) {
                 Text(playlist.title).font(.headline)
                 if let count = playlist.totalCount {
@@ -89,8 +135,8 @@ private struct PlaylistSummary: View {
                 }
                 if playlist.isSmart { Text("Smart playlist").font(.caption).foregroundStyle(Prism.secondaryText) }
             }
-            Spacer(minLength: 0)
-            Image(systemName: "chevron.right").foregroundStyle(Prism.secondaryText)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .contentShape(.rect)
     }
@@ -102,25 +148,27 @@ struct PlaylistDetailView: View {
     @State private var entries: [PlaylistEntry] = []
     @State private var playingTracks: [Track] = []
     @State private var positions: [String: Int] = [:]
-    @State private var downloadedIDs: Set<MediaID> = []
     @State private var isLoading = true
 
     var body: some View {
+        let session = model.libraryPresentationID
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 18) {
-                PlaylistSummary(playlist: playlist)
+                PlaylistSummary(model: model, playlist: playlist, loadedCover: entries.first?.track)
                 if !playlist.summary.isEmpty { Text(playlist.summary).foregroundStyle(Prism.secondaryText) }
                 if isLoading { ProgressView("Loading playlist…") }
                 if let error = model.error { StatusMessage(title: error) }
                 if !entries.isEmpty {
-                    Button("Play playlist", systemImage: "play.fill") { Task { await model.play(playingTracks) } }
+                    Button("Play playlist", systemImage: "play.fill") {
+                        model.requestPlayback(playingTracks, expectedContextID: session)
+                    }
                         .buttonStyle(.glassProminent).controlSize(.large)
                 }
                 PlaylistDownloadControls(model: model, playlist: playlist)
                 ForEach(entries) { entry in
-                    TrackRow(model: model, track: entry.track, isDownloaded: downloadedIDs.contains(entry.track.id)) {
+                    TrackRow(model: model, track: entry.track, isDownloaded: model.hasSavedOriginal(entry.track)) {
                         guard let index = positions[entry.id] else { return }
-                        Task { await model.play(playingTracks, startingAtIndex: index) }
+                        model.requestPlayback(playingTracks, startingAtIndex: index, expectedContextID: session)
                     }
                 }
                 if entries.isEmpty && !isLoading && model.error == nil {
@@ -141,7 +189,6 @@ struct PlaylistDetailView: View {
             positions = Dictionary(loaded.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first })
             isLoading = false
         }
-        .task(id: model.offlineTracks) { downloadedIDs = Set(model.offlineTracks.map(\.id)) }
         .task(id: model.downloadsContext) {
             guard let context = model.downloadsContext else { return }
             await model.refreshDownloadedPlaylists(context: context)
@@ -164,18 +211,23 @@ private struct PlaylistDownloadControls: View {
     private var isBusy: Bool { model.transferSummary != nil }
 
     var body: some View {
-        if let context = model.downloadsContext {
+        if let context = model.downloadsContext,
+           model.canRequestOfflineOriginals || !snapshots.isEmpty || operation != nil {
             VStack(alignment: .leading, spacing: 14) {
-                Text("Keep this playlist").font(.headline)
-                Text("Save its current order and download Originals. Repeated songs stay in place; retry keeps the saved snapshot.")
-                    .font(.subheadline).foregroundStyle(Prism.secondaryText)
-                    .fixedSize(horizontal: false, vertical: true)
-                Button(snapshots.isEmpty ? "Download playlist" : "Save a new snapshot", systemImage: "arrow.down.circle") {
-                    Task { await model.captureDownloadedPlaylist(playlist, context: context) }
+                if model.canRequestOfflineOriginals {
+                    Text("Keep this playlist").font(.headline)
+                    Text("Download originals in the current order, including repeated songs. Retrying keeps this order.")
+                        .font(.subheadline).foregroundStyle(Prism.secondaryText)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button(snapshots.isEmpty ? "Download playlist" : "Save a new snapshot", systemImage: "arrow.down.circle") {
+                        Task { await model.captureDownloadedPlaylist(playlist, context: context) }
+                    }
+                    .buttonStyle(.glass).controlSize(.large)
+                    .disabled(isBusy)
+                    .accessibilityIdentifier("playlist.download.capture")
+                } else {
+                    Text("Saved copies").font(.headline)
                 }
-                .buttonStyle(.glass).controlSize(.large)
-                .disabled(isBusy)
-                .accessibilityIdentifier("playlist.download.capture")
                 if let operation {
                     PlaylistDownloadProgress(model: model, operation: operation, isBusy: isBusy)
                 }
@@ -263,10 +315,12 @@ private struct SavedPlaylistDownloadRow: View {
     }
 
     @ViewBuilder private var actions: some View {
-        Button("Retry Originals", systemImage: "arrow.clockwise") {
-            Task { await model.retryDownloadedPlaylist(collectionID: snapshot.id, context: context) }
+        if model.canRequestOfflineOriginals {
+            Button("Retry Originals", systemImage: "arrow.clockwise") {
+                Task { await model.retryDownloadedPlaylist(collectionID: snapshot.id, context: context) }
+            }
+            .buttonStyle(.glass).disabled(isBusy)
         }
-        .buttonStyle(.glass).disabled(isBusy)
         Button("Remove saved copy", systemImage: "trash", role: .destructive) {
             Task { await model.removeDownloadedPlaylist(collectionID: snapshot.id, context: context) }
         }

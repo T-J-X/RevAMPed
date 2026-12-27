@@ -3,211 +3,46 @@ import DesignSystem
 import LibraryStore
 import RevAMPedDomain
 
-struct MacWelcomeView: View {
-    let model: MacAppModel
+/// Keep the recognizable ribbon on the empty library without competing with real covers.
+struct MacPrismHero: View {
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.layoutDirection) private var direction
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                if !model.hasLinkedPlexAccount, model.connectionStage == .idle {
-                    MacPrismHero()
-                }
-                MacConnectionPanel(model: model)
-            }
-            .frame(maxWidth: 760)
-            .padding(28)
-            .frame(maxWidth: .infinity, alignment: .topLeading)
-        }
-    }
-}
-
-private struct MacConnectionPanel: View {
-    let model: MacAppModel
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            MacConnectionHeader(model: model)
-            MacConnectionIdentity(model: model)
-            if model.isBusy, !model.isHomeProfileLocked {
-                MacConnectionProgress(model: model)
-            }
-            MacConnectionActions(model: model)
-            if !model.hasLinkedPlexAccount, !model.isBusy {
-                Divider()
-                MacSampleLibraryInvitation(model: model)
-            }
+        VStack(alignment: .leading, spacing: 8) {
+            Text("RevAMPed")
+                .font(.headline)
+                .foregroundStyle(MacPalette.glacier)
+            Text("Your music, in full colour.")
+                .font(.system(.title, design: .rounded, weight: .bold))
+                .foregroundStyle(.white)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: 280, alignment: .leading)
         }
         .padding(24)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background { RoundedRectangle(cornerRadius: 20).fill(Color(nsColor: .controlBackgroundColor).opacity(0.75)) }
-        .overlay { RoundedRectangle(cornerRadius: 20).strokeBorder(Color(nsColor: .separatorColor).opacity(0.5), lineWidth: 0.5) }
-        .accessibilityIdentifier("connection-panel")
-    }
-}
-
-private struct MacConnectionHeader: View {
-    let model: MacAppModel
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 14) {
-            MacConnectionSymbol(model: model, size: 32)
-                .padding(10)
-                .background { RoundedRectangle(cornerRadius: 14).fill(MacPalette.azure.opacity(0.10)) }
-            VStack(alignment: .leading, spacing: 8) {
-                Text(MacConnectionPresentation(model: model).title)
-                    .font(.system(size: 22, weight: .bold, design: .rounded))
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityAddTraits(.isHeader)
-                    .accessibilityIdentifier("connection-stage-title")
-                Text(MacConnectionPresentation(model: model).detail)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: 540, alignment: .leading)
+        .frame(maxWidth: .infinity, minHeight: 128, alignment: .leading)
+        .background {
+            ZStack(alignment: .trailing) {
+                LinearGradient(colors: [Color(red: 0.07, green: 0.11, blue: 0.30),
+                                        Color(red: 0.15, green: 0.10, blue: 0.35)],
+                               startPoint: .leading, endPoint: .trailing)
+                GeometryReader { geometry in
+                    if geometry.size.width > 360 {
+                        PrismRibbon()
+                            .environment(\.colorScheme, .dark)
+                            .frame(width: max(1, geometry.size.width - 282), height: geometry.size.height)
+                            .rotationEffect(.degrees(direction == .leftToRight ? -12 : 12))
+                            .mask {
+                                LinearGradient(colors: [.clear, .black, .black],
+                                               startPoint: .leading, endPoint: .trailing)
+                            }
+                            .opacity(contrast == .increased ? 0.65 : 1)
+                            .frame(maxWidth: .infinity, alignment: .trailing)
+                    }
+                }
             }
+            .accessibilityHidden(true)
         }
-    }
-}
-
-private struct MacSampleLibraryInvitation: View {
-    let model: MacAppModel
-
-    var body: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(alignment: .center, spacing: 20) {
-                MacSampleLibraryCopy()
-                    .frame(minWidth: 220, maxWidth: .infinity, alignment: .leading)
-                MacSampleLibraryButton(model: model)
-            }
-            VStack(alignment: .leading, spacing: 12) {
-                MacSampleLibraryCopy()
-                MacSampleLibraryButton(model: model)
-            }
-        }
-    }
-}
-
-private struct MacSampleLibraryCopy: View {
-    var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Text("Explore a sample library").font(.callout.weight(.semibold))
-            Text("Fictional albums and abstract covers, ready to browse.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-    }
-}
-
-private struct MacSampleLibraryButton: View {
-    let model: MacAppModel
-
-    var body: some View {
-        Button("Explore Sample Library") { model.loadDemo() }
-            .buttonStyle(.glass)
-            .accessibilityIdentifier("sample-library")
-    }
-}
-
-private struct MacConnectionIdentity: View {
-    let model: MacAppModel
-
-    var body: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 16) {
-                MacConnectionIdentityLabels(model: model)
-            }
-            VStack(alignment: .leading, spacing: 8) {
-                MacConnectionIdentityLabels(model: model)
-            }
-        }
-        .font(.caption)
-        .foregroundStyle(.secondary)
-        .fixedSize(horizontal: false, vertical: true)
-    }
-}
-
-private struct MacConnectionIdentityLabels: View {
-    let model: MacAppModel
-
-    var body: some View {
-        Group {
-            if let name = model.currentProfileDisplayName {
-                Label(name, systemImage: "person.crop.circle")
-            } else if model.hasLinkedPlexAccount {
-                Label("Plex account linked", systemImage: "checkmark.circle")
-            }
-            if let server = model.servers.first(where: { $0.id == model.selectedServerID }) {
-                Label(server.name, systemImage: "externaldrive")
-            }
-        }
-    }
-}
-
-private struct MacConnectionProgress: View {
-    let model: MacAppModel
-
-    var body: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 18) {
-                MacConnectionStep(title: "Plex account", complete: model.hasLinkedPlexAccount)
-                Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.tertiary)
-                MacConnectionStep(title: "Music server", complete: !model.libraries.isEmpty)
-                Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.tertiary)
-                MacConnectionStep(title: "Your library", complete: model.catalogIsComplete)
-            }
-            VStack(alignment: .leading, spacing: 9) {
-                MacConnectionStep(title: "Plex account", complete: model.hasLinkedPlexAccount)
-                MacConnectionStep(title: "Music server", complete: !model.libraries.isEmpty)
-                MacConnectionStep(title: "Your library", complete: model.catalogIsComplete)
-            }
-        }
-        .padding(.vertical, 3)
-        .accessibilityElement(children: .combine)
-    }
-}
-
-private struct MacConnectionStep: View {
-    let title: String
-    let complete: Bool
-
-    var body: some View {
-        Label(title, systemImage: complete ? "checkmark.circle.fill" : "circle")
-            .font(.callout.weight(.medium))
-            .foregroundStyle(complete ? Color.primary : Color.secondary)
-            .accessibilityLabel("\(title), \(complete ? "ready" : "waiting")")
-            .fixedSize()
-    }
-}
-
-private struct MacPrismHero: View {
-    var body: some View {
-        ZStack(alignment: .leading) {
-            RoundedRectangle(cornerRadius: 22)
-                .fill(LinearGradient(colors: [Color(red: 0.07, green: 0.11, blue: 0.30), Color(red: 0.15, green: 0.10, blue: 0.35)], startPoint: .leading, endPoint: .trailing))
-            GeometryReader { geometry in
-                PrismRibbon()
-                    .environment(\.colorScheme, .dark)
-                    .frame(width: geometry.size.width * 0.52, height: 145)
-                    .offset(x: geometry.size.width * 0.57, y: -12)
-                    .rotationEffect(.degrees(-12))
-                    .shadow(color: MacPalette.orchid.opacity(0.22), radius: 18, x: 0, y: 12)
-            }
-            .clipped()
-            VStack(alignment: .leading, spacing: 7) {
-                Text("REVAMPED")
-                    .font(.caption.weight(.semibold))
-                    .tracking(2)
-                    .foregroundStyle(MacPalette.glacier)
-                Text("Your music, in full colour.")
-                    .font(.system(size: 24, weight: .bold, design: .rounded))
-                    .foregroundStyle(.white)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: 315, alignment: .leading)
-            }
-            .padding(24)
-        }
-        .frame(height: 120)
         .clipShape(.rect(cornerRadius: 22))
         .accessibilityElement(children: .combine)
     }
@@ -216,6 +51,7 @@ private struct MacPrismHero: View {
 struct MacHomeView: View {
     let model: MacAppModel
     let albums: [MacAlbum]
+    let showsDaily: Bool
     let openAlbum: (MacAlbum) -> Void
     let browseAlbums: () -> Void
 
@@ -226,8 +62,24 @@ struct MacHomeView: View {
                     MacEmptyState(title: "No matching albums", symbol: "magnifyingglass", message: "Try another album or artist name in the search field.")
                         .frame(minHeight: 260)
                 } else if let album = albums.first {
-                    MacAlbumSpotlight(model: model, album: album, openAlbum: { openAlbum(album) })
-                    MacHomeAlbumSection(model: model, albums: Array(albums.prefix(12)), openAlbum: openAlbum, browseAlbums: browseAlbums)
+                    if showsDaily, let source = model.listeningSource {
+                        MacDailyShelf(model: model, source: source) {
+                            MacAlbumSpotlight(model: model, album: album, openAlbum: { openAlbum(album) })
+                        } singleAlbumLink: {
+                            if albums.count == 1 {
+                                Button("Open \(album.title)", systemImage: "square.stack") { openAlbum(album) }
+                                    .buttonStyle(.glass)
+                                    .accessibilityIdentifier("daily-open-only-album")
+                            }
+                        }
+                        .id(source)
+                    } else {
+                        MacAlbumSpotlight(model: model, album: album, openAlbum: { openAlbum(album) })
+                    }
+                    if albums.count > 1 {
+                        MacHomeAlbumSection(model: model, albums: Array(albums.prefix(12)),
+                            openAlbum: openAlbum, browseAlbums: browseAlbums)
+                    }
                 }
             }
             .padding(28)
@@ -253,9 +105,6 @@ private struct MacHomeAlbumSection: View {
                     .accessibilityIdentifier("home-view-all-albums")
             }
             MacAlbumGrid(model: model, albums: albums, showsReadiness: false, openAlbum: openAlbum)
-            Text("Abstract artwork is shown when a cover isn’t available.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
         }
     }
 }
@@ -295,6 +144,8 @@ private struct MacAlbumSpotlight: View {
 }
 
 private struct MacSpotlightCopy: View {
+    @Environment(\.macPlaybackPolicy) private var policy
+    @Environment(\.macSearchAdmission) private var search
     let model: MacAppModel
     let album: MacAlbum
     var compact = false
@@ -307,7 +158,7 @@ private struct MacSpotlightCopy: View {
                 .tracking(1.6)
                 .foregroundStyle(.secondary)
             Text(album.title)
-                .font(.system(compact ? .title2 : .largeTitle, design: .rounded, weight: .bold))
+                .font(.system(compact ? .title2 : .largeTitle, design: .default, weight: .bold))
                 .foregroundStyle(.primary)
                 .lineLimit(3)
                 .help(album.title)
@@ -324,7 +175,9 @@ private struct MacSpotlightCopy: View {
             }
             .font(.callout)
             .foregroundStyle(.secondary)
-            MacSpotlightActions(model: model, tracks: album.tracks, openAlbum: openAlbum)
+            let playback = model.albumPlayback(album.tracks, policy: policy, search: search)
+            if !model.isDemo { MacAlbumAvailability(playback: playback) }
+            MacSpotlightActions(model: model, playback: playback, openAlbum: openAlbum)
                 .padding(.top, 5)
         }
     }
@@ -336,17 +189,17 @@ private struct MacSpotlightCopy: View {
 
 private struct MacSpotlightActions: View {
     let model: MacAppModel
-    let tracks: [Track]
+    let playback: MacAlbumPlayback
     let openAlbum: () -> Void
 
     var body: some View {
         GlassEffectContainer(spacing: 8) {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 10) {
-                    MacSpotlightActionButtons(model: model, tracks: tracks, openAlbum: openAlbum)
+                    MacSpotlightActionButtons(model: model, playback: playback, openAlbum: openAlbum)
                 }
                 VStack(alignment: .leading, spacing: 10) {
-                    MacSpotlightActionButtons(model: model, tracks: tracks, openAlbum: openAlbum)
+                    MacSpotlightActionButtons(model: model, playback: playback, openAlbum: openAlbum)
                 }
             }
         }
@@ -355,17 +208,13 @@ private struct MacSpotlightActions: View {
 
 private struct MacSpotlightActionButtons: View {
     let model: MacAppModel
-    let tracks: [Track]
+    let playback: MacAlbumPlayback
     let openAlbum: () -> Void
 
     var body: some View {
         Group {
             if !model.isDemo {
-                Button("Play Album", systemImage: "play.fill") { model.play(tracks) }
-                    .buttonStyle(.glassProminent)
-                    .tint(MacPalette.azure)
-                    .disabled(tracks.isEmpty || !tracks.allSatisfy { model.canPlay($0) })
-                    .accessibilityIdentifier("home-play-album")
+                MacAlbumPlayButton(model: model, playback: playback, identifier: "home-play-album")
             }
             Button(openTitle, action: openAlbum)
                 .buttonStyle(.glass)
@@ -400,18 +249,26 @@ struct MacAlbumsDestination: View {
 }
 
 struct MacArtistsDestination: View {
+    @Environment(\.macPlaybackPolicy) private var policy
+    @Environment(\.macSearchAdmission) private var search
+    let model: MacAppModel
+    var showsHeading = true
     let artists: [MacArtist]
     let openArtist: (MacArtist) -> Void
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
-                MacDestinationHeading(title: "Artists", subtitle: "The people behind your collection", symbol: "person.2")
+                if showsHeading {
+                    MacDestinationHeading(title: "Artists", subtitle: "The people behind your collection", symbol: "person.2")
+                }
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 170, maximum: 220), spacing: 24)], spacing: 26) {
                     ForEach(artists) { artist in
+                        let selection = MacQueueSelection(tracks: artist.tracks, policy: policy,
+                            presentation: model.libraryPresentationID, search: search)
                         Button { openArtist(artist) } label: {
                             VStack(spacing: 12) {
-                                MacArtwork(seed: artist.id.key, size: 132)
+                                MacPlaylistArtwork(model: model, tracks: artist.tracks, seed: artist.id.key, size: 132)
                                     .clipShape(.circle)
                                     .accessibilityHidden(true)
                                 Text(artist.name).font(.headline).lineLimit(2)
@@ -423,10 +280,18 @@ struct MacArtistsDestination: View {
                             .contentShape(.rect)
                         }
                         .buttonStyle(.plain)
+                        .contextMenu { MacTrackActions(model: model, selection: selection) }
+                        .accessibilityActions { MacLibraryPlaybackCommands(model: model, selection: selection) }
+                        .accessibilityLabel(artist.name)
+                        .accessibilityValue(policy == .downloadedOnly
+                            ? "\(artist.tracks.count) saved songs" : "\(artist.tracks.count) songs")
+                        .accessibilityHint("Opens the artist’s songs")
                     }
                 }
             }
-            .padding(28)
+            .padding(.horizontal, 28)
+            .padding(.top, showsHeading ? 28 : 0)
+            .padding(.bottom, 28)
         }
     }
 }
@@ -436,6 +301,7 @@ struct MacPlaylistsDestination: View {
     let query: String
     let openPlaylist: (MusicPlaylist) -> Void
     let openLocalPlaylist: (UUID) -> Void
+    let openPersonalPlaylists: (PersonalPlaylistContext) -> Void
     var openRemotePlaylist: (PlaylistMutationScope, MacRemotePlaylistContext) -> Void = { _, _ in }
     @State private var visiblePlaylists: [MusicPlaylist] = []
     @State private var visibleLocalPlaylists: [LocalPlaylist] = []
@@ -446,6 +312,9 @@ struct MacPlaylistsDestination: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 32) {
                 MacPlaylistGalleryHeader(model: model, showsCreationActions: !showsLocalPlaylistStarter)
+                if let context = model.personalPlaylistContext {
+                    MacPersonalPlaylistsLink { openPersonalPlaylists(context) }
+                }
                 MacLocalPlaylistGallery(
                     model: model, playlists: visibleLocalPlaylists,
                     isSearching: isSearching, showsStarter: showsLocalPlaylistStarter,
@@ -483,17 +352,17 @@ struct MacPlaylistsDestination: View {
     }
 
     private func updatePlaylists() {
-        let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let search = MusicSearchQuery(query)
         visibleRemotePlaylists = model.remotePlaylistPresentations.filter {
             $0.context == model.remotePlaylistContext && $0.document != nil &&
-            (search.isEmpty || $0.document?.projection.title.localizedStandardContains(search) == true)
+            ($0.document.map { search.matches(playlistTitle: $0.projection.title) } == true)
         }
         let acknowledged = Set(model.remotePlaylistPresentations.compactMap { $0.document?.acknowledged?.scope })
         visiblePlaylists = model.playlists.filter { playlist in
             let scope = PlaylistMutationScope(account: playlist.id.account, server: playlist.id.server, target: .playlist(playlist.id.key))
-            return !acknowledged.contains(scope) && (search.isEmpty || playlist.title.localizedStandardContains(search))
+            return !acknowledged.contains(scope) && search.matches(playlistTitle: playlist.title)
         }
-        visibleLocalPlaylists = model.localPlaylists.filter { search.isEmpty || $0.title.localizedStandardContains(search) }
+        visibleLocalPlaylists = model.localPlaylists.filter { search.matches(playlistTitle: $0.title) }
             .sorted {
                 if $0.updatedAt != $1.updatedAt { return $0.updatedAt > $1.updatedAt }
                 return $0.id.uuidString < $1.id.uuidString
@@ -553,8 +422,8 @@ private struct MacPlaylistCreationButtons: View {
         Group {
             Button("New Playlist", systemImage: "plus") { presentation.presentCreate() }
                 .buttonStyle(.glassProminent)
-                .tint(MacPalette.azure)
-                .help(model.canEditLocalPlaylists ? "Create a playlist saved on this Mac" : "Connect your Plex account to create a playlist")
+                .tint(MacPalette.action)
+                .help(model.canEditLocalPlaylists ? "Create a playlist saved on this Mac" : "Choose a library in Settings to create a playlist")
                 .accessibilityIdentifier(isStarter ? "starter-new-local-playlist" : "new-local-playlist")
             Button("Import…", systemImage: "square.and.arrow.down") { presentation.presentImport() }
                 .buttonStyle(.glass)
@@ -645,7 +514,7 @@ private struct MacPlexPlaylistGallery: View {
             } else if savedPlaylists.isEmpty {
                 MacPlaylistGalleryNotice(
                     title: "Your Plex playlists belong here",
-                    message: model.isHomeProfileLocked ? "Choose a Plex profile to browse its music playlists." : model.hasLinkedPlexAccount ? "Refresh your library to check for music playlists on your selected server." : "Connect your Plex account to browse your server’s music playlists.",
+                    message: "Refresh this library to check for playlists on your server.",
                     symbol: "music.note.list"
                 )
             }
@@ -667,7 +536,7 @@ private struct MacPlexPlaylistGallery: View {
                 guard model.matchesRemotePlaylistContext(displayedContext) else { return }
                 presentation.presentRemoteCreate(context: displayedContext)
             }
-            .buttonStyle(.glassProminent).tint(MacPalette.azure)
+            .buttonStyle(.glassProminent).tint(MacPalette.action)
             .disabled(model.isCreatingRemotePlaylist)
             .help("Create an empty or populated playlist for the selected Plex person")
             .accessibilityIdentifier("new-plex-playlist")
@@ -772,7 +641,7 @@ private struct MacPlaylistStarterCopy: View {
                     ProgressView("Restoring playlists…")
                         .controlSize(.small)
                 } else {
-                    MacConnectionActions(model: model, compact: true)
+                    MacConnectedServicesLink(model: model).buttonStyle(.glass)
                 }
             }
         }
@@ -781,12 +650,8 @@ private struct MacPlaylistStarterCopy: View {
     private var connectionDetail: LocalizedStringKey {
         if model.isRestoringAccount {
             "Your playlists saved on this Mac are being restored."
-        } else if model.isHomeProfileLocked {
-            "Choose and unlock your Plex profile to create playlists saved on this Mac."
-        } else if model.hasLinkedPlexAccount {
-            "Choose your Plex profile to create playlists saved on this Mac."
         } else {
-            "Connect your Plex account to create your own playlists on this Mac."
+            "Choose a library in Settings to create playlists on this Mac."
         }
     }
 }
@@ -878,7 +743,7 @@ private struct MacPlexPlaylistGalleryCard: View {
                     .disabled(!model.canEditLocalPlaylists || model.isEditingLocalPlaylists)
                 }
             }
-            if let context = model.captureDownloadedPlaylistContext() {
+            if model.canRequestOfflineOriginals, let context = model.captureDownloadedPlaylistContext() {
                 MacDownloadedPlaylistCaptureButton(model: model, playlist: playlist, context: context)
             }
         }
@@ -943,12 +808,14 @@ private struct MacPlaylistGalleryCard<Actions: View>: View {
 
 struct MacDownloadsDestination: View {
     let model: MacAppModel
+    let artists: [MacArtist]
     let albums: [MacAlbum]
     let songs: [MacSongRow]
     let query: String
     let clearSearch: () -> Void
     let browsePlaylists: () -> Void
     let openAlbum: (MacAlbum) -> Void
+    let openArtist: (MacArtist) -> Void
     let openPlaylist: (String, MacDownloadedPlaylistContext) -> Void
     @AppStorage("mac.downloads.view") private var viewMode = "albums"
 
@@ -958,8 +825,16 @@ struct MacDownloadsDestination: View {
             if viewMode == "playlists" {
                 MacDownloadedPlaylistShelf(model: model, query: query, clearSearch: clearSearch,
                     browsePlaylists: browsePlaylists, open: openPlaylist)
+            } else if songs.isEmpty, !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                MacEmptyState(title: "No matching downloads", symbol: "magnifyingglass",
+                    message: "Try a different song, artist or album.")
+            } else if songs.isEmpty, !model.canRequestOfflineOriginals {
+                MacOfflineEmptyState(model: model, title: "No saved songs")
             } else if songs.isEmpty {
-                MacEmptyState(title: "A place for your offline favourites", symbol: "arrow.down.circle", message: "Downloaded music will be ready to browse and play here, even when your server is out of reach.")
+                MacEmptyState(title: "No saved songs yet", symbol: "arrow.down.circle",
+                    message: "Saved originals will appear here when ready to play.")
+            } else if viewMode == "artists" {
+                MacArtistsDestination(model: model, showsHeading: false, artists: artists, openArtist: openArtist)
             } else if viewMode == "songs" {
                 MacTrackTable(model: model, rows: songs)
             } else {
@@ -972,7 +847,7 @@ struct MacDownloadsDestination: View {
         }
         .onChange(of: model.downloadedPlaylistSnapshots.count, initial: true) { _, count in
             // An empty/zero-available saved playlist is still a music collection.
-            if songs.isEmpty, count > 0 { viewMode = "playlists" }
+            if model.downloadedTracks.isEmpty, count > 0 { viewMode = "playlists" }
         }
     }
 }

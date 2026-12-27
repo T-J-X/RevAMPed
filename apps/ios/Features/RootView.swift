@@ -5,101 +5,99 @@ import RevAMPedDomain
 struct RootView: View {
     @Bindable var model: AppModel
     var interfaceDefaults: UserDefaults? = nil
-    @State private var destination: MusicDestination = .listen
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var window: MusicWindow
     @State private var showsPlayer = false
-    @State private var showsSettings = false
+    @State private var settings: SettingsEntry?
     @State private var queuePresentation: RootQueuePresentation?
-    @State private var switchesProfileAfterSettings = false
-    @State private var profilePresentationReady = false
     @State private var rootSheetIsPresented = false
-    @Environment(\.openURL) private var openURL
+
+    init(model: AppModel, interfaceDefaults: UserDefaults? = nil) {
+        self.model = model
+        self.interfaceDefaults = interfaceDefaults
+        _window = State(initialValue: MusicWindow(destination: model.initialDestination))
+    }
+
+    private var covered: Bool {
+        rootSheetIsPresented || settings != nil || showsPlayer || queuePresentation != nil
+    }
+
+    private func updateWindow() {
+        model.navigation.update(window, active: scenePhase == .active, covered: covered)
+    }
 
     var body: some View {
         let queueContext = RootQueueContext(model: model)
-        TabView(selection: $destination) {
-            Tab("Listen", systemImage: "waveform", value: MusicDestination.listen) {
-                DestinationNavigation(model: model, title: "Listen", showsSettings: $showsSettings, queueContext: queueContext, openQueue: presentQueue) {
+        TabView(selection: Binding(get: { window.destination }, set: { window.show($0) })) {
+            Tab("Listen", systemImage: MusicDestination.listen.symbol, value: MusicDestination.listen) {
+                DestinationNavigation(model: model, destination: .listen, settings: $settings, queueContext: queueContext, openQueue: presentQueue) {
                     ListenView(model: model, showsPlayer: $showsPlayer)
                 }
             }
-            Tab("Library", systemImage: "square.stack", value: MusicDestination.library) {
-                DestinationNavigation(model: model, title: "Library", showsSettings: $showsSettings, queueContext: queueContext, openQueue: presentQueue) {
+            Tab("Library", systemImage: MusicDestination.library.symbol, value: MusicDestination.library) {
+                DestinationNavigation(model: model, destination: .library, settings: $settings, queueContext: queueContext, openQueue: presentQueue) {
                     LibraryDestination(model: model)
                 }
             }
-            Tab("Playlists", systemImage: "music.note.list", value: MusicDestination.playlists) {
-                DestinationNavigation(model: model, title: "Playlists", showsSettings: $showsSettings, queueContext: queueContext, openQueue: presentQueue) {
-                    PlaylistsView(model: model)
+            Tab("Playlists", systemImage: MusicDestination.playlists.symbol, value: MusicDestination.playlists) {
+                DestinationNavigation(model: model, destination: .playlists, settings: $settings, queueContext: queueContext, openQueue: presentQueue) {
+                    PlaylistsView(model: model) { settings = .connectedServices }
                 }
             }
-            Tab("Downloads", systemImage: "arrow.down.circle", value: MusicDestination.downloads) {
-                DestinationNavigation(model: model, title: "Downloads", showsSettings: $showsSettings, queueContext: queueContext, openQueue: presentQueue) {
-                    DownloadsView(model: model)
+            Tab("Downloads", systemImage: MusicDestination.downloads.symbol, value: MusicDestination.downloads) {
+                DestinationNavigation(model: model, destination: .downloads, settings: $settings, queueContext: queueContext, openQueue: presentQueue) {
+                    DownloadsView(model: model) { settings = .connectedServices }
                 }
             }
-            Tab("Search", systemImage: "magnifyingglass", value: MusicDestination.search, role: .search) {
-                DestinationNavigation(model: model, title: "Search", showsSettings: $showsSettings, queueContext: queueContext, openQueue: presentQueue) {
+            Tab("Search", systemImage: MusicDestination.search.symbol, value: MusicDestination.search, role: .search) {
+                DestinationNavigation(model: model, destination: .search, settings: $settings, queueContext: queueContext, openQueue: presentQueue) {
                     MusicSearchView(model: model)
                 }
             }
         }
         .tabViewStyle(.sidebarAdaptable)
         .accessibilityIdentifier("revamped.root")
-        .tabViewBottomAccessory(isEnabled: model.currentTrack != nil) {
+        .tabViewBottomAccessory(isEnabled: queueContext != nil && model.currentTrack != nil) {
             MiniPlayer(model: model, showsPlayer: $showsPlayer)
         }
-        .disabled(model.requiresProfileSelection && !model.isUsingDeviceLibrary)
-        .sheet(isPresented: $showsPlayer, onDismiss: presentProfileAfterSheet) { PlayerView(model: model) }
-        .sheet(item: queueSheetBinding, onDismiss: presentProfileAfterSheet) { request in
+        .sheet(isPresented: $showsPlayer, onDismiss: sheetDismissed) {
+            if model.canUseSelectedLibrary { PlayerView(model: model) }
+        }
+        .sheet(item: queueSheetBinding, onDismiss: sheetDismissed) { request in
             RootQueueSheet(model: model, request: request)
                 .id(request.id)
         }
-        .sheet(isPresented: $showsSettings, onDismiss: switchProfileIfRequested) {
-            SettingsView(model: model) {
-                switchesProfileAfterSettings = true
-                showsSettings = false
-            }
+        // The settings stack owns the service flow. Only music views follow library identity.
+        .sheet(item: $settings, onDismiss: sheetDismissed) { entry in
+            SettingsView(model: model, entry: entry)
         }
-        .fullScreenCover(isPresented: Binding(get: {
-            model.requiresProfileSelection && !model.isUsingDeviceLibrary && profilePresentationReady
-        }, set: { _ in })) {
-            HomeProfileView(model: model).interactiveDismissDisabled()
-        }
-        .tint(Prism.azure)
+        .tint(Prism.actionTint)
         .environment(\.prismPalette, model.ambientPalette)
         .preferredColorScheme(model.appearance == "dark" ? .dark : model.appearance == "light" ? .light : nil)
         .defaultAppStorage(interfaceDefaults ?? InterfacePreferences.store(isDesignStudy: model.isDesignStudy))
-        .onChange(of: model.authURL) { _, url in
-            if let url { openURL(url) }
+        .environment(window)
+        .onAppear { updateWindow() }
+        .onChange(of: scenePhase) { _, _ in updateWindow() }
+        .onChange(of: covered) { _, _ in updateWindow() }
+        .onOpenURL { url in model.navigation.receive(url, in: window) }
+        .onDisappear {
+            model.navigation.close(window)
+            if let ticket = model.signInTicket { model.cancelSignIn(ticket, in: window.id) }
         }
-        .onChange(of: model.requestedDestination, initial: true) { _, requested in
-            destination = MusicDestination(rawValue: requested) ?? .listen
-        }
-        .onChange(of: destination) { _, destination in
-            model.requestedDestination = destination.rawValue
-        }
-        .onChange(of: showsSettings || showsPlayer || queuePresentation != nil) { _, presented in
+        .onChange(of: settings != nil || showsPlayer || queuePresentation != nil) { _, presented in
             if presented { rootSheetIsPresented = true }
         }
-        .onChange(of: showsSettings || showsPlayer) { _, presented in
+        .onChange(of: settings != nil || showsPlayer) { _, presented in
             if presented { queuePresentation = nil }
         }
         .onChange(of: model.libraryPresentationID) { _, _ in
-            showsSettings = false
             showsPlayer = false
             queuePresentation = nil
-            switchesProfileAfterSettings = false
-            rootSheetIsPresented = false
-            profilePresentationReady = model.requiresProfileSelection && !model.isUsingDeviceLibrary
         }
-        .onChange(of: model.requiresProfileSelection && !model.isUsingDeviceLibrary, initial: true) { _, required in
-            if required && (rootSheetIsPresented || showsSettings || showsPlayer || queuePresentation != nil) {
-                profilePresentationReady = false
-                showsSettings = false
+        .onChange(of: model.canUseSelectedLibrary) { _, canUseLibrary in
+            if !canUseLibrary {
                 showsPlayer = false
                 queuePresentation = nil
-            } else {
-                profilePresentationReady = required
             }
         }
         .onChange(of: model.deviceCollection.librarySessionID) { _, _ in
@@ -107,7 +105,7 @@ struct RootView: View {
                 queuePresentation = nil
             }
         }
-        .task(id: model.currentTrack?.id) {
+        .task(id: model.playback.currentEntry) {
             if let track = model.currentTrack { await model.selectArtwork(for: track) }
         }
     }
@@ -115,7 +113,7 @@ struct RootView: View {
     private var queueSheetBinding: Binding<RootQueuePresentation?> {
         let expectedID = queuePresentation?.id
         return Binding {
-            guard !showsSettings, !showsPlayer,
+            guard settings == nil, !showsPlayer,
                   let request = queuePresentation, request.context.isCurrent(model) else { return nil }
             return request
         } set: { value in
@@ -126,25 +124,15 @@ struct RootView: View {
 
     private func presentQueue(_ context: RootQueueContext) {
         guard context.isCurrent(model), model.canUseSelectedLibrary,
-              !showsSettings, !showsPlayer, !rootSheetIsPresented,
+              settings == nil, !showsPlayer, !rootSheetIsPresented,
               queuePresentation == nil else { return }
-        profilePresentationReady = false
         rootSheetIsPresented = true
         queuePresentation = RootQueuePresentation(context: context)
     }
 
-    private func switchProfileIfRequested() {
+    private func sheetDismissed() {
+        guard settings == nil, !showsPlayer, queuePresentation == nil else { return }
         rootSheetIsPresented = false
-        guard switchesProfileAfterSettings else { presentProfileAfterSheet(); return }
-        switchesProfileAfterSettings = false
-        Task { await model.beginHomeProfileSelection() }
-    }
-
-    private func presentProfileAfterSheet() {
-        guard !showsSettings, !showsPlayer,
-              queuePresentation?.context.isCurrent(model) != true else { return }
-        rootSheetIsPresented = false
-        profilePresentationReady = model.requiresProfileSelection && !model.isUsingDeviceLibrary
     }
 }
 
@@ -160,6 +148,13 @@ struct StudyModeBanner: View {
                 .frame(maxWidth: .infinity)
                 .background(.bar)
                 .accessibilityIdentifier("design.study.banner")
+        } else if model.isSignedOutStudy {
+            Text("Signed-out study · isolated library")
+                .font(.caption.weight(.semibold))
+                .padding(.vertical, 6)
+                .frame(maxWidth: .infinity)
+                .background(.bar)
+                .accessibilityIdentifier("signedout.study.banner")
         }
         #else
         EmptyView()
@@ -167,42 +162,91 @@ struct StudyModeBanner: View {
     }
 }
 
-private enum MusicDestination: String, Hashable {
-    case listen, library, playlists, downloads, search
+extension MusicDestination {
+    var symbol: String {
+        switch self {
+        case .listen: "waveform"
+        case .library: "square.stack"
+        case .playlists: "music.note.list"
+        case .downloads: "arrow.down.circle"
+        case .search: "magnifyingglass"
+        }
+    }
+
+    var title: LocalizedStringKey {
+        switch self {
+        case .listen: "Listen"
+        case .library: "Library"
+        case .playlists: "Playlists"
+        case .downloads: "Downloads"
+        case .search: "Search"
+        }
+    }
 }
 
 private struct DestinationNavigation<Content: View>: View {
     let model: AppModel
-    let title: LocalizedStringKey
-    @Binding var showsSettings: Bool
+    let destination: MusicDestination
+    @Binding var settings: SettingsEntry?
     let queueContext: RootQueueContext?
     let openQueue: (RootQueueContext) -> Void
     @ViewBuilder let content: () -> Content
 
     var body: some View {
         NavigationStack {
-            content()
-                .safeAreaInset(edge: .top, spacing: 0) { StudyModeBanner(model: model) }
-                .background { PrismBackground() }
-                .navigationTitle(title)
-                .toolbar {
+            Group {
+                if model.isLoadingDeviceLibrary {
+                    ProgressView("Opening your device library…")
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .accessibilityIdentifier("\(destination.rawValue).device.loading")
+                } else if model.isDesignStudy && model.accountID == nil {
+                    if let error = model.error {
+                        StatusMessage(title: error)
+                    } else {
+                        ProgressView("Preparing design study…")
+                    }
+                } else if needsLibrary {
+                    MusicStartView(model: model, destination: destination) {
+                        settings = .connectedServices
+                    }
+                } else {
+                    content()
+                }
+            }
+            .safeAreaInset(edge: .top, spacing: 0) { StudyModeBanner(model: model) }
+            .background { PrismBackground() }
+            .navigationTitle(destination.title)
+            .toolbar {
+                if let queueContext {
                     ToolbarItem(placement: .topBarTrailing) {
                         Button("Up Next", systemImage: "list.bullet") {
-                            guard let queueContext, queueContext.isCurrent(model) else { return }
+                            guard queueContext.isCurrent(model) else { return }
                             openQueue(queueContext)
                         }
-                        .disabled(queueContext == nil)
                         .accessibilityIdentifier("queue.open.global")
                     }
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button("Account and settings", systemImage: "person.crop.circle") {
-                            showsSettings = true
-                        }
-                        .accessibilityIdentifier("settings.open")
-                    }
                 }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Settings", systemImage: "gearshape") {
+                        settings = .main
+                    }
+                    .accessibilityIdentifier("settings.open")
+                }
+            }
         }
         .id(model.libraryPresentationID)
+    }
+
+    /// A retained authorization never grants access to a protected person's music.
+    /// Downloads and local playlists can still be useful before choosing a remote library.
+    private var needsLibrary: Bool {
+        if model.isUsingDeviceLibrary { return destination == .downloads }
+        if model.requiresProfileSelection || model.accountID == nil { return true }
+        switch destination {
+        case .listen, .library: return model.selectedLibrary == nil
+        case .search: return model.selectedLibrary == nil && model.offlineTracks.isEmpty
+        case .playlists, .downloads: return false
+        }
     }
 }
 

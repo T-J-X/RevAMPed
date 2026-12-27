@@ -1,5 +1,24 @@
 # RevAMPed — production polish coordination queue
 
+## Current cloud board · 27 December 2026
+
+**Private canonical source** is `T-J-X/RevAMPed:main`. The verified recovery head is `a759ed2b3982769c7c564c2ddea07e8eef76a6b0`. Review branch `codex/revamped-apple-listening-20261226` is isolated in cloud. At handoff re-read the verified head, branches and reviews. Reconcile any movement before applying a candidate. Record exact parent, patch, tree and run receipts in the [private handoff](cloud/RELEASE_REVIEW.md). Only the owner signs. Continue independent work while signing or native tests are pending.
+
+The lead writes this board. Reserve specific paths per wave. Finished assignments return to the lead. A historical ACTIVE entry or worker name below creates no new lease. Use the [current agent contract](../AGENTS.md), [tools](TOOLCHAIN_BASELINE.md) and [cloud checks](cloud/README.md).
+
+| Area and owner | Source and bounded next check |
+| --- | --- |
+| C01 integration and shared core | `packages/`, `apps/shared/`, root manifest, `contracts/`, Xcode membership and aggregate runs. The manual pair now follows the live queue through a split, pause, skip and a repeated track. Exercise discontinuity, late replacement and source failure before enabling any native output change. Keep the existing decoder and controller. |
+| iPhone and iPad | `apps/ios/`. Recheck the active tab, Connected Services sheet, cold App Intent, second window and delayed library selection. Reorder repeated occurrences and verify explicit resume after failed audio preparation. |
+| CarPlay | `apps/ios/Integrations/` under a separate lease. Exercise saved playback, scope loss and old row actions on the shared queue. Native entitlement and physical output stay open. |
+| Mac | `apps/macos/`. Replay the keyboard and queue recovery controls. Verify route suspension before attachment and during seek, toolbar contrast, EQ title bar and simultaneous native windows. |
+| C25 Android and C26 Windows | Independent `apps/android/` and `apps/windows/` checks. Match fresh source identity through direct play, refusal, retry and renewal. Retain separate build input hashes. Verify the native launchers and credential stores in an approved environment. |
+| Design, QA and release | Read-only C28–C31 transport, scene, contrast and Plex decision review. C32 platform guidance. C33 finite pair review, C34 README, C35 source and edition checks and C36 codec receipts and seek precision. Replay the independent regressions and check all platform inputs with C27 [source validation](cloud/RELEASE_REVIEW.md). Keep native acceptance separate. |
+
+The [service contract](cloud/CONNECTED_SERVICES.md) limits playback to authorized content. Streaming approval cannot authorize downloads. Real Plex Home, provider-granted downloads, native hardware, SDKs and provisioning remain open. Preserve [codec failures](cloud/CODECS.md) and the original native test-compilation stop. Check the [design journeys](cloud/DESIGN_REVIEW.md) through the actual app before release.
+
+## Historical assignments and evidence · September and October 2026
+
 Prepared 2026-09-30. This is the authoritative current assignment/lease registry for the production-polish effort. The [full handover](PRODUCTION_POLISH_HANDOVER.md) defines scope and evidence. Older [work packets](WORK_PACKETS.md) and [Mac/iOS mailbox](MACOS_COORDINATION.md) retain legacy ownership and contract context to reconcile; do not discard their work.
 
 ## Role and tool state
@@ -1802,3 +1821,22 @@ Owner `/root/protected_plex_download_chain`, Sol6.1Ultra/FastUNEXPOSED. Header02
 - Root decoder expression correction04 different1f3ef643 Source PASS/inverse/8194 Float values identical; current73 immutablecut04 e80f686d preservesother72. Actual focused04 ACTIVE after all77bindings rehash; generated WAV/nativeReader/closedcustom ranges only, no output/nativeGUI/physical claim. Previousfocused03 compilerFAILED preserved.
 
 - Root focused04 CLOSED1 FAILED0.430s before compiler due missing job tmp directory (Root preparation error, couldNotFindTmpDir);77bindings held/log44330b63/995B/directleader2478 reaped/groupgone/handlers/no signals. Original retained. Successor focused05 same73cut04/source/call/bounds now creates owned tmp/module-cache/cache directories before invocation, no Sourcechanges; actual focused05 ACTIVE.
+
+## Apple continuation · 26 December 2026
+
+C01 resumed in the existing private cloud workspace. The former iOS, macOS, CarPlay, design, codec, discovery and independent review work is quiescent. C01 is the sole integrator for the Apple hosts, their shared packages, Xcode membership, contracts, fixtures, evidence and verification scripts in this branch. See [the scope and evidence](cloud/README.md) for dependencies, changed behavior and remaining gates. Preserve the existing controller, the original art and the separate provider boundaries. No private library, device account, dependency service login or paid compute is needed for this wave.
+
+The curated transport tree matched all 464 entries in the import manifest. The separate checkpoint matched the hashes of all 1,605 files in the retained Drive input before comparing the changes. Retain the owner's repository framing and omit archived handoff copies, upstream skill mirrors and machine configuration. This review branch targets Apple. Android and Windows studies remain in their separate cloud checkpoint. Signing and publication are outside this assignment.
+
+
+### C01 · server selection and queue recovery
+
+Private GitHub access restored. The signed main revision `a759ed2b3982769c7c564c2ddea07e8eef76a6b0` has tree `310673653a831870d1bc3a1471d1aed20ea21520`. No open review or other branch was visible at inspection. The local review branch uses this signed parent and no remote ref changes. Frozen 65 is the input for C18d Mac, C05c phone command and C12b accessibility reviews. All three are read-only, with separate private evidence folders. C01 owns any fixes. Focus on preserving a valid queue across failed writes, selecting a server without carrying a different library's state and keeping each Mac window's actions scoped.
+
+### C01 · Apple controls, personal library and playback review
+
+C01 owns shared source and the integration branch. C05c independently reproduced iOS transport, restoration and obsolete button failures on frozen 65. C05d contributed an isolated, simulated-session replay. C12b reviewed Apple interactions and C12c guarded the iPad editor and picker. C18d reported Mac queue and window failures. C06i addressed these in the Mac host and supplied its controls replay. C21 checked the provider boundary. C22 independently tested impulses across the split and found an overly permissive decoder evidence check. No agent changed a remote ref.
+
+Retain the 65 runner failure. It looked in the wrong directory for a large-library fixture. After correction, the portable journeys ran against the same build products. Subsequent targeted replays covered 180 queue assertions, 78 iOS transport assertions, 17 Mac personal-playlist tests and 11 Mac control tests. These use fixture services and simulated output. They do not qualify audio hardware, OS command delivery or native UI.
+
+The marked PCM split is additional to the original silence and skip cases. It runs the incoming frames while the outgoing source's release callback remains suspended. The decoder check now rejects a reversed measurement assertion. Test the complete integrated tree from a clean export before signing. Native schemes, live authorized Plex qualification, audio output and CarPlay remain open.

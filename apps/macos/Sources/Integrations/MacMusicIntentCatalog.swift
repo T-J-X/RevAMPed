@@ -44,6 +44,9 @@ struct MacMusicIntentCatalog: Sendable {
     let libraryID: DeviceLibraryID
     let playlistSessionID: UUID
     let songs: [Song]
+    private let searchableTracks: [String: Track]
+    private let inspected: [MediaID: AudioQuality]
+    private let excludedTitles: Set<MediaID>
     let albums: [Album]
     let playlists: [Playlist]
     let canSetEqualizer: Bool
@@ -75,7 +78,7 @@ struct MacMusicIntentCatalog: Sendable {
         }.sorted { titlePrecedes($0.title, $0.id, $1.title, $1.id) }
         let albums = try Dictionary(grouping: tracks, by: { $0.albumID ?? $0.id }).map { identity, members in
             try Task.checkCancellation()
-            let ordered = members.sorted(by: albumPrecedes)
+            let ordered = members.sorted(by: MacAlbum.precedes)
             let first = ordered[0]
             return Album(id: "album-v1:" + mediaID(identity), title: first.album,
                          artist: first.artist, year: first.year, tracks: ordered)
@@ -84,16 +87,13 @@ struct MacMusicIntentCatalog: Sendable {
             .sorted { titlePrecedes($0.title, $0.id, $1.title, $1.id) }
         try Task.checkCancellation()
         return .init(contextID: contextID, libraryID: libraryID, playlistSessionID: playlistSessionID,
-                     songs: songs, albums: albums, playlists: choices, canSetEqualizer: canSetEqualizer)
+                     songs: songs, searchableTracks: Dictionary(uniqueKeysWithValues: tracks.map { (mediaID($0.id), $0) }),
+                     inspected: Dictionary(uniqueKeysWithValues: visible.map { ($0.id.mediaID, $0.sourceFormat) }),
+                     excludedTitles: Set(visible.compactMap { $0.metadata.title == nil ? $0.id.mediaID : nil }),
+                     albums: albums, playlists: choices, canSetEqualizer: canSetEqualizer)
     }
 
-    static func mediaID(_ id: MediaID) -> String {
-        let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
-        // MediaID contains only strings; encoding failure produces no eligible identifier.
-        guard let data = try? encoder.encode(id) else { return "" }
-        return data.base64EncodedString().replacingOccurrences(of: "+", with: "-")
-            .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
-    }
+    static func mediaID(_ id: MediaID) -> String { MacMusicIdentity.mediaID(id) }
 
     static func playlistID(_ id: DevicePlaylistID) -> String {
         "device-playlist-v1:" + id.libraryID.rawValue.uuidString.lowercased() + ":" + id.rawValue.uuidString.lowercased()
@@ -115,19 +115,51 @@ struct MacMusicIntentCatalog: Sendable {
         return identifiers.compactMap { index[$0] }
     }
 
+    struct SearchMatches: Sendable {
+        var albums: [Album] = []
+        var playlists: [Playlist] = []
+    }
+
+    /// Respect the keyboard selection across a refresh only when that item
+    /// still satisfies the same query. Keep the native result caps.
+    @concurrent func commandMatches(_ query: MusicSearchQuery, albumIDs: Set<MediaID>,
+                                    selectedAlbum: String?, selectedPlaylist: String?) async -> SearchMatches {
+        var output = SearchMatches()
+        guard !query.isTooLong, !query.isEmpty else { return output }
+        for album in albums {
+            if Task.isCancelled { return .init() }
+            guard let first = album.tracks.first, albumIDs.contains(first.albumID ?? first.id) else { continue }
+            if output.albums.count < 50 || album.id == selectedAlbum { output.albums.append(album) }
+            if output.albums.count >= 50, selectedAlbum == nil { break }
+        }
+        for playlist in playlists {
+            if Task.isCancelled { return .init() }
+            guard query.matches(playlistTitle: playlist.title) else { continue }
+            if output.playlists.count < 50 || playlist.id == selectedPlaylist { output.playlists.append(playlist) }
+            if output.playlists.count >= 50, selectedPlaylist == nil { break }
+        }
+        return output
+    }
+
     func matchingSongs(_ string: String) -> [Song] {
-        let query = string.trimmingCharacters(in: .whitespacesAndNewlines)
-        return Array(songs.lazy.filter { query.isEmpty || $0.title.localizedStandardContains(query) ||
-            $0.artist.localizedStandardContains(query) || $0.album.localizedStandardContains(query) }.prefix(query.isEmpty ? 20 : 50))
+        let query = MusicSearchQuery(string)
+        guard !query.isTooLong else { return [] }
+        return Array(songs.lazy.filter { song in
+            guard let track = searchableTracks[song.id] else { return false }
+            return query.matches(track, quality: inspected[track.id], excludingDisplayTitle: excludedTitles.contains(track.id))
+        }.prefix(query.isEmpty ? 20 : 50))
     }
     func matchingAlbums(_ string: String) -> [Album] {
-        let query = string.trimmingCharacters(in: .whitespacesAndNewlines)
-        return Array(albums.lazy.filter { query.isEmpty || $0.title.localizedStandardContains(query) ||
-            $0.artist.localizedStandardContains(query) }.prefix(query.isEmpty ? 20 : 50))
+        let query = MusicSearchQuery(string)
+        guard !query.isTooLong else { return [] }
+        return Array(albums.lazy.filter { album in
+            album.tracks.contains { query.matches($0, quality: inspected[$0.id], excludingDisplayTitle: excludedTitles.contains($0.id)) }
+        }.prefix(query.isEmpty ? 20 : 50))
     }
     func matchingPlaylists(_ string: String) -> [Playlist] {
-        let query = string.trimmingCharacters(in: .whitespacesAndNewlines)
-        return Array(playlists.lazy.filter { query.isEmpty || $0.title.localizedStandardContains(query) }.prefix(query.isEmpty ? 20 : 50))
+        let query = MusicSearchQuery(string)
+        guard !query.isTooLong else { return [] }
+        return Array(playlists.lazy.filter { query.matches(playlistTitle: $0.title) }.prefix(query.isEmpty ? 20 : 50))
     }
 
     /// Resolves all requested rows against a genuine current registry before queue mutation.
@@ -166,13 +198,6 @@ struct MacMusicIntentCatalog: Sendable {
         var settings = current; settings.enabled = enabled; return settings
     }
 
-    private static func albumPrecedes(_ first: Track, _ second: Track) -> Bool {
-        let firstDisc = first.discNumber ?? .max, secondDisc = second.discNumber ?? .max
-        if firstDisc != secondDisc { return firstDisc < secondDisc }
-        let firstTrack = first.trackNumber ?? .max, secondTrack = second.trackNumber ?? .max
-        if firstTrack != secondTrack { return firstTrack < secondTrack }
-        return titlePrecedes(first.title, mediaID(first.id), second.title, mediaID(second.id))
-    }
     private static func titlePrecedes(_ first: String, _ firstID: String, _ second: String, _ secondID: String) -> Bool {
         let comparison = first.localizedStandardCompare(second)
         return comparison == .orderedSame ? firstID < secondID : comparison == .orderedAscending

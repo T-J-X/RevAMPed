@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 import RevAMPedDomain
 import Testing
 @testable import PlaybackKit
@@ -110,7 +113,7 @@ struct AuthorizedMediaLoaderTests {
             rangeReply(offset: 4, total: 12, tag: "\"later\"", bytes: [5, 6, 7, 8]),
             rangeReply(offset: 8, total: 12, tag: "\"later\"", bytes: [9, 10, 11, 12])
         ])
-        let loader = try fixtureLoader { request, limit in try await transport.send(request, limit: limit) }
+        let loader = try fixtureLoader(policy: .reportUnverified) { request, limit in try await transport.send(request, limit: limit) }
         defer { loader.cancel() }
         let sink = RangeSink()
         for offset in [Int64(0), 4, 8] {
@@ -305,9 +308,10 @@ struct AuthorizedMediaLoaderTests {
         }
     }
 
-    private func fixtureLoader(_ transport: @escaping MediaRangeTransport) throws -> AuthorizedMediaLoader {
+    private func fixtureLoader(policy: AuthorizedMediaLoader.ValidatorPolicy = .requireStrong,
+                               _ transport: @escaping MediaRangeTransport) throws -> AuthorizedMediaLoader {
         // Deliberately synthetic non-credential header; there is never a default transport send.
-        try AuthorizedMediaLoader(authorization: .init(url: URL(string: "https://range-fixture.invalid/original")!, headers: ["X-RevAMPed-Fixture": "finite-only", "If-Range": "untrusted-caller-value"]), transport: transport)
+        try AuthorizedMediaLoader(authorization: .init(url: URL(string: "https://range-fixture.invalid/original")!, headers: ["X-RevAMPed-Fixture": "finite-only", "If-Range": "untrusted-caller-value"]), transport: transport, validatorPolicy: policy)
     }
 
     private func attempt(_ loader: AuthorizedMediaLoader, sink: RangeSink, offset: Int64 = 0, count: Int64 = 4,
@@ -453,5 +457,71 @@ private enum UnsafeMediaURL: CaseIterable, Sendable {
         case .userInfo: URL(string: "https://fixture-user@range-fixture.invalid/original")!
         case .fragment: URL(string: "https://range-fixture.invalid/original#fragment")!
         }
+    }
+}
+
+extension AuthorizedMediaLoaderTests {
+    @Test func allDataToEndNeverAddsASentinelLength() throws {
+        let unknown = try MediaRequestWindow.upperBound(offset: 5, requestedLength: .max, allToEnd: true, knownLength: nil)
+        #expect(unknown == Int64.max)
+        let known = try MediaRequestWindow.upperBound(offset: 5, requestedLength: .max, allToEnd: true, knownLength: 64)
+        #expect(known == 64)
+        let atEnd = try MediaRequestWindow.upperBound(offset: 64, requestedLength: 0, allToEnd: true, knownLength: 64)
+        #expect(atEnd == 64)
+        #expect(throws: MusicError.invalidResponse) {
+            _ = try MediaRequestWindow.upperBound(offset: 5, requestedLength: .max, allToEnd: false, knownLength: 64)
+        }
+        #expect(throws: MusicError.invalidResponse) {
+            _ = try MediaRequestWindow.upperBound(offset: 65, requestedLength: 5, allToEnd: true, knownLength: 64)
+        }
+    }
+
+    @Test(arguments: UnverifiedTag.allCases)
+    private func defaultPlayerCannotPublishAnUnversionedRange(_ tag: UnverifiedTag) async throws {
+        let replies = ScriptedRangeReplies([rangeReply(offset: 0, total: 8, tag: tag.value, bytes: [0, 1, 2, 3])])
+        let loader = try fixtureLoader { request, limit in try await replies.send(request, limit: limit) }
+        defer { loader.cancel() }
+        let sink = RangeSink()
+        #expect(await attempt(loader, sink: sink) == .failure(.invalidResponse))
+        #expect(loader.rangeConsistency == .notStarted)
+        #expect(sink.deliveries.isEmpty)
+    }
+
+    @Test(arguments: [401, 403, 498])
+    func rejectionRetiresInflightAndSubsequentDeliveryOnThisAuthorization(_ status: Int) async throws {
+        let first = HeldRangeReply()
+        let replies = ScriptedRangeReplies([
+            .init(statusCode: status, contentRange: nil, entityTag: nil, mimeType: nil, data: Data()),
+            rangeReply(offset: 4, total: 8, tag: "\"old\"", bytes: [5, 6, 7, 8])
+        ])
+        let loader = try fixtureLoader { request, limit in
+            if request.value(forHTTPHeaderField: "Range") == "bytes=0-3" {
+                return try await first.send(request, limit: limit)
+            }
+            return try await replies.send(request, limit: limit)
+        }
+        defer { loader.cancel() }
+        let sink = RangeSink()
+        let initial = Task { await attempt(loader, sink: sink) }
+        await first.waitUntilHeld()
+        let denial: MusicError = status == 403 ? .forbidden : .authenticationRequired
+        #expect(await attempt(loader, sink: sink, offset: 4) == .failure(denial))
+        try await first.respond(rangeReply(offset: 0, total: 8, tag: "\"old\"", bytes: [1, 2, 3, 4]))
+        #expect(await initial.value == .failure(denial))
+        #expect(await attempt(loader, sink: sink, offset: 4) == .failure(denial))
+        #expect(await replies.requests.count == 1)
+        #expect(sink.deliveries.isEmpty && loader.rangeConsistency == .notStarted)
+    }
+
+    @Test(arguments: ["gzip", "br", "identity, deflate", ""])
+    func aTransformedRangeCannotBeInterpretedAsSourceBytes(_ encoding: String) async throws {
+        var response = rangeReply(offset: 0, total: 4, tag: "\"same\"", bytes: [1, 2, 3, 4])
+        response.contentEncoding = encoding
+        let replies = ScriptedRangeReplies([response])
+        let loader = try fixtureLoader { request, limit in try await replies.send(request, limit: limit) }
+        defer { loader.cancel() }
+        let sink = RangeSink()
+        #expect(await attempt(loader, sink: sink) == .failure(.invalidResponse))
+        #expect(sink.deliveries.isEmpty && loader.rangeConsistency == .notStarted)
     }
 }

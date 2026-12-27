@@ -1,20 +1,242 @@
+import Foundation
 import XCTest
 
 final class NavigationTests: XCTestCase {
+    private enum FixtureFailure: Error { case unverifiedStudy }
+
     @MainActor
     func testUnauthenticatedDestinationsRemainReachable() throws {
-        let app = XCUIApplication()
-        app.launch()
-        XCTAssertTrue(app.buttons["plex.connect"].waitForExistence(timeout: 15))
-        for title in ["Library", "Playlists", "Downloads", "Listen"] {
-            let tab = app.tabBars.buttons[title]
+        let app = try signedOutApp()
+        for title in ["Listen", "Library", "Playlists", "Downloads", "Search", "Listen"] {
+            let nativeTab = app.tabBars.buttons[title].firstMatch
+            let tab = nativeTab.exists ? nativeTab : app.buttons[title].firstMatch
             XCTAssertTrue(tab.waitForExistence(timeout: 5), "Missing native destination: \(title)")
+            guard tab.isHittable else { return XCTFail("Inaccessible tab: \(title)") }
             tab.tap()
-            XCTAssertTrue(tab.isSelected, "Destination did not stay selected: \(title)")
+            let screen = app.staticTexts["music.start.\(title.lowercased())"]
+            XCTAssertTrue(screen.waitForExistence(timeout: 5), "Missing empty state: \(title)")
+            XCTAssertTrue(app.buttons["settings.open"].isEnabled)
+            assertNoAccountControls(in: app)
         }
-        XCTAssertTrue(app.buttons["plex.connect"].exists)
         XCTAssertFalse(app.staticTexts["Secure account storage is unavailable."].exists)
         capture("01-onboarding", app: app)
+
+        app.buttons["settings.open"].tap()
+        let link = app.descendants(matching: .any)["settings.services"].firstMatch
+        XCTAssertTrue(link.waitForExistence(timeout: 5))
+        assertNoAccountControls(in: app)
+        link.tap()
+        XCTAssertTrue(app.navigationBars["Connected Services"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["plex.connect"].isHittable)
+        XCTAssertTrue(app.descendants(matching: .any)["plex.disconnected"].firstMatch.exists)
+        XCTAssertFalse(app.buttons["plex.disconnect"].exists)
+        // This isolated DEBUG model rejects sign-in before any browser or service request.
+        app.buttons["plex.connect"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["services.error"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["plex.connect"].label.contains("Reconnect"))
+        XCTAssertFalse(app.buttons["plex.openBrowser"].exists)
+        recordControls("services-recovery", app: app, identifiers: ["services.error", "plex.connect", "plex.openBrowser"])
+        app.buttons["services.done"].tap()
+        XCTAssertTrue(app.buttons["music.start.services"].waitForExistence(timeout: 5))
+        assertNoAccountControls(in: app)
+    }
+
+    @MainActor
+    func testConnectedServicesShortcutKeepsSettingsOpenAcrossLibraryChanges() throws {
+        let app = try signedOutApp()
+        let shortcut = app.buttons["music.start.services"]
+        XCTAssertTrue(shortcut.waitForExistence(timeout: 5))
+        reveal(shortcut, in: app)
+        shortcut.tap()
+        XCTAssertTrue(app.navigationBars["Connected Services"].waitForExistence(timeout: 5))
+        let select = app.buttons["services.device.select"]
+        reveal(select, in: app)
+        XCTAssertTrue(select.isHittable)
+        select.tap()
+        let selected = app.descendants(matching: .any)["services.device.active"].firstMatch
+        XCTAssertTrue(selected.waitForExistence(timeout: 10), "Selecting the device library must leave Settings open.")
+        XCTAssertTrue(app.buttons["services.done"].isHittable)
+        app.buttons["services.done"].tap()
+        let hero = app.descendants(matching: .any)["library.device.hero"].firstMatch
+        XCTAssertTrue(hero.waitForExistence(timeout: 10), "The native device library should be ready.")
+        assertNoAccountControls(in: app)
+        XCTAssertTrue(app.buttons["library.device.import.add"].exists)
+    }
+
+    @MainActor
+    func testConnectionChecksCanBeReviewedWithoutStartingSignIn() throws {
+        let app = try signedOutApp()
+        let link = app.buttons["music.start.services"]
+        XCTAssertTrue(link.waitForExistence(timeout: 5))
+        reveal(link, in: app)
+        link.tap()
+        XCTAssertTrue(app.navigationBars["Connected Services"].waitForExistence(timeout: 5))
+        let checks = app.descendants(matching: .any)["services.checks"].firstMatch
+        reveal(checks, in: app)
+        XCTAssertTrue(checks.isHittable)
+        checks.tap()
+        let empty = app.staticTexts["services.checks.empty"]
+        XCTAssertTrue(empty.waitForExistence(timeout: 5))
+        let refresh = app.buttons["services.checks.refresh"]
+        reveal(refresh, in: app)
+        XCTAssertTrue(refresh.isHittable)
+        refresh.tap()
+        XCTAssertTrue(empty.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["services.checks.clear"].exists)
+        XCTAssertFalse(app.buttons["plex.openBrowser"].exists)
+        app.buttons["services.done"].tap()
+        XCTAssertTrue(link.waitForExistence(timeout: 5))
+        assertNoAccountControls(in: app)
+    }
+
+    @MainActor
+    func testArtworkSettingsStayIndependentAndSurviveReopeningTheSheet() throws {
+        let app = try signedOutApp()
+        let open = app.buttons["settings.open"]
+        let done = app.buttons["settings.done"]
+        let colours = app.switches["settings.appearance.colors"].firstMatch
+        let animation = app.switches["settings.appearance.motion"].firstMatch
+        func check(_ toggle: XCUIElement, _ enabled: Bool) {
+            reveal(toggle, in: app)
+            XCTAssertTrue(toggle.isHittable)
+            let state = NSPredicate(format: "value == %@", enabled ? "1" : "0")
+            let changed = XCTNSPredicateExpectation(predicate: state, object: toggle)
+            XCTAssertEqual(XCTWaiter.wait(for: [changed], timeout: 3), .completed)
+        }
+
+        XCTAssertTrue(open.waitForExistence(timeout: 5))
+        open.tap()
+        XCTAssertTrue(done.waitForExistence(timeout: 5))
+        assertNoAccountControls(in: app)
+        check(colours, true)
+        check(animation, true)
+        colours.tap()
+        check(colours, false)
+        check(animation, true)
+        animation.tap()
+        check(animation, false)
+        done.tap()
+        XCTAssertTrue(done.waitForNonExistence(timeout: 5))
+        open.tap()
+        XCTAssertTrue(done.waitForExistence(timeout: 5))
+        check(colours, false)
+        check(animation, false)
+        colours.tap()
+        check(colours, true)
+        check(animation, false)
+        recordControls("appearance", app: app, identifiers: ["settings.appearance.colors", "settings.appearance.motion"])
+        done.tap()
+        XCTAssertTrue(app.buttons["music.start.services"].waitForExistence(timeout: 5))
+        assertNoAccountControls(in: app)
+    }
+
+    @MainActor
+    func testInlineMusicLabelsUseIndependentPreferencesAndPrivateDefaults() throws {
+        let app = try signedOutApp()
+        let open = app.buttons["settings.open"]
+        let done = app.buttons["settings.done"]
+        let controls = ["explicit", "quality", "codec"]
+        func assertLabels(_ expected: [Bool], changing: Bool = false) {
+            for (name, enabled) in zip(controls, expected) {
+                let control = app.switches["settings.labels.\(name)"].firstMatch
+                reveal(control, in: app)
+                XCTAssertTrue(control.isHittable)
+                XCTAssertEqual(control.value as? String, enabled ? "1" : "0")
+                if changing { control.tap() }
+            }
+        }
+        XCTAssertTrue(open.waitForExistence(timeout: 5))
+        open.tap()
+        XCTAssertTrue(done.waitForExistence(timeout: 5))
+        assertLabels([true, false, false], changing: true)
+        assertNoAccountControls(in: app)
+        done.tap()
+        XCTAssertTrue(done.waitForNonExistence(timeout: 5))
+        open.tap()
+        XCTAssertTrue(done.waitForExistence(timeout: 5))
+        assertLabels([false, true, true])
+        recordControls("labels", app: app, identifiers: controls.map { "settings.labels.\($0)" })
+        done.tap()
+        XCTAssertTrue(done.waitForNonExistence(timeout: 5))
+        assertNoAccountControls(in: app)
+    }
+
+    @MainActor
+    private func signedOutApp() throws -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments = ["--signed-out-study"]
+        app.launch()
+        guard app.staticTexts["signedout.study.banner"].waitForExistence(timeout: 15) else {
+            XCTFail("The isolated signed-out DEBUG configuration is required.")
+            throw FixtureFailure.unverifiedStudy
+        }
+        return app
+    }
+
+    @MainActor
+    private func assertNoAccountControls(in app: XCUIApplication) {
+        for identifier in ["plex.connect", "plex.switchProfile", "plex.openBrowser", "plex.disconnect",
+                           "home.profiles", "home.profiles.reload", "home.profile.pin", "home.profile.unlock",
+                           "home.profiles.signout", "plex.refresh", "plex.retryDisconnect", "services.error", "services.checks"] {
+            XCTAssertFalse(app.descendants(matching: .any)[identifier].firstMatch.exists,
+                           "Account controls belong only in Settings → Connected Services: \(identifier)")
+        }
+    }
+
+    @MainActor
+    private func requireDesignStudy(_ app: XCUIApplication) throws {
+        guard app.staticTexts["design.study.banner"].waitForExistence(timeout: 20) else {
+            XCTFail("Only synthetic study content can be used for these interactions and attachments.")
+            throw FixtureFailure.unverifiedStudy
+        }
+    }
+
+    @MainActor
+    func testListenInspectsAndQueuesTheDownloadedDailySelection() throws {
+        let app = try studyApp(destination: "listen")
+        XCTAssertTrue(app.buttons["player.open"].waitForExistence(timeout: 20))
+        let more = app.buttons["listen.daily.more"]
+        XCTAssertTrue(more.waitForExistence(timeout: 10))
+        reveal(more, in: app)
+        more.tap()
+        let why = app.buttons["Why these songs?"]
+        XCTAssertTrue(why.waitForExistence(timeout: 5))
+        why.tap()
+        let close = app.buttons["Close explanation"]
+        XCTAssertTrue(close.waitForExistence(timeout: 5))
+        reveal(close, in: app)
+        close.tap()
+        let toggle = app.switches["listen.daily.downloads"].firstMatch
+        reveal(toggle, in: app)
+        XCTAssertTrue(toggle.isHittable)
+        toggle.tap()
+
+        let card = app.buttons.matching(identifier: "listen.daily.song").firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 5))
+        XCTAssertFalse((card.value as? String ?? "").isEmpty, "Each pick needs a real reason.")
+        assertNoAccountControls(in: app)
+        recordControls("daily-offline", app: app, identifiers: ["listen.daily.more", "listen.daily.play",
+                                                               "listen.daily.downloads", "listen.daily.song"])
+        reveal(more, in: app, upwards: false)
+        more.tap()
+        XCTAssertTrue(app.buttons["Add to playlist"].waitForExistence(timeout: 5))
+        app.buttons["Add to playlist"].tap()
+        XCTAssertTrue(app.navigationBars["Add to playlist"].waitForExistence(timeout: 5))
+        let preview = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label CONTAINS %@", "Review 6 tracks in order")).firstMatch
+        XCTAssertTrue(preview.waitForExistence(timeout: 5), "Nine downloads minus three queued songs.")
+        app.navigationBars["Add to playlist"].buttons["Cancel"].tap()
+
+        let play = app.buttons["listen.daily.play"]
+        XCTAssertTrue(play.waitForExistence(timeout: 5))
+        play.tap()
+        XCTAssertTrue(app.buttons["Replace and play"].waitForExistence(timeout: 5))
+        app.buttons["Add to queue"].tap()
+        XCTAssertTrue(app.staticTexts["listen.daily.feedback"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["listen.daily.empty"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["listen.daily.song"].firstMatch.exists)
+        XCTAssertTrue(app.buttons["player.open"].exists)
+        recordControls("daily-queued", app: app, identifiers: ["listen.daily.feedback", "listen.daily.empty", "player.open"])
     }
 
     @MainActor
@@ -22,6 +244,7 @@ final class NavigationTests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["--design-study"]
         app.launch()
+        try requireDesignStudy(app)
         XCTAssertTrue(app.buttons["player.open"].waitForExistence(timeout: 20))
         XCTAssertTrue(app.staticTexts["design.study.banner"].exists)
         capture("02-listen", app: app)
@@ -59,6 +282,7 @@ final class NavigationTests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["--design-study", "--destination", "downloads", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
         app.launch()
+        try requireDesignStudy(app)
         let heading = app.staticTexts["offline.header"]
         XCTAssertTrue(heading.waitForExistence(timeout: 20))
         XCTAssertGreaterThan(heading.frame.height, 70, "This check requires the largest accessibility text category.")
@@ -87,6 +311,7 @@ final class NavigationTests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["--design-study"]
         app.launch()
+        try requireDesignStudy(app)
         XCTAssertTrue(app.buttons["player.open"].waitForExistence(timeout: 20))
         app.buttons["player.open"].tap()
         let open = app.buttons["visualizer.open"]
@@ -117,8 +342,30 @@ final class NavigationTests: XCTestCase {
     }
 
     @MainActor
+    func testSearchCombinesMetadataInsideDownloadedMusic() throws {
+        let app = try studyApp(destination: "search")
+        let downloaded = app.switches["search.downloadedOnly"]
+        XCTAssertTrue(downloaded.waitForExistence(timeout: 15))
+        downloaded.tap()
+        let search = app.searchFields.firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 10))
+        search.tap()
+        search.typeText("artist:“Study Ensemble 2” title:quiet year:2020-2026 genre:synthetic format:wav")
+        let selected = app.buttons["Play The shape of a quiet morning, Study Ensemble 2"]
+        XCTAssertTrue(selected.waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["Play The shape of a quiet morning, Study Ensemble 1"].exists)
+        XCTAssertFalse(app.buttons["Play First light, Study Ensemble 2"].exists)
+        capture("search-downloaded-fields", app: app)
+        selected.tap()
+        let transport = app.buttons["player.transport"]
+        XCTAssertTrue(transport.waitForExistence(timeout: 10))
+        let playing = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "Pause"), object: transport)
+        XCTAssertEqual(XCTWaiter.wait(for: [playing], timeout: 8), .completed)
+    }
+
+    @MainActor
     func testSongSearchKeepsWholeDownloadedAlbum() throws {
-        let app = studyApp(destination: "downloads")
+        let app = try studyApp(destination: "downloads")
         let search = app.searchFields.firstMatch
         XCTAssertTrue(search.waitForExistence(timeout: 15))
         search.tap()
@@ -138,8 +385,32 @@ final class NavigationTests: XCTestCase {
     }
 
     @MainActor
+    func testSongMixOpenedFromDownloadsCannotSwitchToStreaming() throws {
+        let app = try studyApp(destination: "downloads")
+        let tracks = app.buttons["Tracks"].firstMatch
+        XCTAssertTrue(tracks.waitForExistence(timeout: 15))
+        tracks.tap()
+        let actions = app.buttons["Actions for First light"].firstMatch
+        reveal(actions, in: app)
+        XCTAssertTrue(actions.isHittable)
+        actions.tap()
+        let mix = app.buttons["track.songMix"].firstMatch
+        XCTAssertTrue(mix.waitForExistence(timeout: 5))
+        mix.tap()
+        XCTAssertTrue(app.navigationBars["Song Mix"].waitForExistence(timeout: 5))
+        let retained = app.descendants(matching: .any)["song.mix.downloadedOnly"].firstMatch
+        XCTAssertTrue(retained.waitForExistence(timeout: 10))
+        XCTAssertFalse(app.switches["listen.daily.downloads"].exists)
+        XCTAssertTrue(app.buttons["listen.daily.song"].firstMatch.waitForExistence(timeout: 5))
+        assertNoAccountControls(in: app)
+        capture("song-mix-downloads", app: app)
+        app.buttons["song.mix.done"].tap()
+        XCTAssertTrue(app.navigationBars["Song Mix"].waitForNonExistence(timeout: 5))
+    }
+
+    @MainActor
     func testPlaylistCreationDuplicateChoicesAndCancel() throws {
-        let app = studyApp(destination: "downloads")
+        let app = try studyApp(destination: "downloads")
         let tracks = app.buttons["Tracks"].firstMatch
         XCTAssertTrue(tracks.waitForExistence(timeout: 15))
         tracks.tap()
@@ -201,7 +472,7 @@ final class NavigationTests: XCTestCase {
 
     @MainActor
     func testInlineVisualizerCompletesBothBuffersAndReturnsToArtwork() throws {
-        let app = studyApp(destination: "listen")
+        let app = try studyApp(destination: "listen")
         XCTAssertTrue(app.buttons["player.open"].waitForExistence(timeout: 15))
         app.buttons["player.open"].tap()
         let presentation = app.buttons["player.presentation"]
@@ -241,7 +512,7 @@ final class NavigationTests: XCTestCase {
 
     @MainActor
     func testEqualizerFaderDragAndSliderFallback() throws {
-        let app = studyApp(destination: "listen")
+        let app = try studyApp(destination: "listen")
         XCTAssertTrue(app.buttons["player.open"].waitForExistence(timeout: 15))
         app.buttons["player.open"].tap()
         let equalizer = app.buttons["Equalizer"]
@@ -286,11 +557,11 @@ final class NavigationTests: XCTestCase {
     }
 
     @MainActor
-    private func studyApp(destination: String) -> XCUIApplication {
+    private func studyApp(destination: String) throws -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["--design-study", "--destination", destination]
         app.launch()
-        XCTAssertTrue(app.staticTexts["design.study.banner"].waitForExistence(timeout: 20))
+        try requireDesignStudy(app)
         return app
     }
 
@@ -321,6 +592,25 @@ final class NavigationTests: XCTestCase {
             if upwards { scroller.swipeUp() }
             else { scroller.swipeDown() }
         }
+    }
+
+    /// Record a fixed allowlist of synthetic interaction states, never field values or listening data.
+    @MainActor
+    private func recordControls(_ phase: String, app: XCUIApplication, identifiers: [String]) {
+        let controls = identifiers.map { id -> [String: Any] in
+            let control = app.descendants(matching: .any)[id].firstMatch
+            let exists = control.exists
+            return ["id": id, "exists": exists, "enabled": exists && control.isEnabled,
+                    "hittable": exists && control.isHittable]
+        }
+        let report: [String: Any] = ["schema": 1, "phase": phase, "fixture": "synthetic", "controls": controls]
+        guard let data = try? JSONSerialization.data(withJSONObject: report, options: [.sortedKeys]) else {
+            return XCTFail("Could not serialize the study controls.")
+        }
+        let attachment = XCTAttachment(string: String(decoding: data, as: UTF8.self))
+        attachment.name = "\(phase).json"
+        attachment.lifetime = .keepAlways
+        add(attachment)
     }
 
     @MainActor

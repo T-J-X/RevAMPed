@@ -1,4 +1,6 @@
+#if canImport(AVFAudio)
 import AVFAudio
+#endif
 import Foundation
 import RevAMPedDomain
 import Testing
@@ -7,6 +9,40 @@ import Testing
 private func track(_ key: String, album: String = "album", number: Int? = nil, disc: Int? = 1) -> Track {
     Track(id: .init(account: "fixture", server: "fixture", library: "music", key: key), title: key, artist: "Synthetic fixture", album: album,
           albumID: .init(account: "fixture", server: "fixture", library: "music", key: album), duration: 30, discNumber: disc, trackNumber: number)
+}
+
+@Suite struct PlaybackPositionClockTests {
+    @Test(arguments: [8_000, 11_025, 12_000, 16_000, 22_050, 24_000, 32_000,
+                      44_100, 48_000, 64_000, 88_200, 96_000, 176_400, 192_000,
+                      352_800, 384_000, 705_600, 768_000])
+    func framePositionsRemainExactDuringLongListening(_ rate: Int) throws {
+        let scale = Int64(PlaybackPositionClock.scale)
+        #expect(scale.isMultiple(of: Int64(rate)))
+        for frame in [0, 1, 8_184, 8_190, 8_191, rate * 60 * 60 * 24 + 137] {
+            let ticks = try #require(PlaybackPositionClock.ticks(Double(frame) / Double(rate)))
+            #expect(ticks == Int64(frame) * (scale / Int64(rate)))
+        }
+    }
+
+    @Test func unsafePositionsNeverReachTheRestoredOrEditedQueue() {
+        let rows = [QueueEntry(track: track("A")), QueueEntry(track: track("A"))]
+        let overflow = Double(Int64.max) / Double(PlaybackPositionClock.scale)
+        let ordinary = 8_184 / 192_000.0
+        var queue = PlaybackQueue()
+        for value in [-1, .nan, .infinity, .greatestFiniteMagnitude, overflow.nextUp] {
+            let raw = QueueSnapshot(entries: rows, currentID: rows[1].id, position: value)
+            #expect(PlaybackPositionClock.ticks(value) == nil)
+            #expect(PlaybackQueue(snapshot: raw).snapshot.position == 0)
+            let restored = queue.restore(raw)
+            #expect(restored)
+            #expect(queue.snapshot.position == 0)
+            #expect(queue.current?.id == rows[1].id && queue.snapshot.entries == rows)
+            queue.setPosition(ordinary)
+            #expect(queue.snapshot.position == ordinary)
+            queue.setPosition(value)
+            #expect(queue.snapshot.position == 0)
+        }
+    }
 }
 
 @Test func duplicateOccurrencesSurviveReorderRemovalUndoAndPersistence() throws {
@@ -214,6 +250,7 @@ private func track(_ key: String, album: String = "album", number: Int? = nil, d
     }
 }
 
+#if canImport(AVFAudio)
 @Test @MainActor func staleResolutionCannotResurrectReplacedQueue() async {
     let playback = PlaybackController()
     let first = Task { await playback.play(tracks: [track("old")]) { _ in
@@ -262,6 +299,9 @@ private func track(_ key: String, album: String = "album", number: Int? = nil, d
 
 @Test @MainActor func sleepTimerStatusCancelsAndExpires() async {
     let playback = PlaybackController()
+    #expect(!playback.setSleepTimer(endOfTrack: true))
+    let entry = QueueEntry(track: track("timer"))
+    playback.restore(.init(entries: [entry], currentID: entry.id)) { _ in throw MusicError.unsupportedMedia }
     playback.setSleepTimer(endOfTrack: true)
     #expect(playback.isSleepTimerActive)
     #expect(playback.sleepTimerDescription == "At end of track")
@@ -322,3 +362,4 @@ private actor ResolutionCounter {
     #expect(samples[0][2400] == 0.25)
     #expect(samples[1][2399] == 0)
 }
+#endif

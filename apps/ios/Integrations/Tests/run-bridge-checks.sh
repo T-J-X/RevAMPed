@@ -105,14 +105,16 @@ try:
             raise RuntimeError("Cannot identify host build product directory for " + package)
         builds[package] = directories[0]
     objects = []
-    for package, target in [("LibraryStore", "RevAMPedDomain"), ("LibraryStore", "LibraryStore"),
+    for package, target in [("LibraryStore", "RevAMPedDomain"), ("LibraryStore", "PrismCore"),
+                            ("LibraryStore", "PlexKit"), ("LibraryStore", "LibraryStore"),
                             ("PlaybackKit", "PlaybackKit"), ("PlaybackKit", "AudioDSP")]:
         objects.extend(sorted((builds[package] / (target + ".build")).glob("*.o")))
     if not objects:
         raise RuntimeError("No genuine target object files available")
     modulemap = builds["PlaybackKit"] / "AudioDSP.build/module.modulemap"
+    prism_map = builds["LibraryStore"] / "PrismCore.build/module.modulemap"
     module_origins = []
-    for path in objects + [modulemap] + sorted((builds["LibraryStore"] / "Modules").glob("*.swiftmodule")) + sorted((builds["PlaybackKit"] / "Modules").glob("*.swiftmodule")):
+    for path in objects + [modulemap, prism_map] + sorted((builds["LibraryStore"] / "Modules").glob("*.swiftmodule")) + sorted((builds["PlaybackKit"] / "Modules").glob("*.swiftmodule")):
         module_origins.append({"path": str(path), "sha256": sha(path)})
     save("module-origins.json", module_origins)
     executable = output / "IntegrationBridgeChecks"
@@ -120,6 +122,7 @@ try:
     argv = [compiler, "-sdk", sdk, "-target", target, "-swift-version", "6", "-strict-concurrency=complete",
             "-warnings-as-errors", "-parse-as-library", "-I", builds["LibraryStore"] / "Modules",
             "-I", builds["PlaybackKit"] / "Modules", "-Xcc", "-fmodule-map-file=" + str(modulemap),
+            "-Xcc", "-fmodule-map-file=" + str(prism_map),
             "-module-cache-path", output / "module-cache", *[inputs / name for _, name in actual_sources],
             *objects, "-framework", "MediaToolbox", "-framework", "CoreMedia", "-framework", "AudioToolbox",
             "-o", executable]

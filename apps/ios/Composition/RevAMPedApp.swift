@@ -1,8 +1,8 @@
 import SwiftUI
+import Foundation
 
 #if DEBUG && REVAMPED_DEVICE_IMPORT_QA
 import CryptoKit
-import Foundation
 import LibraryStore
 import RevAMPedDomain
 import Synchronization
@@ -28,14 +28,39 @@ struct RevAMPedApp: App {
         interfaceDefaults = context.defaults
         let composition = AppModel(preferences: context.defaults, plex: context.client,
                                    storageRoot: context.root, libraryStore: context.store)
-        composition.requestedDestination = "library"
+        composition.initialDestination = .library
         #else
         guard !ProcessInfo.processInfo.arguments.contains("--device-import-qa"),
               Bundle.main.bundleIdentifier != "dev.revamped.ios.importqa" else {
             fatalError("Device import QA requires its dedicated compiled fixture configuration.")
         }
+        let composition: AppModel
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("--signed-out-study") {
+            let run = UUID().uuidString
+            guard let defaults = UserDefaults(suiteName: "dev.revamped.signed-out-study." + run),
+                  !ProcessInfo.processInfo.arguments.contains("--design-study") else {
+                fatalError("Use one isolated study at a time.")
+            }
+            let root = FileManager.default.temporaryDirectory.appending(path: "RevAMPed-SignedOut-" + run,
+                                                                      directoryHint: .isDirectory)
+            interfaceDefaults = defaults
+            composition = AppModel(preferences: defaults, plex: .disconnectedStudy(), storageRoot: root)
+        } else {
+            interfaceDefaults = nil
+            composition = AppModel()
+        }
+        #else
         interfaceDefaults = nil
-        let composition = AppModel()
+        composition = AppModel()
+        #endif
+        #endif
+        #if DEBUG
+        let arguments = ProcessInfo.processInfo.arguments
+        if composition.isDesignStudy, let index = arguments.firstIndex(of: "--destination"),
+           arguments.indices.contains(index + 1), let start = MusicDestination(rawValue: arguments[index + 1]) {
+            composition.initialDestination = start
+        }
         #endif
         model = composition
         appIconController = AppIconController(defaults: interfaceDefaults ?? .standard, native: .live())
@@ -79,13 +104,11 @@ struct RevAMPedApp: App {
                     importQA.checkpoint(model)
                     #endif
                 }
-                .onOpenURL { url in
-                    guard url.scheme == "revamped", let destination = url.host,
-                          ["listen", "library", "playlists", "downloads", "search"].contains(destination) else { return }
-                    model.requestedDestination = destination
-                }
                 .onChange(of: scenePhase) { _, phase in
-                    if phase == .active { appIconController.reconcile() }
+                    if phase == .active {
+                        appIconController.reconcile()
+                        model.listeningHistory.refreshOnForeground()
+                    }
                     if phase != .active { Task { await model.persistQueue() } }
                 }
         }

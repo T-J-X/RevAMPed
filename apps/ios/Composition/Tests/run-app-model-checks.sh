@@ -18,7 +18,7 @@ import tempfile
 parser = argparse.ArgumentParser(description='Compile actual iOS AppModel negative fixtures against explicit frozen inputs.')
 parser.add_argument('checks', type=Path)
 parser.add_argument('--dependency-snapshot', required=True, type=Path, help='Frozen directory containing the six shared packages.')
-parser.add_argument('--native-snapshot', required=True, type=Path, help='Frozen directory containing the actual six native helper files, including DeviceCollectionModel.swift.')
+parser.add_argument('--native-snapshot', required=True, type=Path, help='Frozen directory containing the native helpers, including DeviceCollectionModel.swift and MusicIntentCatalog.swift.')
 parser.add_argument('--sdk', type=Path)
 parser.add_argument('--run', action='store_true', help='Only the assigned native runtime driver may request execution.')
 parser.add_argument('--simulator', help='Exact simulator UUID; required with --run. No simulator is booted or selected by this runner.')
@@ -32,7 +32,7 @@ if args.pause_media_fixture and not args.run:
     parser.error('--pause-media-fixture requires explicit sole-driver --run')
 
 packages = ['RevAMPedDomain', 'PlexKit', 'PlaybackKit', 'LibraryStore', 'ArtworkKit', 'DesignSystem']
-helpers = ['LocalCollectionModel.swift', 'DeviceCollectionModel.swift', 'SystemPlaybackAdapter.swift', 'IntegrationBridge.swift', 'DesignStudy.swift', 'StudyArtwork.swift']
+helpers = ['LocalCollectionModel.swift', 'DeviceCollectionModel.swift', 'SystemPlaybackAdapter.swift', 'IntegrationBridge.swift', 'MusicIntentCatalog.swift', 'DesignStudy.swift', 'StudyArtwork.swift']
 dependencies = args.dependency_snapshot.resolve(strict=True)
 native = args.native_snapshot.resolve(strict=True)
 for name in packages:

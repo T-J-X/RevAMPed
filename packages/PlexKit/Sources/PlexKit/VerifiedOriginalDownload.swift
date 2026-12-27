@@ -1,7 +1,20 @@
+#if canImport(CryptoKit)
 import CryptoKit
+#else
+import Crypto
+#endif
+#if canImport(Darwin)
 import Darwin
+#else
+import Glibc
+#endif
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+#if canImport(os)
 import os
+#endif
 import RevAMPedDomain
 
 /// Safe acquisition failures shared by the ordinary and verified Original paths.
@@ -20,12 +33,14 @@ public struct PlexVerifiedOriginalDownload: Sendable, Identifiable,
     public let content: VerifiedOriginalContentID
     let issuer: UUID
     let fence: PlexOriginalPublicationFence
+    let grant: PlexServerGrants.Observation
     let epoch: UUID
 
     init(enrollment: PlexVerifiedHomeEnrollment, recording: PlexListeningRecording,
          partID: String, content: VerifiedOriginalContentID, issuer: UUID,
-         fence: PlexOriginalPublicationFence, epoch: UUID) {
+         fence: PlexOriginalPublicationFence, grant: PlexServerGrants.Observation, epoch: UUID) {
         id = UUID(); enrollmentID = enrollment.id; self.recording = recording
+        self.grant = grant
         self.partID = partID; self.content = content; self.issuer = issuer
         self.fence = fence; self.epoch = epoch
     }
@@ -39,13 +54,29 @@ public struct PlexVerifiedOriginalDownload: Sendable, Identifiable,
     /// borrowed temporary path inside this closure. Success conveys no offline unlock.
     /// Do not reenter this receipt while the closure holds its retirement fence.
     public func withCurrentEnrollment<Result>(_ operation: () throws -> Result) throws -> Result {
-        try fence.withPublication(id, epoch: epoch, operation: operation)
+        try fence.withPublication(id, epoch: epoch) {
+            // Admit under the enrollment fence. A later rejection stops new
+            // operations without holding a network lock across synchronous I/O.
+            guard grant.isCurrent else { throw CancellationError() }
+            return try operation()
+        }
     }
 }
 
 /// The same foreground acquisition used by ordinary Store downloads. This operation
 /// returns untrusted acquisition data; it never issues an enrollment or completion.
 public enum PlexOriginalAcquisition {
+    /// Neither an ordinary playback request, a test grant nor a hand-edited
+    /// selector may be dispatched by the live download transport.
+    public static func validateTransferRequest(_ request: AuthorizedRequest) throws {
+        try SecureOrigin.validate(request.url)
+        guard request.url.path.hasPrefix("/library/parts/"),
+              URLComponents(url: request.url, resolvingAgainstBaseURL: false)?.percentEncodedQuery == "download=1"
+            else { throw MusicError.unsafeURL }
+        guard request.purpose == .originalDownload else { throw PlexError.downloadEligibilityUnverified }
+        guard request.isCurrent else { throw CancellationError() }
+    }
+
     @concurrent public static func transfer(_ request: AuthorizedRequest, _ wifiOnly: Bool,
         _ maximumBytes: Int64, _ progress: (@Sendable (Int64, Int64?) -> Void)?) async throws -> (URL, URLResponse) {
         try await perform(request, wifiOnly, maximumBytes, progress, admission: nil)
@@ -60,8 +91,13 @@ public enum PlexOriginalAcquisition {
     @concurrent private static func perform(_ request: AuthorizedRequest, _ wifiOnly: Bool,
         _ maximumBytes: Int64, _ progress: (@Sendable (Int64, Int64?) -> Void)?,
         admission: (@Sendable () throws -> Void)?) async throws -> (URL, URLResponse) {
-        try SecureOrigin.validate(request.url)
+        try validateTransferRequest(request)
         guard maximumBytes > 0 else { throw PlexOriginalAcquisitionError.transferTooLarge }
+        #if canImport(FoundationNetworking)
+        // Portable checks can supply only an injected, finite transfer.
+        // Never degrade a Wi-Fi-only download to unrestricted networking.
+        throw PlexOriginalAcquisitionError.transferFailed
+        #else
         let delegate = PlexOriginalTransferDelegate(origin: request.url, maximumBytes: maximumBytes, progress: progress)
         let config = URLSessionConfiguration.ephemeral
         config.httpMaximumConnectionsPerHost = 2
@@ -69,6 +105,7 @@ public enum PlexOriginalAcquisition {
         config.timeoutIntervalForResource = 3_600
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
         config.urlCache = nil; config.httpCookieStorage = nil; config.httpShouldSetCookies = false
+        config.urlCredentialStorage = nil
         config.allowsCellularAccess = !wifiOnly
         config.allowsExpensiveNetworkAccess = !wifiOnly
         config.allowsConstrainedNetworkAccess = !wifiOnly
@@ -79,6 +116,7 @@ public enum PlexOriginalAcquisition {
         networkRequest.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
         try Task.checkCancellation()
         try admission?()
+        guard request.isCurrent else { throw CancellationError() }
         do { return try await session.download(for: networkRequest, delegate: delegate) }
         catch {
             if delegate.exceededLimit { throw PlexOriginalAcquisitionError.transferTooLarge }
@@ -88,6 +126,7 @@ public enum PlexOriginalAcquisition {
             // Native errors can include credential-bearing URLs; export only a typed failure.
             throw PlexOriginalAcquisitionError.transferFailed
         }
+        #endif
     }
 
     /// Compares secure origin and the complete encoded path/query, including duplicate selectors.
@@ -106,7 +145,7 @@ final class PlexOriginalTransferDelegate: NSObject, URLSessionDownloadDelegate, 
     let origin: URL
     let maximumBytes: Int64
     let progress: (@Sendable (Int64, Int64?) -> Void)?
-    private let limitReached = OSAllocatedUnfairLock(initialState: false)
+    private let limitReached = PlexStateLock(initialState: false)
     var exceededLimit: Bool { limitReached.withLock { $0 } }
     init(origin: URL, maximumBytes: Int64, progress: (@Sendable (Int64, Int64?) -> Void)?) {
         self.origin = origin; self.maximumBytes = maximumBytes; self.progress = progress
@@ -133,7 +172,7 @@ typealias PlexOriginalTransfer = @Sendable (AuthorizedRequest, Bool, Int64,
 /// It owns no credential, transport, Store, queue or independent account clock.
 final class PlexOriginalPublicationFence: Sendable {
     private struct State: Sendable { var epoch = UUID(); var receipt: UUID? }
-    private let state = OSAllocatedUnfairLock(initialState: State())
+    private let state = PlexStateLock(initialState: State())
     func snapshot() -> UUID { state.withLock { $0.epoch } }
     func retire() { state.withLock { $0.epoch = UUID(); $0.receipt = nil } }
     func contains(_ epoch: UUID) -> Bool { state.withLock { $0.epoch == epoch } }
@@ -197,7 +236,13 @@ final class PlexOriginalTemporaryFile: Sendable {
         var hash = SHA256(); var buffer = Data(count: 1_048_576); var count: Int64 = 0
         while true {
             try Task.checkCancellation()
-            let amount = buffer.withUnsafeMutableBytes { Darwin.read(descriptor, $0.baseAddress, $0.count) }
+            let amount = buffer.withUnsafeMutableBytes {
+                #if canImport(Darwin)
+                Darwin.read(descriptor, $0.baseAddress, $0.count)
+                #else
+                Glibc.read(descriptor, $0.baseAddress, $0.count)
+                #endif
+            }
             guard amount >= 0 else { throw PlexOriginalAcquisitionError.corruptFile }
             if amount == 0 { break }
             guard Int64(amount) <= maximumBytes - count else { throw PlexOriginalAcquisitionError.transferTooLarge }
@@ -213,10 +258,7 @@ final class PlexOriginalTemporaryFile: Sendable {
         return .init(url: url, content: content, identity: final)
     }
     private static func same(_ first: stat, _ second: stat) -> Bool {
-        first.st_dev == second.st_dev && first.st_ino == second.st_ino && first.st_size == second.st_size
-            && first.st_mtimespec.tv_sec == second.st_mtimespec.tv_sec && first.st_mtimespec.tv_nsec == second.st_mtimespec.tv_nsec
-            && first.st_ctimespec.tv_sec == second.st_ctimespec.tv_sec && first.st_ctimespec.tv_nsec == second.st_ctimespec.tv_nsec
-            && (second.st_mode & S_IFMT) == S_IFREG
+        (second.st_mode & S_IFMT) == S_IFREG && PlexOriginalFileIdentity(first).matches(second)
     }
 }
 
@@ -261,12 +303,18 @@ struct PlexOriginalFileIdentity: Sendable {
     private let changedNanos: Int
     init(_ value: stat) {
         device = value.st_dev; inode = value.st_ino; size = value.st_size; mode = value.st_mode & S_IFMT
+        #if canImport(Darwin)
         modifiedSeconds = value.st_mtimespec.tv_sec; modifiedNanos = value.st_mtimespec.tv_nsec
         changedSeconds = value.st_ctimespec.tv_sec; changedNanos = value.st_ctimespec.tv_nsec
+        #else
+        modifiedSeconds = value.st_mtim.tv_sec; modifiedNanos = value.st_mtim.tv_nsec
+        changedSeconds = value.st_ctim.tv_sec; changedNanos = value.st_ctim.tv_nsec
+        #endif
     }
     func matches(_ value: stat) -> Bool {
-        device == value.st_dev && inode == value.st_ino && size == value.st_size && mode == value.st_mode & S_IFMT
-            && modifiedSeconds == value.st_mtimespec.tv_sec && modifiedNanos == value.st_mtimespec.tv_nsec
-            && changedSeconds == value.st_ctimespec.tv_sec && changedNanos == value.st_ctimespec.tv_nsec
+        let current = Self(value)
+        return device == current.device && inode == current.inode && size == current.size && mode == current.mode
+            && modifiedSeconds == current.modifiedSeconds && modifiedNanos == current.modifiedNanos
+            && changedSeconds == current.changedSeconds && changedNanos == current.changedNanos
     }
 }

@@ -2,24 +2,24 @@
 
 This is the iOS routing manifest, not a second installation of the skills.
 The authoritative installation/provenance records are [`../../skills.md`](../../skills.md) and `.agents/skills.lock.json`.
-All paths below are relative to the repository root and resolve beneath `.agents/skills/`.
-Read the actual `SKILL.md` and its relevant references; a manifest entry is not a substitute for the skill.
+Skill directory names refer to the lockfile. Only the five project-authored trees are present in this checkout.
+Read the available `SKILL.md` and its relevant references before starting work in that domain.
 
-For production polish, begin with [the current handover](../../docs/PRODUCTION_POLISH_HANDOVER.md), [active queue](../../docs/POLISH_WORK_QUEUE.md), and [shared polish skill routing](../../skills.md#production-polish-routing--2026-09-30). Follow the assigned role, exact file leases and GPT-6.1 Sol / Ultra / Fast preference. Load native design/glass/motion, performance and the relevant domain skills together; qualify installed system surfaces and physical device behavior separately from simulator layouts.
+Follow the [active queue](../../docs/POLISH_WORK_QUEUE.md) for assignments and the [shared contract](../../AGENTS.md) for current model and workflow guidance. Preserve [the production polish handover](../../docs/PRODUCTION_POLISH_HANDOVER.md) and [shared polish skill routing](../../skills.md#production-polish-routing--2026-09-30) as historical context.
 
-## Verify and restore
+## Verify offline from the repository root
 
 ```sh
-python3 scripts/bootstrap_skills.py --check
+python3 -B scripts/bootstrap_skills.py --check-project
 ```
 
-Run from the repository root. Restore whole missing skill trees with `python3 scripts/bootstrap_skills.py`.
+This offline check covers the five project-authored skills. The curated import intentionally omits 26 third-party trees. Treat their entries below as historical reference topics. Do not install them automatically. Verify APIs against official documentation and the active SDK. Check the [toolchain baseline](../../docs/TOOLCHAIN_BASELINE.md) before claiming native tools or test results.
 Changed or incomplete existing trees are reported, not overwritten; investigate intentional changes rather than silently refreshing vendor hashes.
 Preserve provenance and licenses; do not replace pinned skills with arbitrary downloads or copy untrusted installation commands.
 Do not claim a skill was downloaded or tools were activated unless actual bootstrap/tool evidence supports that statement.
 Current user instructions and root instruction precedence apply when a skill's workflow differs from the authorized task.
 
-## Always for Swift / iOS work
+## Swift and iOS references in the original pack
 
 | Skill directory | Activation / purpose |
 |---|---|
@@ -40,6 +40,7 @@ Current user instructions and root instruction precedence apply when a skill's w
 | `apple-motion-feel` | Named animation values, interaction-driven damping, velocity, continuity, and interruption. |
 | `swiftui-performance-audit` | Populated-library rendering, invalidation, memory, hitches, and Instruments-guided analysis. |
 | `frontend-design` | Substantial visual-direction and hierarchy research, adapted to native SwiftUI instead of introducing a web stack. |
+| [`revamped-player-experience`](../../.agents/skills/revamped-player-experience/SKILL.md) | Player, utilities, music import and native task review. |
 | [`revamped-native-typography`](../../.agents/skills/revamped-native-typography/SKILL.md) | Font family/width/weight and reading hierarchy; native SF, Dynamic Type/Bold Text, multilingual wrapping and actual iPhone/iPad text comparisons. |
 | `imagegen` | Optional original bitmap explorations/assets through actually available image tools; not fabricated artist imagery or a substitute for native UI. |
 

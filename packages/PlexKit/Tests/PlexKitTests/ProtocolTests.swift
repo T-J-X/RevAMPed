@@ -1,5 +1,12 @@
+#if canImport(CryptoKit)
 import CryptoKit
+#else
+import Crypto
+#endif
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 import RevAMPedDomain
 import Synchronization
 import Testing
@@ -73,6 +80,62 @@ struct DeviceJWTTests {
 
 @Suite("Plex wire contracts")
 struct PlexWireTests {
+    @Test func catalogueRetainsEachSelectedMediaVersion() throws {
+        let raw = try wireObject(#"{"ratingKey":123,"Media":[{"id":300,"Part":[{"id":11,"key":"/library/parts/11/a.wav"}]},{"id":"301","Part":[{"id":12,"key":"/library/parts/12/b.wav"}]},{"Part":[{"id":13,"key":"/library/parts/13/c.wav"}]}]}"#)
+        let row = try PlexWire.track(raw, account: "a", server: "s", library: "1")
+        #expect(row.parts.map(\.mediaVersionID) == ["300", "301", nil])
+    }
+
+    @Test(arguments: [
+        "null", "false", "{}", #"{"id":300,"Part":[]}"#, #"{"id":300,"Part":[null]}"#,
+        #"{"id":300,"Part":[null,{"id":11,"key":"/library/parts/11/a.wav"}]}"#,
+        #"{"id":300,"Part":[{"id":11,"key":"/library/parts/11/a.wav"},{"id":13,"key":"/library/parts/13/b.wav"}]}"#
+    ])
+    func sparseOrMultipartPrimaryLeavesAVisibleMetadataRow(_ primary: String) throws {
+        let raw = try wireObject(#"{"ratingKey":123,"title":"Fixture","Media":[\#(primary),{"id":301,"Part":[{"id":12,"key":"/library/parts/12/c.wav"}]}]}"#)
+        let row = try PlexWire.track(raw, account: "a", server: "s", library: "1")
+        #expect(row.title == "Fixture")
+        #expect(row.id.key == "123")
+        #expect(row.parts.isEmpty)
+    }
+
+    @Test func catalogueByteCountsNeverRoundThroughDouble() throws {
+        let raw = try wireObject(#"{"ratingKey":123,"Media":[{"id":300,"Part":[{"id":11,"key":"/library/parts/11/a.wav","size":9007199254740993}]},null,{"id":301,"Part":[{"id":12,"key":"/library/parts/12/b.wav","size":"9007199254740995"}]}]}"#)
+        let row = try PlexWire.track(raw, account: "a", server: "s", library: "1")
+        #expect(row.parts.map(\.size) == [9_007_199_254_740_993, 9_007_199_254_740_995])
+        #expect(row.parts.map(\.mediaVersionID) == ["300", "301"])
+    }
+
+    @Test func malformedAlternateCannotHideOrReplaceTheFirstEdition() throws {
+        let raw = try wireObject(#"{"ratingKey":123,"Media":[{"id":300,"Part":[{"id":11,"key":"/library/parts/11/a.wav"}]},{"id":null,"Part":[{"id":12,"key":"/library/parts/12/b.wav"}]},{"id":"302","Part":[{"id":13,"key":"/library/parts/13/c.wav"}]}]}"#)
+        let row = try PlexWire.track(raw, account: "a", server: "s", library: "1")
+        #expect(row.parts.map(\.id) == ["11", "13"])
+        #expect(row.parts.map(\.mediaVersionID) == ["300", "302"])
+    }
+
+    @Test(arguments: ["null", "false", "0", "-1", "1.5", "300.00000000000000001", #"" abc""#, #""300 ""#, #""0300""#])
+    func explicitlyMalformedVersionIsNotALegacyOmission(_ spelling: String) throws {
+        let raw = try wireObject(#"{"ratingKey":123,"Media":[{"id":\#(spelling),"Part":[{"id":11,"key":"/library/parts/11/a.wav"}]}]}"#)
+        #expect(throws: PlexError.incompatibleResponse) {
+            try PlexWire.track(raw, account: "a", server: "s", library: "1")
+        }
+    }
+
+    @Test func contentLabelsOnlyUseTheDeclaredTrackAdvisory() throws {
+        let marked = try wireObject(#"{"ratingKey":"1","title":"Instrumental","contentRating":"Explicit","userRating":10}"#)
+        let unmarked = try wireObject(#"{"ratingKey":"2","title":"Explicit","rating":10,"isAdult":true}"#)
+        let television = try wireObject(#"{"ratingKey":"3","contentRating":"TV-PG"}"#)
+        let clean = try wireObject(#"{"ratingKey":"4","contentRating":"clean"}"#)
+        func read(_ object: WireObject) throws -> Track {
+            try PlexWire.track(object, account: "person", server: "studio", library: "music")
+        }
+        #expect(try read(marked).advisory == .explicit)
+        #expect(try read(marked).rating?.halfStars == 10)
+        #expect(try read(clean).advisory == .clean)
+        #expect(try read(unmarked).advisory == nil)
+        #expect(try read(television).advisory == nil)
+    }
+
     @Test func `Numeric and string identifiers retain exact scope and audio facts`() throws {
         let raw = try wireObject(#"{"ratingKey":123,"librarySectionID":"7","parentRatingKey":456,"grandparentRatingKey":"789","title":"Fixture track","grandparentTitle":"Album artist","originalTitle":"Track artist","duration":123456,"userRating":"9","rating":2,"Media":[{"audioCodec":"flac","container":"flac","Part":[{"id":11,"key":"/library/parts/11/file.flac","size":"987654","Stream":[{"streamType":"2","samplingRate":"96000","bitDepth":24,"channels":2}]}]}]}"#)
         let track = try PlexWire.track(raw, account: "account-a", server: "server-a", library: "fallback")
@@ -140,6 +203,31 @@ struct PlexWireTests {
     @Test func `A total smaller than already received rows signals collection change`() {
         #expect(throws: PlexError.paginationChanged) {
             try PlexWire.pagination(container: wireObject(#"{"offset":2,"size":2,"totalSize":3}"#), headers: [:], requestedStart: 2, count: 2)
+        }
+    }
+
+    @Test func fullFirstPageWithNoMarkersCannotSilentlyTruncateTheLibrary() throws {
+        let page = try PlexWire.pagination(container: ["size": .integer(200)], headers: [:],
+                                           requestedStart: 0, count: 200, requestedCount: 200)
+        #expect(page.next == 200 && page.total == nil)
+        let last = try PlexWire.pagination(container: ["offset": .integer(200), "totalSize": .integer(201)],
+                                          headers: [:], requestedStart: 200, count: 1, requestedCount: 200)
+        #expect(last.next == nil && last.total == 201)
+        #expect(throws: PlexError.paginationChanged) {
+            _ = try PlexWire.pagination(container: [:], headers: [:], requestedStart: 200, count: 200, requestedCount: 200)
+        }
+    }
+
+    @Test func malformedOrConflictingPaginationIsNotAnEmptyLibrary() {
+        #expect(throws: PlexError.paginationChanged) {
+            _ = try PlexWire.pagination(container: ["offset": .integer(0)], headers: ["x-plex-container-start": "1"],
+                                        requestedStart: 0, count: 4, requestedCount: 100)
+        }
+        #expect(throws: PlexError.paginationChanged) {
+            _ = try PlexWire.pagination(container: ["totalSize": .null], headers: [:], requestedStart: 0, count: 1)
+        }
+        #expect(throws: PlexError.paginationChanged) {
+            _ = try PlexWire.pagination(container: [:], headers: [:], requestedStart: Int.max, count: 1)
         }
     }
 
@@ -223,6 +311,53 @@ struct PlexClientTests {
         #expect(try await client.pollSignIn(existingPIN) == nil)
         #expect(try store.read() == originalCredentials)
         #expect(await transport.requests.count == 2)
+    }
+
+    @Test(arguments: [401, 498], ["outage", "cancelRefresh", "cancelRead", "malformed", "terminal"])
+    func rejectedPMSGrantCannotOutliveRediscoveryFailure(status: Int, mode: String) async throws {
+        let gate = ResponseGate()
+        let store = try MemoryCredentials(fixtureCredentials())
+        let renewed = resourcesJSON.replacingOccurrences(of: "fixture-server-token", with: "fixture-current-server")
+        var script: [ScriptedTransport.Step] = [
+            .init("/api/v2/resources", resourcesJSON),
+            .init("/identity", identityJSON),
+            .init("/library/sections", "{}", status: status, gate: mode == "cancelRead" ? gate : nil)
+        ]
+        switch mode {
+        case "cancelRead": break
+        case "cancelRefresh": script.append(.init("/api/v2/resources", resourcesJSON, gate: gate))
+        case "outage": script.append(.init("/api/v2/resources", "{}", status: 503))
+        case "malformed": script.append(.init("/api/v2/resources", "{}"))
+        default:
+            script.append(.init("/api/v2/resources", resourcesJSON))
+            script.append(.init("/library/sections", "{}", status: status))
+        }
+        script.append(.init("/api/v2/resources", renewed))
+        script.append(.init("/library/sections", #"{"MediaContainer":{"size":1,"Directory":[{"key":"7","type":"artist","title":"Music"}]}}"#))
+        let transport = ScriptedTransport(script)
+        let client = fixtureClient(transport, store: store)
+        let server = PlexServer(id: "fixture-server", name: "Fixture server", connections: [])
+        let first = Task { try await client.libraries(server: server) }
+        if mode == "cancelRefresh" || mode == "cancelRead" {
+            await transport.waitForRequests(mode == "cancelRead" ? 3 : 4)
+            first.cancel()
+            await gate.open()
+        }
+        do {
+            _ = try await first.value
+            Issue.record("A rejected grant published a library")
+        } catch {
+            if mode.hasPrefix("cancel") { #expect(error is CancellationError) }
+            if mode == "terminal" { #expect(error as? PlexError == .serverAccessRejected) }
+            if mode == "malformed" { #expect(error as? MusicError == .invalidResponse) }
+            if mode == "outage" { #expect(error as? MusicError == .serverUnavailable) }
+        }
+        let recovered = try await client.libraries(server: server)
+        #expect(recovered.map(\.id) == ["7"])
+        let requests = await transport.requests
+        #expect(requests.map { $0.url?.path } == script.map { Optional($0.path) })
+        #expect(requests.last?.value(forHTTPHeaderField: "X-Plex-Token") == "fixture-current-server")
+        #expect(try store.device()?.accountToken == "fixture-account-token")
     }
 
     @Test(arguments: [401, 498])
@@ -1256,4 +1391,63 @@ private enum VerificationCompletion: Sendable, CaseIterable {
     }
 
     var failure: FixtureTransportFailure? { self == .transportFailure ? FixtureTransportFailure() : nil }
+}
+
+private final class InterruptingCredentialFixture: CredentialStore {
+    enum Outcome: Sendable, CaseIterable { case cancelled, committedThenFailed, rejected }
+    private struct State { var data: Data?; var attempts: Int = 0 }
+    private let state: Mutex<State>
+    private let outcome: Outcome
+
+    init(previous: DeviceCredentials, outcome: Outcome) throws {
+        self.outcome = outcome
+        state = Mutex(State(data: try JSONEncoder().encode(previous)))
+    }
+
+    func read() throws -> Data? { state.withLock { $0.data } }
+    func remove() throws { state.withLock { $0.data = nil } }
+    func write(_ data: Data) throws {
+        try state.withLock { state in
+            state.attempts += 1
+            if state.attempts == 1, outcome == .rejected { throw PlexError.credentialStorage }
+            state.data = data
+            guard state.attempts == 1 else { return }
+            if outcome == .committedThenFailed { throw PlexError.credentialStorage }
+            // Trigger actual cancellation while the actor is still inside the
+            // synchronous store call, without blocking the cooperative pool.
+            withUnsafeCurrentTask { $0?.cancel() }
+        }
+    }
+    var attempts: Int { state.withLock { $0.attempts } }
+}
+
+extension PlexClientTests {
+    @Test(arguments: InterruptingCredentialFixture.Outcome.allCases, [false, true])
+    private func cancelledOrAmbiguousSignInPreservesTheExactPreviousAccount(
+        fault: InterruptingCredentialFixture.Outcome, previouslyConnected: Bool
+    ) async throws {
+        let previous = fixtureCredentials(authenticated: previouslyConnected)
+        let store = try InterruptingCredentialFixture(previous: previous, outcome: fault)
+        let transport = ScriptedTransport([
+            .init("/api/v2/pins", #"{"id":73,"code":"synthetic-only","expiresIn":60}"#),
+            .init("/api/v2/pins/73", #"{"authToken":"new-synthetic-value"}"#),
+            .init("/api/v2/user", #"{"id":"88"}"#)
+        ])
+        let client = PlexClient(transport: transport, credentialStore: store, now: { fixtureDate })
+        let pin = try await client.beginSignIn()
+        let task = Task { try await client.pollSignIn(pin) }
+        switch fault {
+        case .cancelled: await #expect(throws: CancellationError.self) { _ = try await task.value }
+        case .committedThenFailed, .rejected:
+            await #expect(throws: PlexError.credentialStorage) { _ = try await task.value }
+        }
+        #expect(store.attempts == (fault == .rejected ? 1 : 2))
+        let reopened = PlexClient(transport: transport, credentialStore: store, now: { fixtureDate })
+        #expect(try await reopened.restoredAccountID() == previous.accountID)
+        #expect(try await client.restoredAccountID() == previous.accountID)
+        let restored = try JSONDecoder().decode(DeviceCredentials.self, from: #require(try store.read()))
+        #expect(restored.accountToken == previous.accountToken && restored.keyID == previous.keyID)
+        await #expect(throws: PlexError.pinExpired) { _ = try await client.pollSignIn(pin) }
+        #expect(await transport.requests.count == 3)
+    }
 }

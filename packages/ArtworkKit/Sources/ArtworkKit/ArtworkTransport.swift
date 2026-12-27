@@ -72,7 +72,7 @@ enum ArtworkTransport {
 
     /// The generic executor keeps decoding independent of callers' UI isolation.
     @concurrent static func load(request: AuthorizedRequest, pixelSize: Int, configuration: URLSessionConfiguration = .ephemeral) async -> Data? {
-        guard !Task.isCancelled, let origin = ArtworkOrigin(request.url),
+        guard request.isCurrent, !Task.isCancelled, let origin = ArtworkOrigin(request.url),
               ArtworkIdentity.isSafeResourcePath(request.url.path) else { return nil }
         configuration.urlCache = nil
         configuration.urlCredentialStorage = nil
@@ -91,17 +91,21 @@ enum ArtworkTransport {
         do {
             let (bytes, response) = try await session.bytes(for: urlRequest, delegate: redirectDelegate)
             guard let response = response as? HTTPURLResponse,
-                  response.statusCode == 200,
                   response.url.map(origin.allows) == true,
+                  request.observeResponse(status: response.statusCode),
+                  response.statusCode == 200,
                   response.expectedContentLength <= ArtworkDecoder.maximumInputBytes else { return nil }
             var data = Data()
             data.reserveCapacity(Int(min(max(response.expectedContentLength, 0), 512 * 1024)))
             for try await byte in bytes {
                 guard data.count < ArtworkDecoder.maximumInputBytes, !Task.isCancelled else { return nil }
+                if data.count.isMultiple(of: 16_384), !request.isCurrent { return nil }
                 data.append(byte)
             }
             try Task.checkCancellation()
-            return ArtworkDecoder.thumbnail(data, pixelSize: pixelSize)
+            guard request.isCurrent else { return nil }
+            let thumbnail = ArtworkDecoder.thumbnail(data, pixelSize: pixelSize)
+            return request.isCurrent && !Task.isCancelled ? thumbnail : nil
         } catch {
             // Network errors can carry authenticated URLs. They never leave this boundary.
             return nil

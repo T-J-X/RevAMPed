@@ -1,0 +1,103 @@
+// Inserted inside QueueLifetime's HarnessController. Each production fragment
+// below comes from PlaybackController. No AV assets or devices are created.
+  var phase: PlaybackPhase = .idle
+  var generation = UUID()
+  #if REPLAY_MAC_OUTPUT
+  var macOutputRouteAvailable = true
+  var macOutputRouteGeneration = UUID()
+  // Simulate only the per-player suspension. No hardware readback occurs.
+  func suspendRoute() {
+    let controller = self
+    // INSERT routeSuspension
+  }
+  #endif
+  private var preparingGeneration: UUID?
+  private var positioningGeneration: UUID?
+  var completionCycle = UUID()
+  var consumedCompletionCycle: UUID?
+  var onResolve: (@MainActor () async -> Void)?
+  var refuseNextResolution = false
+  var stateObservers: [UUID: @MainActor () -> Void] = [:]
+  enum ListeningEvent { case interrupted }
+  var listeningObserver: ((ListeningEvent) -> Void)?
+  let player = OutputSpy()
+
+  struct Neighbours {
+    let blocksLocalPlayback = false
+    func retireIncoming() {}
+    func permitNewAttempt() {}
+  }
+  let receiverProducer = Neighbours()
+  let transitionCoordinator = Neighbours()
+
+  private var pendingSeekCycle: UUID?
+  private var pendingEndCompletion: CompletionTicket?
+  private var seekCompleted = false
+  private func resetCompletionCycle() {
+    // INSERT resetSeek
+  }
+  private func installEndObserver(item: OutputSpy.Item) {}
+  private func didEnd(_ ticket: CompletionTicket) async {
+    preconditionFailure("A simulated seek fixture never emits a native end event")
+  }
+  func deliverStatusFailure() {
+    // INSERT statusFailure
+  }
+  // INSERT seekDecisions
+  func notify() { for observer in stateObservers.values { observer() } }
+  func stopTransport(cancelPreparation: Bool = true) -> UUID {
+    if cancelPreparation {
+      preparationTask?.cancel()
+      preparationTask = nil
+    }
+    generation = UUID()
+    wantsPlayback = false
+    positioningGeneration = nil
+    resetCompletionCycle()
+    player.replaceCurrentItem(with: nil)
+    return generation
+  }
+  func receiverStateIsUnchanged(_ expected: UUID) -> Bool { generation == expected }
+  func clear() {
+    _ = stopTransport()
+    model.clear()
+    resolver = nil
+    playhead = Head()
+    phase = .idle
+  }
+
+  // INSERT transport
+
+  func loadCurrent(autoplay: Bool, position: Double = 0) async {
+    _ = stopTransport(cancelPreparation: false)
+    guard let entry = model.current, resolver != nil else {
+      phase = .idle
+      notify()
+      return
+    }
+    starts += 1
+    #if REPLAY_MAC_OUTPUT
+    // INSERT routeStart
+    #endif
+    // INSERT preparation
+
+    // Deliver a real command exactly between publication of .preparing and
+    // installation of an item. There are no sleeps or scheduler assumptions.
+    let action = onResolve
+    onResolve = nil
+    await action?()
+    do {
+      if refuseNextResolution {
+        refuseNextResolution = false
+        throw PlaybackSourceResolutionError.directPlayUnavailable
+      }
+      // INSERT sourceTicket
+      let item = OutputSpy.Item()
+      // INSERT attachment
+    } catch {
+      guard error is CancellationError || error is PlaybackSourceResolutionError else {
+        preconditionFailure("Unexpected error at the synthetic attachment boundary")
+      }
+      // INSERT interruptedLoad
+    }
+  }

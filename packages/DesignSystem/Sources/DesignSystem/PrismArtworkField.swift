@@ -7,6 +7,7 @@ import RevAMPedDomain
 /// device-space gradients preserve that bound; callers control safe-area coverage.
 public struct PrismArtworkField: View {
     @Environment(\.prismPalette) private var palette
+    @AppStorage("useArtworkColors") private var useArtworkColors = true
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
 
@@ -14,7 +15,7 @@ public struct PrismArtworkField: View {
     public init() {}
 
     public var body: some View {
-        let colours = ArtworkFieldColours(palette: palette)
+        let colours = ArtworkFieldColours(palette: useArtworkColors ? palette : nil)
 
         GeometryReader { geometry in
             if reduceTransparency || contrast == .increased {

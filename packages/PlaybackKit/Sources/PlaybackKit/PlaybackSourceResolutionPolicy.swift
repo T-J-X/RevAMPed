@@ -1,6 +1,12 @@
 import Foundation
 import RevAMPedDomain
 
+/// Resolved media stays in memory; queue persistence contains metadata only.
+public enum PlaybackSource: Sendable { case remote(AuthorizedRequest), local(URL) }
+
+/// Current transport state, distinct from the user's retained queue.
+public enum PlaybackPhase: String, Sendable { case idle, preparing, buffering, playing, paused, ended, failed }
+
 /// A legacy Track callback has no occurrence-policy input and is automatic-only.
 public typealias PlaybackTrackSourceResolver = @Sendable (Track) async throws -> PlaybackSource
 /// The existing source owner must honor policy and verify authorization and protected originals.
@@ -17,12 +23,18 @@ public enum PlaybackSourceResolver: Sendable {
 /// A rejected source policy preserves the queue and never asks a legacy callback to authorize/stream.
 public enum PlaybackSourceResolutionError: Error, Equatable, Sendable, LocalizedError {
     case downloadedOnlyRequiresEntryResolver, downloadedOnlyRequiresLocalFile, acquisitionRequiresLifetimeOwner
+    case directPlayUnavailable
+    case invalidPlaybackPosition
     public var errorDescription: String? {
         switch self {
         case .downloadedOnlyRequiresEntryResolver:
             "Downloaded-only playback is unavailable for this queue occurrence. Your queue is preserved."
         case .downloadedOnlyRequiresLocalFile:
             "A downloaded original is required for this queue occurrence. It will not stream. Your queue is preserved."
+        case .invalidPlaybackPosition:
+            "The saved position is out of range. Choose Play to start this track from the beginning."
+        case .directPlayUnavailable:
+            "Plex couldn’t confirm direct play for this version. Choose Play to try again or select another version."
         case .acquisitionRequiresLifetimeOwner:
             "This media reference requires the managed playback lifetime path. Your queue is preserved."
         }
@@ -47,6 +59,7 @@ public enum PlaybackSourceResolutionPolicy {
     /// close here; a reused, already consumed reference is never closed by this attempt.
     @MainActor
     static func acquire(ticket: PlaybackSourceResolutionTicket, using resolver: PlaybackSourceResolver,
+                        onReleaseFailure: @MainActor (any Error) -> Void = { _ in },
                         currentTicket: @MainActor () -> PlaybackSourceResolutionTicket?) async throws -> PlaybackSourceAcquisition {
         try Task.checkCancellation()
         guard currentTicket() == ticket else { throw CancellationError() }
@@ -61,6 +74,10 @@ public enum PlaybackSourceResolutionPolicy {
             received = acquisition
             try Task.checkCancellation()
             guard currentTicket() == ticket else { throw CancellationError() }
+            guard acquisition.listeningReference == ticket.entry.listeningReference,
+                  ticket.entry.listeningReference == nil || (acquisition.isManaged && acquisition.expectedOriginal != nil) else {
+                throw PlaybackSourceResolutionError.acquisitionRequiresLifetimeOwner
+            }
             if ticket.entry.playbackPolicy == .downloadedOnly {
                 guard case .local(let url) = acquisition.source, url.isFileURL else {
                     throw PlaybackSourceResolutionError.downloadedOnlyRequiresLocalFile
@@ -71,8 +88,14 @@ public enum PlaybackSourceResolutionPolicy {
             let resolutionFailure = error
             var releaseFailure: (any Error)?
             if let received, received.state == .available {
-                // The public observable failure retains a once-only release error.
-                do { try await received.close() } catch { releaseFailure = error }
+                // A late resolver can finish after cancellation and before the
+                // lifetime gets its claim. Record the one close failure here.
+                // Keep the original cancellation result for the caller.
+                do { try await received.close() }
+                catch {
+                    releaseFailure = error
+                    onReleaseFailure(error)
+                }
             }
             try Task.checkCancellation()
             guard currentTicket() == ticket else { throw CancellationError() }
@@ -101,6 +124,9 @@ public enum PlaybackSourceResolutionPolicy {
 
     public static func resolve(_ entry: QueueEntry, using resolver: PlaybackSourceResolver) async throws -> PlaybackSource {
         try Task.checkCancellation()
+        guard entry.listeningReference == nil else {
+            throw PlaybackSourceResolutionError.acquisitionRequiresLifetimeOwner
+        }
         let source: PlaybackSource
         do {
             switch resolver {

@@ -25,6 +25,15 @@ struct LocalMusicModelTests {
         #expect(record(library: library).track.albumID != record(library: library).track.albumID)
         #expect(record(library: library, metadata: .init(album: "Album")).track.albumID != record(library: library, metadata: .init(album: "Album")).track.albumID)
     }
+    @Test func fasterProjectionPreservesExactVersionOneGroupingKeys() {
+        let tags = LocalMusicMetadata(title: "Chimes", artist: " Artist ", album: "Album", albumArtist: "Various", year: 2026)
+        let item = record(metadata: tags)
+        let view = item.track
+        #expect(view.id == item.id.mediaID && view.title == "Chimes")
+        #expect(view.artistID?.key == "artist.652cd25742d90edaa84172d7b88ae1f6e2d9b7f8d6dbf917983beb0414844f54")
+        #expect(view.albumID?.key == "album.8dad68f41a1d79c83003f52a98f0c1801536960de4bbed9a5b513bf737866b98")
+        #expect(view.artistID?.account == view.id.account && view.albumID?.library == view.id.library)
+    }
     @Test func groupingUsesFramedTagsAndCanonicalUnicodeRatherThanJoinedTitles() {
         let library = DeviceLibraryID(rawValue: UUID())
         #expect(record(library: library, metadata: .init(artist: "é", album: "Album")).track.albumID == record(library: library, metadata: .init(artist: "e\u{301}", album: "Album")).track.albumID)

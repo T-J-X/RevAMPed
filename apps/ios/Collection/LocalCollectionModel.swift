@@ -26,7 +26,18 @@ final class LocalCollectionModel {
     @ObservationIgnored private var operationID: UUID?
     @ObservationIgnored private var availableTracks: [Track] = []
 
-    init(store: LibraryStore?) { self.store = store }
+    private let listeningHistory: PrivateListeningHistory?
+
+    init(store: LibraryStore?, listeningHistory: PrivateListeningHistory? = nil) {
+        self.store = store
+        self.listeningHistory = listeningHistory
+    }
+
+    var listeningChangeID: UUID? { listeningHistory?.changeID }
+    var hasListeningHistory: Bool {
+        guard let account else { return false }
+        return listeningHistory?.hasPermission(for: account) == true
+    }
 
     var canEdit: Bool { account != nil && store != nil && !isWorking && !isLoading }
 
@@ -170,13 +181,17 @@ final class LocalCollectionModel {
     func evaluate(_ rules: [SmartRule]) async -> [Track] {
         guard let account, let store else { return [] }
         let ticket = generation
-        let result = await store.evaluate(.init(account: account, title: "Preview", rules: rules))
-        return generation == ticket ? result : []
+        let usesHistory = rules.contains(.unplayed)
+        let version = listeningChangeID
+        let evidence = usesHistory ? listeningHistory?.playedIDs(for: account) : nil
+        let result = await store.evaluate(.init(account: account, title: "Preview", rules: rules), knownListening: evidence)
+        guard generation == ticket, !usesHistory || version == listeningChangeID else { return [] }
+        return result
     }
 
     @discardableResult
     func saveSmartCollection(title: String, rules: [SmartRule]) async -> Bool {
-        guard !rules.isEmpty, let context = begin() else { return false }
+        guard !rules.isEmpty, !rules.contains(.unplayed) || hasListeningHistory, let context = begin() else { return false }
         defer { finish(context.operation) }
         do {
             try await context.store.saveSmartCollection(.init(
@@ -309,8 +324,11 @@ private struct CollectionCatalogIndex: Sendable {
 
 enum CollectionFileReader {
     @concurrent static func read(_ url: URL) async throws -> Data {
+        guard url.isFileURL else { throw LibraryStoreError.invalidPlaylist }
+        #if canImport(Darwin)
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        #endif
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
         let data = try handle.read(upToCount: 5_242_881) ?? Data()

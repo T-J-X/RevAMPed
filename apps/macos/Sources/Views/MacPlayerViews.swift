@@ -1,3 +1,4 @@
+import PlaybackKit
 import RevAMPedDomain
 import SwiftUI
 
@@ -82,11 +83,7 @@ struct MacMiniPlayer: View {
                     MacAudioDetailsButton(model: model)
                 }
                 MacPlaybackTimeline(model: model)
-                if let timer = model.transport.sleepTimerDescription {
-                    Label(timer, systemImage: "moon.zzz.fill")
-                        .font(.system(size: 10))
-                        .foregroundStyle(.secondary)
-                }
+                MacSleepTimerStatus(model: model)
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
@@ -181,6 +178,7 @@ private struct MacPlayerPlaylistSheet: View {
 /// Displayed source lifetime. A later callback cannot borrow a freshly restored library session.
 struct MacPlayerPlaylistContext: Hashable, Sendable {
     let presentationID: UUID
+    let revision: UUID
     let deviceLibraryID: DeviceLibraryID?
     let deviceSessionID: UUID?
 
@@ -189,7 +187,7 @@ struct MacPlayerPlaylistContext: Hashable, Sendable {
 
 extension MacPlayerPlaylistContext {
     @MainActor init(model: MacAppModel) {
-        self.init(presentationID: model.libraryPresentationID,
+        self.init(presentationID: model.libraryPresentationID, revision: model.personalQueueStamp.revision,
                   deviceLibraryID: model.deviceLibraryID,
                   deviceSessionID: model.isUsingDeviceLibrary ? model.deviceCollection.librarySessionID : nil)
     }
@@ -228,7 +226,10 @@ private enum MacPlayerPlaylistAdmission {
     }
 
     static func canSave(model: MacAppModel, context: MacPlayerPlaylistContext) -> Bool {
-        canPresent(model: model, context: context, tracks: model.transport.queueEntries.map(\.track))
+        if model.transport.isPersonalQueue {
+            return context.matches(model) && !model.transport.queueEntries.isEmpty && model.personal.canCopy(current: model.personalPlaylistContext)
+        }
+        return canPresent(model: model, context: context, tracks: model.transport.queueEntries.map(\.track))
     }
 
     static func selection(model: MacAppModel, action: MacPlayerPlaylistAction) -> Result<MacPlayerPlaylistSelection, MacPlayerPlaylistIssue> {
@@ -243,7 +244,7 @@ private enum MacPlayerPlaylistAdmission {
     }
 
     private static func canPresent(model: MacAppModel, context: MacPlayerPlaylistContext, tracks: [Track]) -> Bool {
-        guard context.matches(model), !tracks.isEmpty else { return false }
+        guard context.matches(model), !tracks.isEmpty, !model.transport.isPersonalQueue else { return false }
         if model.isUsingDeviceLibrary {
             return model.deviceCollection.canEdit && MacDevicePlaylistAdditionRequest(model: model, tracks: tracks) != nil
         }
@@ -253,7 +254,7 @@ private enum MacPlayerPlaylistAdmission {
     private static func selection(model: MacAppModel, context: MacPlayerPlaylistContext, tracks: [Track],
                                   purpose: MacDevicePlaylistAdditionPurpose, title: String) -> Result<MacPlayerPlaylistSelection, MacPlayerPlaylistIssue> {
         guard context.matches(model) else { return .failure(.sourceChanged) }
-        guard !tracks.isEmpty else { return .failure(.selectionChanged) }
+        guard !tracks.isEmpty, !model.transport.isPersonalQueue else { return .failure(.selectionChanged) }
         if model.isUsingDeviceLibrary {
             guard model.deviceCollection.canEdit else { return .failure(.unavailable) }
             guard let request = MacDevicePlaylistAdditionRequest(model: model, tracks: tracks) else { return .failure(.selectionChanged) }
@@ -278,6 +279,7 @@ private struct MacMiniTrackSummary: View {
         let playlistAction = displayedEntry.map { MacPlayerPlaylistAction(context: playlistContext, entries: [$0]) }
         HStack(alignment: .top, spacing: 15) {
             MacTrackArtwork(model: model, track: transport.currentTrack, size: 92)
+                .environment(\.macPlaybackPolicy, model.transport.currentPlaybackPolicy)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
@@ -311,7 +313,7 @@ private struct MacMiniTrackSummary: View {
                     .font(.system(size: 17, weight: .bold, design: .rounded))
                     .lineLimit(2)
                     .help(transport.currentTrack?.title ?? "Choose music in your library")
-                Text(transport.currentTrack?.artist ?? (model.isDemo ? "Sample library · connect Plex to listen" : "Choose a song in your library"))
+                Text(transport.currentTrack?.artist ?? (model.isDemo ? "Sample collection · browsing only" : "Choose a song in your library"))
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -336,11 +338,11 @@ private struct MacPlaybackStatusLabel: View {
 
     var body: some View {
         Label(
-            transport.isPreparing ? "Preparing" : (transport.isPlaying ? "Playing" : "Paused"),
-            systemImage: transport.isPreparing ? "hourglass" : (transport.isPlaying ? "waveform" : "pause.fill")
+            transport.isPreparing && transport.playbackRequested ? "Preparing" : (transport.isActivelyPlaying ? "Playing" : (transport.isPlaying ? "Waiting" : "Paused")),
+            systemImage: transport.isActivelyPlaying ? "waveform" : (transport.playbackRequested ? "hourglass" : "pause.fill")
         )
         .font(.system(size: 10, weight: .medium))
-        .foregroundStyle(transport.isPlaying ? Color.accentColor : Color.secondary)
+        .foregroundStyle(transport.isActivelyPlaying ? Color.accentColor : Color.secondary)
     }
 }
 
@@ -366,8 +368,10 @@ private struct MacMiniUpcomingPreview: View {
         let sections = MacQueueSections(entries: model.transport.queueEntries, currentID: model.transport.currentEntryID)
         if let next = sections.upcoming.first {
             let action = MacPlayerPlaylistAction(context: playlistContext, entries: [next])
+            let position = MacQueuePositions(model.transport.queueEntries)[next.id]
             HStack(spacing: 10) {
-                MacTrackArtwork(model: model, track: next.track, size: 42)
+                MacTrackArtwork(model: model, track: next.track, size: 42, personalReference: next.listeningReference)
+                    .environment(\.macPlaybackPolicy, next.playbackPolicy)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(next.track.title)
@@ -390,6 +394,7 @@ private struct MacMiniUpcomingPreview: View {
                 .buttonStyle(.plain)
                 .disabled(model.isDemo)
                 .accessibilityLabel("Play \(next.track.title) now")
+                .macQueuePosition(position, policy: next.playbackPolicy)
                 .help("Play this queued song now")
                 Menu {
                     Button("Add to Playlist…", systemImage: "text.badge.plus") { addToPlaylist(action) }
@@ -402,10 +407,13 @@ private struct MacMiniUpcomingPreview: View {
                 .menuStyle(.borderlessButton)
                 .frame(width: 20)
                 .accessibilityLabel("Next song actions")
+                .macQueuePosition(position, policy: next.playbackPolicy)
             }
             .accessibilityIdentifier("mini-player-next-song")
         } else {
-            Text("Use Play Next or Add to Queue to line up another song.")
+            Text(model.transport.isPersonalQueue
+                 ? LocalizedStringResource("Play a song or playlist to start a new queue.")
+                 : LocalizedStringResource("Use Play Next or Add to Queue to line up another song."))
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -435,26 +443,72 @@ private struct MacSleepTimerMenu: View {
     }
 }
 
+/// Use the controller’s monotonic deadline. No second clock is started in a window.
 @MainActor
-private struct MacSleepTimerActions: View {
+struct MacSleepTimerStatus: View {
+    let model: MacAppModel
+    @Environment(\.scenePhase) private var scenePhase
+
+    var body: some View {
+        let expected = model.sleepTimerAdmission
+        if model.transport.sleepTimer.isActive {
+            HStack(spacing: 8) {
+                if model.transport.sleepTimer.mode == .duration, scenePhase == .active {
+                    TimelineView(.periodic(from: .now, by: 1)) { _ in
+                        timerLabel.monospacedDigit()
+                    }
+                } else {
+                    timerLabel
+                }
+                Button("Cancel Sleep Timer", systemImage: "xmark.circle") {
+                    model.setSleepTimer(expected: expected)
+                }
+                .buttonStyle(.plain)
+                .labelStyle(.iconOnly)
+                .help("Cancel sleep timer")
+                .accessibilityIdentifier("sleep-timer-cancel")
+            }
+            .font(.callout.weight(.medium))
+            .foregroundStyle(.primary)
+            .accessibilityElement(children: .contain)
+        }
+    }
+
+    @ViewBuilder private var timerLabel: some View {
+        if let description = model.transport.sleepTimerDescription {
+            Label(description, systemImage: "moon.zzz.fill")
+                .lineLimit(1)
+                .help(description)
+                .accessibilityLabel("Sleep timer")
+                .accessibilityValue(description)
+                .accessibilityIdentifier("sleep-timer-status")
+        }
+    }
+}
+
+@MainActor
+struct MacSleepTimerActions: View {
     let model: MacAppModel
 
     var body: some View {
+        let expected = model.sleepTimerAdmission
         if let description = model.transport.sleepTimerDescription {
             Text(description)
-            Button("Cancel Sleep Timer", systemImage: "xmark.circle") { model.setSleepTimer() }
+            Button("Cancel Sleep Timer", systemImage: "xmark.circle") {
+                model.setSleepTimer(expected: expected)
+            }
             Divider()
         }
         Group {
-            Button("15 Minutes") { model.setSleepTimer(minutes: 15) }
-            Button("30 Minutes") { model.setSleepTimer(minutes: 30) }
-            Button("1 Hour") { model.setSleepTimer(minutes: 60) }
+            Button("15 Minutes") { model.setSleepTimer(minutes: 15, expected: expected) }
+            Button("30 Minutes") { model.setSleepTimer(minutes: 30, expected: expected) }
+            Button("1 Hour") { model.setSleepTimer(minutes: 60, expected: expected) }
             Divider()
-            Button("At End of Track") { model.setSleepTimer(endOfTrack: true) }
-            Button("At End of Album") { model.setSleepTimer(endOfAlbum: true) }
+            Button("At End of Track") { model.setSleepTimer(endOfTrack: true, expected: expected) }
+            Button("At End of Album") { model.setSleepTimer(endOfAlbum: true, expected: expected) }
                 .disabled(model.transport.currentTrack?.albumID == nil)
         }
-        .disabled(model.transport.currentTrack == nil || model.isDemo)
+        .disabled(model.transport.currentTrack == nil || !model.canUseSelectedLibrary)
     }
 }
 
@@ -467,6 +521,7 @@ private struct MacCurrentTrack: View {
         let transport = model.transport
         HStack(spacing: 11) {
             MacTrackArtwork(model: model, track: transport.currentTrack, size: artworkSize)
+                .environment(\.macPlaybackPolicy, model.transport.currentPlaybackPolicy)
                 .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 3) {
@@ -475,7 +530,7 @@ private struct MacCurrentTrack: View {
                     .lineLimit(1)
                     .help(transport.currentTrack?.title ?? "Choose music from your library")
 
-                Text(transport.currentTrack?.artist ?? (model.isDemo ? "Sample library · connect Plex to listen" : "Choose music from your library"))
+                Text(transport.currentTrack?.artist ?? (model.isDemo ? "Sample collection · browsing only" : "Choose music from your library"))
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -486,7 +541,7 @@ private struct MacCurrentTrack: View {
                         .foregroundStyle(.orange)
                         .lineLimit(1)
                         .help(error)
-                } else if transport.isPreparing {
+                } else if transport.isPreparing && transport.playbackRequested {
                     Text("Preparing playback…")
                         .font(.system(size: 10))
                         .foregroundStyle(.secondary)
@@ -505,7 +560,7 @@ struct MacTransportControls: View {
         !model.isDemo && model.transport.currentTrack != nil
     }
 
-    private var showsPause: Bool { model.transport.isPlaying || model.transport.isPreparing }
+    private var showsPause: Bool { model.transport.playbackRequested }
 
     private var hasNext: Bool {
         let transport = model.transport
@@ -558,23 +613,61 @@ struct MacTransportControls: View {
 }
 
 /// Only this small view observes the playback clock.
+/// Keep native controls in place while reallocating rows. SwiftUI mirrors the
+/// placement in right-to-left interfaces. Only measured sizes cross the boundary.
+struct MacMeasuredPlayerLayout: Layout {
+    enum Kind { case actions, timeline }
+    let kind: Kind
+
+    private func plan(width: CGFloat?, subviews: Subviews) -> MacPlayerLayoutPlan {
+        let sizes = subviews.map { view in
+            let ideal = view.sizeThatFits(.unspecified)
+            if kind == .actions, let width, width.isFinite, width > 0, ideal.width > width {
+                return view.sizeThatFits(.init(width: width, height: nil))
+            }
+            return ideal
+        }
+        switch kind {
+        case .actions: return .actions(width: width, controls: sizes)
+        case .timeline: return .timeline(width: width, controls: sizes)
+        }
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        plan(width: proposal.width, subviews: subviews).size
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let frames = plan(width: bounds.width, subviews: subviews).frames
+        for (view, frame) in zip(subviews, frames) {
+            view.place(at: .init(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
+                       anchor: .topLeading, proposal: .init(frame.size))
+        }
+    }
+}
+
 @MainActor
 struct MacPlaybackTimeline: View {
     let model: MacAppModel
     var usesVividBackdrop = false
-    @State private var isScrubbing = false
-    @State private var scrubPosition: Double = 0
-    @State private var scrubEntryID: UUID?
+    @State private var scrub = MacPlaybackScrub()
 
-    private var duration: Double { max(model.transport.duration, 0) }
+    private var duration: Double {
+        let duration = model.transport.duration
+        return duration.isFinite ? max(duration, 0) : 0
+    }
     private var position: Double {
-        min(max(isScrubbing ? scrubPosition : model.transport.position, 0), duration)
+        scrub.display(occurrence: model.transport.currentEntryID, live: model.transport.position, duration: duration)
+    }
+    private var canSeek: Bool { !model.isDemo && model.transport.canSeek && duration > 0 }
+    private var spokenTime: Text {
+        duration > 0 ? Text("\(MacTime.string(position)) of \(MacTime.string(duration))") : Text("Duration unavailable")
     }
 
     var body: some View {
-        HStack(spacing: 7) {
+        MacMeasuredPlayerLayout(kind: .timeline) {
             Text(MacTime.string(position))
-                .frame(width: 34, alignment: .trailing)
+                .fixedSize()
                 .accessibilityHidden(true)
 
             Slider(
@@ -583,43 +676,34 @@ struct MacPlaybackTimeline: View {
                 onEditingChanged: editingChanged
             )
             .controlSize(.small)
-            .disabled(!model.transport.canSeek || model.isDemo)
+            .disabled(!canSeek)
             .accessibilityLabel("Playback position")
             .accessibilityIdentifier("player-position")
-            .accessibilityValue("\(MacTime.string(position)) of \(MacTime.string(duration))")
+            .accessibilityValue(spokenTime)
 
             Text(duration > 0 ? MacTime.string(duration) : "–:––")
-                .frame(width: 34, alignment: .leading)
+                .fixedSize()
                 .accessibilityHidden(true)
         }
-        .font(.system(size: 10).monospacedDigit())
+        .font(.callout.monospacedDigit())
         .foregroundStyle(usesVividBackdrop ? Color.primary : Color.secondary)
-        .onChange(of: model.transport.currentEntryID) {
-            isScrubbing = false
-            scrubEntryID = nil
-        }
+        .onChange(of: model.transport.currentEntryID) { scrub.cancelDrag() }
+        .onChange(of: canSeek) { if !canSeek { scrub.cancelDrag() } }
+        .onDisappear { scrub = .init() }
     }
 
     private func updatePosition(_ value: Double) {
-        if isScrubbing {
-            scrubPosition = value
-        } else {
-            // Keyboard adjustments need to work without a pointer drag session.
-            model.seek(to: value)
+        guard canSeek else { scrub.cancelDrag(); return }
+        if let target = scrub.update(value, occurrence: model.transport.currentEntryID, duration: duration) {
+            model.seek(to: target)
         }
     }
 
     private func editingChanged(_ editing: Bool) {
         if editing {
-            scrubPosition = model.transport.position
-            scrubEntryID = model.transport.currentEntryID
-            isScrubbing = true
-        } else {
-            if isScrubbing, scrubEntryID == model.transport.currentEntryID, model.transport.canSeek {
-                model.seek(to: scrubPosition)
-            }
-            isScrubbing = false
-            scrubEntryID = nil
+            scrub.begin(occurrence: canSeek ? model.transport.currentEntryID : nil, position: model.transport.position)
+        } else if let target = scrub.end(occurrence: model.transport.currentEntryID, duration: duration), canSeek {
+            model.seek(to: target)
         }
     }
 }
@@ -684,31 +768,36 @@ private struct MacAudioDetailsButton: View {
         .accessibilityLabel("Audio details")
         .accessibilityIdentifier("audio-details")
         .popover(isPresented: $isPresented) {
-            MacAudioDetails(transport: model.transport, isDemo: model.isDemo,
-                            sourceQuality: model.transport.currentTrack.flatMap { model.sourceQuality(for: $0) })
+            MacAudioDetails(model: model)
         }
     }
 }
 
 @MainActor
 private struct MacAudioDetails: View {
-    let transport: MacTransportModel
-    let isDemo: Bool
-    let sourceQuality: AudioQuality?
+    let model: MacAppModel
+    private var transport: MacTransportModel { model.transport }
 
     var body: some View {
+        ScrollView { details }
+            .scrollBounceBehavior(.basedOnSize)
+            .frame(width: 336, height: model.preparedOpeningKey == nil ? 288 : 374)
+            .accessibilityIdentifier("audio-details-popover")
+    }
+
+    private var details: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Audio Details")
                 .font(.headline)
 
-            if let track = transport.currentTrack {
+            if model.canUseSelectedLibrary || model.isDemo, let track = transport.currentTrack {
                 Text(track.title)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
                 Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 12) {
                     GridRow {
-                        Text("Source").foregroundStyle(.secondary)
+                        Text(model.savedQuality(for: track) == nil ? "Source" : "Saved file").foregroundStyle(.secondary)
                         Text(sourceDescription(for: track))
                     }
                     GridRow {
@@ -724,9 +813,12 @@ private struct MacAudioDetails: View {
                         Text(transport.outputDescription)
                     }
                 }
-                .font(.system(size: 12))
-
-                Text(isDemo ? "This is example metadata from the sample library." : "Source metadata describes the library file. It does not establish the format reaching your speakers.")
+                .font(.callout)
+                if let key = model.preparedOpeningKey {
+                    Divider()
+                    MacPreparedOpeningDisclosure(model: model, key: key).id(key)
+                }
+                Text(model.isDemo ? "This is example metadata from the sample library." : "Source metadata describes the library file. It does not establish the format reaching your speakers.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -736,12 +828,11 @@ private struct MacAudioDetails: View {
             }
         }
         .padding(20)
-        .frame(width: 320, alignment: .leading)
-        .accessibilityIdentifier("audio-details-popover")
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func sourceDescription(for track: Track) -> String {
-        guard let quality = sourceQuality ?? track.parts.first?.quality else { return "Unknown" }
+        guard let quality = model.savedQuality(for: track) ?? model.sourceQuality(for: track) ?? track.parts.first?.quality else { return "Unknown" }
         var facts: [String] = []
         if let codec = quality.codec, !codec.isEmpty { facts.append(codec.uppercased()) }
         if let bitDepth = quality.bitDepth { facts.append("\(bitDepth)-bit") }
@@ -752,12 +843,73 @@ private struct MacAudioDetails: View {
     }
 }
 
+private extension MacAppModel {
+    var preparedOpeningKey: MacOpeningInspection.Key? {
+        guard canUseSelectedLibrary, !isDemo, let occurrence = transport.currentEntryID,
+              let receipt = transport.upcomingInspectionID else { return nil }
+        return .init(presentation: libraryPresentationID, occurrence: occurrence, receipt: receipt)
+    }
+}
+
+@MainActor
+private struct MacPreparedOpeningDisclosure: View {
+    let model: MacAppModel
+    let key: MacOpeningInspection.Key
+    @State private var inspection = MacOpeningInspection()
+
+    private var isExpanded: Binding<Bool> {
+        Binding(get: { inspection.request?.key == key }, set: { value in
+            inspection.setExpanded(value && model.preparedOpeningKey == key, for: key)
+        })
+    }
+
+    var body: some View {
+        DisclosureGroup("Next track’s opening", isExpanded: isExpanded) {
+            if let reading = inspection.reading, reading.receipt == key.receipt, model.preparedOpeningKey == key {
+                VStack(alignment: .leading, spacing: 7) {
+                    LabeledContent("Measured duration", value: duration(reading.seconds))
+                    LabeledContent("Sample peak", value: MacOpeningInspection.Reading.level(reading.samplePeakDBFS))
+                    LabeledContent("Average level (RMS)", value: MacOpeningInspection.Reading.level(reading.rmsDBFS))
+                    Text("Measured before EQ and output volume, using only the opening already prepared for playback.")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .font(.callout)
+                .monospacedDigit()
+                .padding(.top, 6)
+            } else if inspection.isLoading {
+                ProgressView("Measuring levels…").controlSize(.small)
+            } else if inspection.request != nil {
+                Text("Levels are unavailable for this opening.").foregroundStyle(.secondary)
+            }
+        }
+        .accessibilityIdentifier("audio.upcoming.inspect")
+        .task(id: inspection.request?.id) {
+            guard let request = inspection.request, inspection.isLoading,
+                  request.key == key, model.preparedOpeningKey == key, !Task.isCancelled else { return }
+            let result = await model.transport.inspectUpcomingAudio(id: key.receipt)
+            guard !Task.isCancelled else { return }
+            inspection.finish(result.map {
+                MacOpeningInspection.Reading(receipt: $0.id, seconds: $0.seconds,
+                    samplePeakDBFS: $0.samplePeakDBFS, rmsDBFS: $0.rmsDBFS)
+            }, for: request, current: model.preparedOpeningKey)
+        }
+        .onDisappear { inspection.setExpanded(false, for: key) }
+    }
+
+    private func duration(_ seconds: Double) -> String {
+        if seconds < 0.001 { return "<0.001 s" }
+        return "\(seconds.formatted(.number.precision(.fractionLength(0...3)))) s"
+    }
+}
+
 @MainActor
 struct MacQueueInspector: View {
     let model: MacAppModel
     @State private var selection: Set<UUID> = []
     @State private var playlistSelection: MacPlayerPlaylistSelection?
     @State private var showsSaveQueue = false
+    @State private var personalCopy: MacPersonalCopy?
     @State private var showsEarlier = false
     @State private var playlistError: String?
 
@@ -765,6 +917,7 @@ struct MacQueueInspector: View {
         let playlistContext = MacPlayerPlaylistContext(model: model)
         let sections = MacQueueSections(entries: model.transport.queueEntries, currentID: model.transport.currentEntryID)
         let visibleSelection = selection.intersection(sections.selectableIDs(showsEarlier: showsEarlier))
+        let positions = MacQueuePositions(model.transport.queueEntries)
         VStack(alignment: .leading, spacing: 0) {
             MacQueueHeading(model: model, queueCount: model.transport.queueEntries.count, upcomingCount: sections.upcoming.count,
                             canSaveQueue: MacPlayerPlaylistAdmission.canSave(model: model, context: playlistContext)) {
@@ -772,7 +925,7 @@ struct MacQueueInspector: View {
             }
 
             if let current = sections.current {
-                MacQueueCurrentCard(model: model, entry: current, playlistContext: playlistContext, addToPlaylist: presentPlaylist)
+                MacQueueCurrentCard(model: model, entry: current, position: positions[current.id], playlistContext: playlistContext, addToPlaylist: presentPlaylist)
                 .padding(.horizontal, 14)
                 .padding(.bottom, 14)
             }
@@ -780,12 +933,13 @@ struct MacQueueInspector: View {
             Divider()
 
             if model.transport.queueEntries.isEmpty {
-                MacQueueEmptyState(isDemo: model.isDemo)
+                MacQueueEmptyState(isDemo: model.isDemo, isPersonal: model.transport.isPersonalQueue)
             } else {
                 MacQueueList(
                     model: model,
                     upcoming: sections.upcoming,
                     earlier: sections.earlier,
+                    positions: positions,
                     selection: $selection,
                     showsEarlier: $showsEarlier,
                     playlistContext: playlistContext,
@@ -800,6 +954,17 @@ struct MacQueueInspector: View {
         .sheet(item: $playlistSelection) { selection in
             MacPlayerPlaylistSheet(model: model, selection: selection)
         }
+        .sheet(item: $personalCopy) { ticket in
+            MacPlaylistNameSheet(
+                model: model, title: "Save as Personal Playlist",
+                message: "Save all \(ticket.entries.count) songs on this device, including repeats in queue order.",
+                initialName: "Listening Session"
+            ) { name in
+                try await model.personal.saveCopy(ticket, title: name, entries: model.transport.queueEntries,
+                    current: model.personalPlaylistContext, stamp: model.personalQueueStamp)
+            }
+        }
+        .onChange(of: model.personal.epoch) { personalCopy = nil }
         .sheet(isPresented: $showsSaveQueue) {
             MacPlaylistNameSheet(
                 model: model,
@@ -833,7 +998,11 @@ struct MacQueueInspector: View {
 
     private func saveQueue(context: MacPlayerPlaylistContext) {
         guard context.matches(model) else { playlistError = MacPlayerPlaylistIssue.sourceChanged.message; return }
-        if model.isUsingDeviceLibrary {
+        if model.transport.isPersonalQueue {
+            personalCopy = model.personal.copy(entries: model.transport.queueEntries,
+                current: model.personalPlaylistContext, stamp: model.personalQueueStamp)
+            if personalCopy == nil { playlistError = MacPlayerPlaylistIssue.selectionChanged.message }
+        } else if model.isUsingDeviceLibrary {
             // Capture the complete current queue at the tap; the typed sheet never resamples it.
             switch MacPlayerPlaylistAdmission.saveSelection(model: model, context: context) {
             case .success(let selection): playlistSelection = selection; playlistError = nil
@@ -872,6 +1041,7 @@ private struct MacQueueSections {
 @MainActor
 private struct MacQueueEmptyState: View {
     let isDemo: Bool
+    let isPersonal: Bool
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
@@ -884,7 +1054,9 @@ private struct MacQueueEmptyState: View {
                 .font(.system(.title3, design: .rounded).weight(.bold))
                 .accessibilityAddTraits(.isHeader)
             Text(isDemo
-                 ? LocalizedStringResource("Sample music is for browsing. Connect Plex in Library to start listening.")
+                 ? LocalizedStringResource("Sample collection · browsing only.")
+                 : isPersonal
+                 ? LocalizedStringResource("Play a song or a personal playlist from your library to start a new queue.")
                  : LocalizedStringResource("Find a song, or browse Library and use Play Next or Add to Queue."))
                 .font(.callout)
                 .foregroundStyle(.secondary)
@@ -964,11 +1136,7 @@ private struct MacQueueHeading: View {
                 .buttonStyle(.glass)
                 .controlSize(.small)
             }
-            if let timer = model.transport.sleepTimerDescription {
-                Label(timer, systemImage: "moon.zzz.fill")
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(Color.accentColor)
-            }
+            MacSleepTimerStatus(model: model)
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 16)
@@ -979,6 +1147,7 @@ private struct MacQueueHeading: View {
 private struct MacQueueCurrentCard: View {
     let model: MacAppModel
     let entry: QueueEntry
+    let position: MacQueuePositions.Position?
     let playlistContext: MacPlayerPlaylistContext
     let addToPlaylist: (MacPlayerPlaylistAction) -> Void
 
@@ -1000,9 +1169,11 @@ private struct MacQueueCurrentCard: View {
                 .menuStyle(.borderlessButton)
                 .frame(width: 20)
                 .accessibilityLabel("Current song actions")
+                .macQueuePosition(position, policy: entry.playbackPolicy)
             }
             HStack(alignment: .top, spacing: 12) {
-                MacTrackArtwork(model: model, track: entry.track, size: 62)
+                MacTrackArtwork(model: model, track: entry.track, size: 62, personalReference: entry.listeningReference)
+                    .environment(\.macPlaybackPolicy, entry.playbackPolicy)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 5) {
                     Text(entry.track.title)
@@ -1013,9 +1184,12 @@ private struct MacQueueCurrentCard: View {
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
+                    MacSongLabelLine(model: model, track: entry.track, compact: true)
                     MacPlaybackStatusLabel(transport: model.transport)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityElement(children: .combine)
+                .macQueuePosition(position, policy: entry.playbackPolicy)
             }
         }
         .padding(12)
@@ -1032,16 +1206,19 @@ private struct MacQueueList: View {
     let model: MacAppModel
     let upcoming: [QueueEntry]
     let earlier: [QueueEntry]
+    let positions: MacQueuePositions
+    @State private var pendingRemoval: MacQueueRemovalFocus?
     @Binding var selection: Set<UUID>
     @Binding var showsEarlier: Bool
     let playlistContext: MacPlayerPlaylistContext
     let addToPlaylist: (MacPlayerPlaylistAction) -> Void
 
     var body: some View {
+        let visible = upcoming.map(\.id) + (showsEarlier ? earlier.map(\.id) : [])
         List(selection: $selection) {
             Section("Next") {
                 if let next = upcoming.first {
-                    MacQueueRow(model: model, entry: next, isNext: true)
+                    MacQueueRow(model: model, entry: next, isNext: true, position: positions[next.id])
                         .tag(next.id)
                 } else {
                     Text("Nothing queued after this song.")
@@ -1054,7 +1231,7 @@ private struct MacQueueList: View {
             if upcoming.count > 1 {
                 Section("Later") {
                     ForEach(upcoming.dropFirst()) { entry in
-                        MacQueueRow(model: model, entry: entry, isNext: false)
+                        MacQueueRow(model: model, entry: entry, isNext: false, position: positions[entry.id])
                             .tag(entry.id)
                     }
                 }
@@ -1063,7 +1240,7 @@ private struct MacQueueList: View {
             if !earlier.isEmpty {
                 DisclosureGroup(isExpanded: $showsEarlier) {
                     ForEach(earlier) { entry in
-                        MacQueueRow(model: model, entry: entry, isNext: false)
+                        MacQueueRow(model: model, entry: entry, isNext: false, position: positions[entry.id])
                             .tag(entry.id)
                     }
                 } label: {
@@ -1089,15 +1266,23 @@ private struct MacQueueList: View {
             model.selectQueueEntry(id)
         }
         .onDeleteCommand {
-            let visibleIDs = Set(upcoming.map(\.id) + (showsEarlier ? earlier.map(\.id) : []))
-            let selectedIDs = selection.intersection(visibleIDs)
-            guard !selectedIDs.isEmpty else { return }
+            let selectedIDs = selection.intersection(visible)
+            guard !selectedIDs.isEmpty, model.canUseSelectedLibrary else { return }
+            pendingRemoval = MacQueueRemovalFocus(visible: visible, removing: selectedIDs)
             model.removeQueueEntries(selectedIDs)
         }
+        .onChange(of: visible) { _, updated in
+            defer { pendingRemoval = nil }
+            if let replacement = pendingRemoval?.restoredID(visible: updated, selection: selection) {
+                selection = [replacement]
+            }
+        }
+        .onDisappear { pendingRemoval = nil }
+        .focusSection()
     }
 }
 
-private struct MacQueueSelection {
+private struct MacQueueRowSelection {
     let entries: [QueueEntry]
     let ids: Set<UUID>
     let currentID: UUID?
@@ -1140,7 +1325,7 @@ private struct MacQueueSelectionBar: View {
     let addToPlaylist: (MacPlayerPlaylistAction) -> Void
 
     var body: some View {
-        let selected = MacQueueSelection(entries: model.transport.queueEntries, ids: selection, currentID: model.transport.currentEntryID)
+        let selected = MacQueueRowSelection(entries: model.transport.queueEntries, ids: selection, currentID: model.transport.currentEntryID)
         let tracks = selected.tracks
         let additionEntries = MacDevicePlaylistSelection.completeSelection(model.transport.queueEntries, ids: selection)
         let playlistAction = additionEntries.map { MacPlayerPlaylistAction(context: playlistContext, entries: $0) }
@@ -1190,7 +1375,7 @@ private struct MacQueueSelectionSummary: View {
 @MainActor
 private struct MacQueueSelectionActions: View {
     let model: MacAppModel
-    let selected: MacQueueSelection
+    let selected: MacQueueRowSelection
     let playlistAction: MacPlayerPlaylistAction?
     let addToPlaylist: (MacPlayerPlaylistAction) -> Void
 
@@ -1216,7 +1401,7 @@ private struct MacQueueSelectionActions: View {
 @MainActor
 private struct MacQueueMoveActions: View {
     let model: MacAppModel
-    let selected: MacQueueSelection
+    let selected: MacQueueRowSelection
 
     var body: some View {
         HStack(spacing: 4) {
@@ -1247,7 +1432,7 @@ private struct MacQueueMoveActions: View {
 @MainActor
 private struct MacQueueMembershipActions: View {
     let model: MacAppModel
-    let selected: MacQueueSelection
+    let selected: MacQueueRowSelection
     let playlistAction: MacPlayerPlaylistAction?
     let addToPlaylist: (MacPlayerPlaylistAction) -> Void
 
@@ -1281,7 +1466,10 @@ private struct MacQueueActions: View {
     let addToPlaylist: (MacPlayerPlaylistAction) -> Void
 
     var body: some View {
-        let selected = MacQueueSelection(entries: model.transport.queueEntries, ids: ids, currentID: model.transport.currentEntryID)
+        let selected = MacQueueRowSelection(entries: model.transport.queueEntries, ids: ids, currentID: model.transport.currentEntryID)
+        if let selectedID = selected.singleID, let track = selected.entries.first(where: { $0.id == selectedID })?.track {
+            MacFavouriteButton(model: model, track: track)
+        }
         Button(selected.singleID == model.transport.currentEntryID ? "Play from Beginning" : "Play Now", systemImage: "play.fill") {
             guard let selectedID = selected.singleID else { return }
             model.selectQueueEntry(selectedID)
@@ -1326,10 +1514,12 @@ private struct MacQueueRow: View {
     let model: MacAppModel
     let entry: QueueEntry
     let isNext: Bool
+    let position: MacQueuePositions.Position?
 
     var body: some View {
         HStack(spacing: 10) {
-            MacTrackArtwork(model: model, track: entry.track, size: isNext ? 50 : 36)
+            MacTrackArtwork(model: model, track: entry.track, size: isNext ? 50 : 36, personalReference: entry.listeningReference)
+                .environment(\.macPlaybackPolicy, entry.playbackPolicy)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
                 Text(entry.track.title)
@@ -1339,17 +1529,32 @@ private struct MacQueueRow: View {
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
+                MacSongLabelLine(model: model, track: entry.track, compact: true)
             }
             Spacer(minLength: 4)
             if let duration = entry.track.duration, duration.isFinite, duration > 0 {
                 Text(MacTime.string(duration))
-                    .font(.system(size: 10).monospacedDigit())
+                    .font(.callout.monospacedDigit())
                     .foregroundStyle(.secondary)
             }
         }
         .padding(.vertical, 4)
         .help("\(entry.track.title)\n\(entry.track.artist)")
         .accessibilityElement(children: .combine)
+        .macQueuePosition(position, policy: entry.playbackPolicy)
         .accessibilityIdentifier("queue-entry-\(entry.id.uuidString)")
+    }
+}
+
+private extension View {
+    @ViewBuilder
+    func macQueuePosition(_ position: MacQueuePositions.Position?, policy: QueueEntryPlaybackPolicy) -> some View {
+        if let position {
+            if policy == .downloadedOnly {
+                accessibilityValue("Song \(position.number) of \(position.total), saved original only")
+            } else {
+                accessibilityValue("Song \(position.number) of \(position.total)")
+            }
+        } else { self }
     }
 }

@@ -1,5 +1,12 @@
+#if canImport(CryptoKit)
 import CryptoKit
+#else
+import Crypto
+#endif
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 import RevAMPedDomain
 import Synchronization
 import Testing
@@ -96,7 +103,7 @@ private final class OfflineVaultCredentials: CredentialStore {
     func write(_ data: Data) throws { state.withLock { $0.data = data } }
     func remove() throws { state.withLock { $0.data = nil } }
 }
-private actor OfflineVaultTransport: PlexTransport {
+private actor OfflineVaultTransport: SyntheticOriginalTransport {
     let person: String
     private(set) var paths: [String] = []
     init(person: String) { self.person = person }
@@ -171,6 +178,20 @@ private struct OfflineVaultFixture: Sendable {
 
 @Suite("Device offline grant — injected presence, actual MAC, no native presence claims")
 struct ProtectedOfflineVaultTests {
+    @Test func syntheticOriginalCannotAcquireFromNetworkWhenTransferIsNotInjected() async throws {
+        let f = try OfflineVaultFixture(); defer { f.remove() }
+        let client = try f.coldClient()
+        _ = try await client.homeMembers()
+        _ = try await client.selectHomeMember(id: f.track.id.account, pin: "1234")
+        let enrollment = try #require(await client.currentVerifiedHomeEnrollment())
+        let before = await f.transport.paths
+        await #expect(throws: PlexError.downloadEligibilityUnverified) {
+            _ = try await client.downloadOriginalForEnrollment(track: f.track, part: f.track.parts[0],
+                                                               enrollment: enrollment, maximumBytes: 64)
+        }
+        #expect(await f.transport.paths == before)
+    }
+
     @Test func genuineDeliverySealsAndUntrustedRoundTripUnlocksOnlyAnOpaqueSession() async throws {
         let f = try OfflineVaultFixture(); defer { f.remove() }
         let inputs = try await f.inputs(); let envelope = try await f.seal(inputs)
@@ -393,5 +414,178 @@ struct ProtectedOfflineVaultTests {
         let after = await a.transport.paths; let restored = try await cold.restoredAuthorizationAccountID()
         #expect(after == before && restored == nil)
         #expect(backend.state.withLock { $0.keys[ProtectedOfflineScope(bi.2)] != nil })
+    }
+}
+
+private extension OfflineVaultFixture {
+    /// Exercises the Store SPI using a real selected-person completion. The
+    /// Store test suite separately verifies retained bytes and the public APIs.
+    func activatedListing() async throws -> ProtectedOfflineLibrarySealOperation {
+        let (enrollment, download, item) = try await inputs()
+        let source = try ProtectedOfflineLibraryLocator(principal: item.recording.principal, storeID: item.storeID,
+            serverMachineID: item.recording.serverMachineID, libraryID: item.recording.libraryID)
+        let row = try ProtectedOfflineLibraryCapturedItem(artifact: item,
+            selectedPartPathSHA256: SHA256.hash(data: Data(track.parts[0].path.utf8)).map { String(format: "%02x", $0) }.joined(),
+            presentation: .init(title: track.title, artist: track.artist, album: track.album), quality: .init())
+        let captured = try ProtectedOfflineLibraryCapture(source: source, storeOwnerID: UUID(), items: [row],
+            collections: [], queue: .init(), artwork: [], issues: [])
+        let inventory = try await client.protectedLibraryInventory(source, download: download)
+        let proposal = try await client.prepareProtectedLibrary(enrollment: enrollment, download: download,
+            artifact: item, capture: captured, inventory: inventory, grants: [:], prior: nil, artwork: [])
+        try await client.activateProtectedLibrary(proposal, download: download)
+        try await client.releaseVerifiedOriginalDownload(download)
+        return proposal
+    }
+}
+
+@Suite("Protected downloaded library • grant broker and ledger")
+struct ProtectedOfflineLibraryVaultTests {
+    @Test func eachPresenceAndPublicationIsSingleUseAndScopedToItsIssuer() async throws {
+        let f = try OfflineVaultFixture(); defer { f.remove() }
+        let proposal = try await f.activatedListing()
+        let issuer = try f.coldClient()
+        let stranger = try f.coldClient()
+        let frame = proposal.envelope
+        let grant = [frame.grantID: frame]
+        let id = frame.storedArtifact.artifactID
+        let intent = try await issuer.beginProtectedLibraryUnlock(proposal.source)
+        let before = f.backend.state.withLock { $0.reads }
+        let candidate = try await issuer.prepareProtectedLibraryUnlock(proposal.source, epoch: intent.epoch,
+            storeOwnerID: proposal.storeOwnerID, projection: proposal.projectionData, grants: grant)
+        #expect(await issuer.currentDownloadedOnlyLibrarySession() == nil)
+        await #expect(throws: ProtectedOfflineError.sessionRetired) {
+            _ = try await issuer.prepareProtectedLibraryUnlock(proposal.source, epoch: intent.epoch,
+                storeOwnerID: proposal.storeOwnerID, projection: proposal.projectionData, grants: grant)
+        }
+        await #expect(throws: ProtectedOfflineError.sessionRetired) {
+            _ = try await stranger.publishProtectedLibrary(candidate, memberIDs: [id], artworkIDs: []) { _, _, _ in () }
+        }
+        let session = try await issuer.publishProtectedLibrary(candidate, memberIDs: [id], artworkIDs: []) { current, _, _ in current }
+        #expect(session.issuingStoreOwnerID == proposal.storeOwnerID)
+        #expect(await issuer.currentDownloadedOnlyLibrarySession()?.id == session.id)
+        await #expect(throws: ProtectedOfflineError.sessionRetired) {
+            _ = try await issuer.publishProtectedLibrary(candidate, memberIDs: [id], artworkIDs: []) { _, _, _ in () }
+        }
+        f.clock.advance(3)
+        let writes = f.backend.state.withLock { $0.writes }
+        try session.withCurrentAccess(for: Set([id])) {}
+        #expect(f.backend.state.withLock { $0.writes } == writes + 1)
+        try session.withCurrentAccess(for: id) {}
+        #expect(f.backend.state.withLock { $0.reads } == before + 1)
+        #expect(f.backend.state.withLock { $0.writes } == writes + 1)
+        #expect(!String(reflecting: session).contains(f.bootstrap))
+        await issuer.lockProtectedOfflineAccess()
+        #expect(throws: (any Error).self) { try session.withCurrentAccess(for: id) {} }
+    }
+
+    @Test(arguments: ["throw", "empty", "stale", "changed-head", "generation", "unknown", "rollback"])
+    func rejectedPublicationLeavesNoCurrentSessionAndNoImplicitRetry(_ fault: String) async throws {
+        let f = try OfflineVaultFixture(); defer { f.remove() }
+        let proposal = try await f.activatedListing()
+        let issuer = try f.coldClient()
+        let intent = try await issuer.beginProtectedLibraryUnlock(proposal.source)
+        let frame = proposal.envelope
+        let id = frame.storedArtifact.artifactID
+        let before = f.backend.state.withLock { $0.reads }
+        let candidate = try await issuer.prepareProtectedLibraryUnlock(proposal.source, epoch: intent.epoch,
+            storeOwnerID: proposal.storeOwnerID, projection: proposal.projectionData, grants: [frame.grantID: frame])
+        let scope = ProtectedOfflineScope(proposal.source)
+        switch fault {
+        case "stale": await issuer.lockProtectedOfflineAccess()
+        case "changed-head": f.backend.state.withLock { $0.anchors[scope]?.heads = [] }
+        case "generation": f.backend.state.withLock { $0.anchors[scope]?.generation = UUID() }
+        case "rollback": f.clock.advance(-1)
+        default: break
+        }
+        let members: Set<UUID> = fault == "empty" ? [] : fault == "unknown" ? [UUID()] : [id]
+        await #expect(throws: (any Error).self) {
+            _ = try await issuer.publishProtectedLibrary(candidate, memberIDs: members, artworkIDs: []) { _, _, _ in
+                if fault == "throw" { throw ProtectedOfflineError.invalidBinding }
+            }
+        }
+        #expect(await issuer.currentDownloadedOnlyLibrarySession() == nil)
+        await #expect(throws: ProtectedOfflineError.sessionRetired) {
+            _ = try await issuer.publishProtectedLibrary(candidate, memberIDs: [id], artworkIDs: []) { _, _, _ in () }
+        }
+        #expect(f.backend.state.withLock { $0.reads } == before + 1)
+        await #expect(throws: ProtectedOfflineError.downloadedOnly) { _ = try await issuer.servers() }
+    }
+
+    @Test func unrelatedHighWaterChangeAndNewerHeadSurviveCompensation() async throws {
+        let f = try OfflineVaultFixture(); defer { f.remove() }
+        let proposal = try await f.activatedListing()
+        let scope = ProtectedOfflineScope(proposal.source)
+        var anchor = try #require(f.backend.state.withLock { $0.anchors[scope] })
+        let original = try #require(anchor.heads.first)
+        let otherID = UUID()
+        let other = ProtectedOfflineGrant(id: otherID, digest: String(repeating: "a", count: 64),
+                                           expiresAt: anchor.grants[0].expiresAt, revoked: false)
+        anchor.grants.append(other)
+        let newer = ProtectedOfflineLibraryHead(serverMachineID: original.serverMachineID, libraryID: original.libraryID,
+            projectionID: UUID(), frameVersion: 1, digest: other.digest, grantIDs: [otherID], artwork: [])
+        anchor.heads = [newer]
+        anchor.revision = UUID()
+        anchor.highWater += 10
+        try anchor.validate()
+        let current = anchor
+        f.backend.state.withLock { $0.anchors[scope] = current }
+        let status = try await f.client.reconcileProtectedLibrary(proposal, prior: nil)
+        #expect(status.disposition == .foreignHeadPreserved)
+        #expect(status.mayRemoveGrant && status.mayRemoveProjection)
+        let final = try #require(f.backend.state.withLock { $0.anchors[scope] })
+        #expect(final.heads == [newer] && final.highWater == current.highWater)
+        #expect(final.grants[0].revoked && !final.grants[1].revoked)
+        #expect(final.generation == current.generation)
+    }
+
+    @Test(arguments: ["elevated-version", "v1-with-head", "repeated-grant", "unknown-grant", "reused-head",
+                      "too-many-ledger-entries", "oversize-frame", "bad-digest", "oversize-art", "malformed-time"])
+    func anchorRejectsMalformedScopeAndInventories(_ cause: String) async throws {
+        let f = try OfflineVaultFixture(); defer { f.remove() }
+        let proposal = try await f.activatedListing()
+        let scope = ProtectedOfflineScope(proposal.source)
+        var anchor = try #require(f.backend.state.withLock { $0.anchors[scope] })
+        let first = try #require(anchor.heads.first)
+        switch cause {
+        case "elevated-version": anchor.version = 3
+        case "v1-with-head": anchor.version = 1
+        case "repeated-grant": anchor.grants.append(anchor.grants[0])
+        case "reused-head": anchor.heads.append(first)
+        case "malformed-time": anchor.highWater = -1
+        case "too-many-ledger-entries":
+            let sample = anchor.grants[0]
+            for _ in 1..<1_024 {
+                anchor.grants.append(.init(id: UUID(), digest: sample.digest, expiresAt: sample.expiresAt, revoked: true))
+            }
+            try anchor.validate()
+            anchor.grants.append(.init(id: UUID(), digest: sample.digest, expiresAt: sample.expiresAt, revoked: true))
+        default:
+            let art: [ProtectedOfflineLibraryHeadArtwork] = cause == "oversize-art"
+                ? [.init(id: UUID(), digest: first.digest, bytes: 4_194_305)] : []
+            anchor.heads = [.init(serverMachineID: first.serverMachineID, libraryID: first.libraryID,
+                projectionID: first.projectionID, frameVersion: cause == "oversize-frame" ? 2 : 1,
+                digest: cause == "bad-digest" ? "FF" : first.digest,
+                grantIDs: cause == "unknown-grant" ? [UUID()] : first.grantIDs, artwork: art)]
+        }
+        #expect(throws: (any Error).self) { try anchor.validate() }
+    }
+
+    @Test func boundedPresentationAndUnambiguousOccurrenceSelection() throws {
+        let maxTitle = String(repeating: "é", count: 1_024)
+        let genres = Array(repeating: String(repeating: "g", count: 256), count: 64)
+        _ = try ProtectedOfflinePresentation(title: maxTitle, artist: "", album: "", durationSeconds: 604_800,
+                                              discNumber: 65_535, trackNumber: 1, year: 9_999, genres: genres)
+        #expect(throws: (any Error).self) { _ = try ProtectedOfflinePresentation(title: maxTitle + "X", artist: "", album: "") }
+        #expect(throws: (any Error).self) { _ = try ProtectedOfflinePresentation(title: "Bad\nTitle", artist: "", album: "") }
+        #expect(throws: (any Error).self) { _ = try ProtectedOfflinePresentation(title: "", artist: "", album: "", genres: genres + ["x"]) }
+        #expect(throws: (any Error).self) { _ = try ProtectedOfflinePresentation(title: "", artist: "", album: "", durationSeconds: .infinity) }
+        let id = UUID()
+        let rows = try (0..<4_096).map { index in
+            try ProtectedOfflineLibraryOccurrence(id: UUID(), ordinal: index, selectedArtifactID: id,
+                                                  capturedSourceIntent: .downloadedOnly, availability: .ready)
+        }
+        _ = try ProtectedOfflineLibraryQueue(occurrences: rows, capturedCurrentOccurrenceID: rows[2].id, capturedPositionSeconds: 2)
+        #expect(throws: (any Error).self) { _ = try ProtectedOfflineLibraryQueue(occurrences: rows + [rows[0]]) }
+        #expect(throws: (any Error).self) { _ = try ProtectedOfflineLibraryQueue(occurrences: rows, capturedCurrentOccurrenceID: UUID()) }
     }
 }

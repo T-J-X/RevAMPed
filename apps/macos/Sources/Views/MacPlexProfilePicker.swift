@@ -59,7 +59,7 @@ struct MacPlexProfilePicker: View {
 
     private var canSwitch: Bool {
         guard !isBusy, let selectedProfile, selectedProfile.id != currentProfileID else { return false }
-        return !selectedProfile.isProtected || !pin.isEmpty
+        return !selectedProfile.isProtected || (pin.utf8.count == 4 && pin.utf8.allSatisfy { (48...57).contains($0) })
     }
 
     var body: some View {
@@ -112,9 +112,6 @@ struct MacPlexProfilePicker: View {
         }
         .padding(24)
         .frame(minWidth: 490, idealWidth: 540, maxWidth: 620)
-        .onAppear {
-            if profiles.isEmpty && !isLoading { beginReload() }
-        }
         .onChange(of: profiles) { _, updated in
             if let selectedProfileID, !updated.contains(where: { $0.id == selectedProfileID }) {
                 self.selectedProfileID = nil
@@ -297,7 +294,7 @@ private struct MacPlexProfilePINEntry: View {
                 .onSubmit(submit)
                 .disabled(isBusy)
                 .frame(maxWidth: 230)
-            Text("Enter this profile’s Plex Home PIN.")
+            Text("Enter this profile’s four-digit Plex Home PIN.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }

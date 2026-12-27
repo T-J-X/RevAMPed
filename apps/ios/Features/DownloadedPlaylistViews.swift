@@ -5,7 +5,9 @@ import LibraryStore
 
 /// Browses persisted captures, independently of current server membership and transfer jobs.
 struct DownloadedPlaylistLibrary: View {
+    @Environment(MusicWindow.self) private var musicWindow
     let model: AppModel
+    let openServices: () -> Void
     @State private var query = ""
     @State private var prepared: SavedPlaylistIndex?
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -29,10 +31,11 @@ struct DownloadedPlaylistLibrary: View {
                             .frame(maxWidth: .infinity, minHeight: 120)
                     } else if let result, result.rows.isEmpty {
                         if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            SavedPlaylistLibraryEmpty(isDeviceLibrary: false, openPlaylists: {
+                            SavedPlaylistLibraryEmpty(isDeviceLibrary: false, canDownload: model.canRequestOfflineOriginals,
+                                                      openServices: model.isDesignStudy ? nil : openServices, openPlaylists: {
                                 guard context == model.downloadsContext else { return }
-                                model.requestedDestination = "playlists"
-                            }, openLibrary: { model.requestedDestination = "library" })
+                                musicWindow.show(.playlists)
+                            }, openLibrary: { musicWindow.show(.library) })
                         } else {
                             ContentUnavailableView.search(text: query)
                         }
@@ -50,17 +53,17 @@ struct DownloadedPlaylistLibrary: View {
                         }
                     }
                 } else if model.isUsingDeviceLibrary {
-                    SavedPlaylistLibraryEmpty(isDeviceLibrary: true, openPlaylists: {
+                    SavedPlaylistLibraryEmpty(isDeviceLibrary: true, canDownload: false, openServices: nil, openPlaylists: {
                         guard model.isUsingDeviceLibrary else { return }
-                        model.requestedDestination = "playlists"
+                        musicWindow.show(.playlists)
                     }, openLibrary: {
                         guard model.isUsingDeviceLibrary else { return }
-                        model.requestedDestination = "library"
+                        musicWindow.show(.library)
                     })
                 } else {
-                    ContentUnavailableView("Choose your Plex profile", systemImage: "person.crop.circle",
-                        description: Text("Saved Plex playlists belong to the selected person. Imported music stays in Library."))
-                    Button("Open Library", systemImage: "square.stack") { model.requestedDestination = "library" }
+                    ContentUnavailableView("No saved playlists", systemImage: "music.note.list",
+                        description: Text("Saved playlists from your current library appear here."))
+                    Button("Open Playlists", systemImage: "music.note.list") { musicWindow.show(.playlists) }
                         .buttonStyle(.glass)
                         .frame(minHeight: 44)
                 }
@@ -92,6 +95,8 @@ struct DownloadedPlaylistLibrary: View {
 
 private struct SavedPlaylistLibraryEmpty: View {
     let isDeviceLibrary: Bool
+    let canDownload: Bool
+    let openServices: (() -> Void)?
     let openPlaylists: () -> Void
     let openLibrary: () -> Void
 
@@ -100,11 +105,15 @@ private struct SavedPlaylistLibraryEmpty: View {
             if isDeviceLibrary {
                 Label("Playlists on this device", systemImage: "music.note.list")
             } else {
-                Label("Keep a playlist with you", systemImage: "music.note.list")
+                Label(canDownload ? "Keep a playlist with you" : "No saved playlists", systemImage: "music.note.list")
             }
         } description: {
             if isDeviceLibrary {
-                Text("Create and browse device playlists in Playlists. Imported music stays in Library, without signing in to Plex.")
+                Text("Create and browse device playlists in Playlists. Imported music stays in Library.")
+            } else if !canDownload, openServices != nil {
+                Text("New Plex downloads are unavailable. Choose On this device in Connected Services to make playlists from files you own.")
+            } else if !canDownload {
+                Text("This study uses sample tracks. Offline copies are unavailable.")
             } else {
                 Text("Open a Plex playlist and choose Download playlist. Its order and repeated songs stay in the saved copy, even if some Originals are unavailable.")
             }
@@ -115,6 +124,7 @@ private struct SavedPlaylistLibraryEmpty: View {
                         .buttonStyle(.glassProminent)
                         .frame(minHeight: 44)
                         .accessibilityIdentifier("offline.playlists.empty.openPlaylists")
+                    if !canDownload, let openServices { OpenServicesButton(action: openServices) }
                     if isDeviceLibrary {
                         Button("Open Library", systemImage: "square.stack", action: openLibrary)
                             .buttonStyle(.glass)
@@ -155,15 +165,12 @@ private struct SavedPlaylistIndex: Sendable {
     let rows: [Row]
 
     @concurrent static func prepare(key: Key, snapshots: [DownloadedPlaylistSnapshot]) async -> Self {
-        let query = key.query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let query = MusicSearchQuery(key.query)
         var rows: [Row] = []
         for snapshot in snapshots {
             if Task.isCancelled { return Self(key: key, rows: []) }
-            let matches = query.isEmpty || snapshot.collection.title.localizedStandardContains(query)
-                || snapshot.occurrences.contains { occurrence in
-                    [occurrence.track.title, occurrence.track.artist, occurrence.track.album]
-                        .contains { $0.localizedStandardContains(query) }
-                }
+            let matches = query.isEmpty || query.matches(playlistTitle: snapshot.collection.title)
+                || snapshot.occurrences.contains { !Task.isCancelled && query.matches($0.track) }
             guard matches else { continue }
             var seen: Set<MediaID> = []
             let covers = snapshot.occurrences.lazy.map(\.track)
@@ -346,14 +353,12 @@ private struct DownloadedPlaylistDetail: View {
     }
 
     private func play(_ occurrenceID: UUID) {
-        Task {
-            guard context == model.downloadsContext, !Task.isCancelled,
-                  let snapshot = model.downloadedPlaylists?.snapshots.first(where: { $0.id == collectionID }) else { return }
-            let occurrences = snapshot.occurrences.filter { snapshot.availableOccurrenceIDs.contains($0.id) }
-            guard let index = occurrences.firstIndex(where: { $0.id == occurrenceID }) else { return }
-            let tracks = occurrences.map(\.track)
-            await model.play(tracks, startingAtIndex: index, playbackPolicy: .downloadedOnly)
-        }
+        guard context == model.downloadsContext,
+              let snapshot = model.downloadedPlaylists?.snapshots.first(where: { $0.id == collectionID }) else { return }
+        let occurrences = snapshot.occurrences.filter { snapshot.availableOccurrenceIDs.contains($0.id) }
+        guard let index = occurrences.firstIndex(where: { $0.id == occurrenceID }) else { return }
+        model.requestPlayback(occurrences.map(\.track), startingAtIndex: index,
+                              expectedContextID: context.presentationID, playbackPolicy: .downloadedOnly)
     }
 }
 
@@ -403,15 +408,21 @@ private struct SavedPlaylistDetailActions: View {
 
     private var menu: some View {
         Menu("Saved copy", systemImage: "ellipsis") {
-            Button("Play next", systemImage: "text.line.first.and.arrowtriangle.forward") { append(playNext: true) }
-                .disabled(snapshot.availableOccurrenceIDs.isEmpty)
-            Button("Add to queue", systemImage: "text.badge.plus") { append(playNext: false) }
-                .disabled(snapshot.availableOccurrenceIDs.isEmpty)
+            if !model.isPersonalQueue {
+                Button("Play next", systemImage: "text.line.first.and.arrowtriangle.forward") { append(playNext: true) }
+                    .disabled(snapshot.availableOccurrenceIDs.isEmpty)
+                Button("Add to queue", systemImage: "text.badge.plus") { append(playNext: false) }
+                    .disabled(snapshot.availableOccurrenceIDs.isEmpty)
+            } else {
+                Text("Play downloads to start a new queue.")
+            }
             if snapshot.id.hasPrefix("downloaded-playlist:"), case .plex = snapshot.collection.playlistOrigin {
-                Button("Retry Originals", systemImage: "arrow.clockwise") {
-                    Task { await model.retryDownloadedPlaylist(collectionID: snapshot.id, context: context) }
+                if model.canRequestOfflineOriginals {
+                    Button("Retry Originals", systemImage: "arrow.clockwise") {
+                        Task { await model.retryDownloadedPlaylist(collectionID: snapshot.id, context: context) }
+                    }
+                    .disabled(context.serverID == nil || context.libraryID == nil)
                 }
-                .disabled(context.serverID == nil || context.libraryID == nil)
                 Button("Remove saved copy", systemImage: "trash", role: .destructive, action: remove)
             }
         }
@@ -432,12 +443,10 @@ private struct SavedPlaylistPlayButton: View {
     let context: AppModel.DownloadsContext
     var body: some View {
         Button("Play downloads", systemImage: "play.fill") {
-            Task {
-                guard context == model.downloadsContext, !Task.isCancelled,
-                      let current = model.downloadedPlaylists?.snapshots.first(where: { $0.id == snapshot.id }) else { return }
-                let tracks = current.makeAvailableQueueEntries().map(\.track)
-                await model.play(tracks, startingAtIndex: 0, playbackPolicy: .downloadedOnly)
-            }
+            guard context == model.downloadsContext,
+                  let current = model.downloadedPlaylists?.snapshots.first(where: { $0.id == snapshot.id }) else { return }
+            model.requestPlayback(current.makeAvailableQueueEntries().map(\.track),
+                                  expectedContextID: context.presentationID, playbackPolicy: .downloadedOnly)
         }
         .buttonStyle(.glassProminent).frame(minHeight: 44)
         .disabled(snapshot.availableOccurrenceIDs.isEmpty)
@@ -462,10 +471,9 @@ private struct SavedPlaylistDetailIndex: Sendable {
     let key: Key
     let rows: [Row]
     @concurrent static func prepare(key: Key, snapshot: DownloadedPlaylistSnapshot) async -> Self {
-        let query = key.query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let query = MusicSearchQuery(key.query)
         let rows = snapshot.occurrences.enumerated().compactMap { ordinal, occurrence -> Row? in
-            guard !Task.isCancelled, query.isEmpty || [occurrence.track.title, occurrence.track.artist, occurrence.track.album]
-                .contains(where: { $0.localizedStandardContains(query) }) else { return nil }
+            guard !Task.isCancelled, query.matches(occurrence.track) else { return nil }
             return Row(occurrence: occurrence, ordinal: ordinal + 1, available: snapshot.availableOccurrenceIDs.contains(occurrence.id))
         }
         return Self(key: key, rows: rows)
@@ -473,10 +481,12 @@ private struct SavedPlaylistDetailIndex: Sendable {
 }
 
 private struct SavedPlaylistOccurrenceRow: View {
+    var labels = SongLabelSettings()
     let model: AppModel
     let row: SavedPlaylistDetailIndex.Row
     let play: () -> Void
     var body: some View {
+        let facts = labels.line(for: row.occurrence.track, model: model)
         Button(action: play) {
             HStack(alignment: .firstTextBaseline, spacing: 12) {
                 Text(row.ordinal.formatted()).monospacedDigit().font(.caption).foregroundStyle(.secondary)
@@ -484,7 +494,8 @@ private struct SavedPlaylistOccurrenceRow: View {
                 VStack(alignment: .leading, spacing: 5) {
                     Text(row.occurrence.track.title).font(.body.weight(.medium)).foregroundStyle(.primary)
                     Text(row.occurrence.track.artist).font(.subheadline).foregroundStyle(.secondary)
-                    if !row.available { Text("Original unavailable on this device").font(.caption).foregroundStyle(.secondary) }
+                    if row.available { facts }
+                    else { Text("Original unavailable on this device").font(.caption).foregroundStyle(.secondary) }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 Image(systemName: row.available ? "arrow.down.circle" : "exclamationmark.circle").foregroundStyle(.secondary)
@@ -493,7 +504,7 @@ private struct SavedPlaylistOccurrenceRow: View {
         }
         .buttonStyle(.plain).disabled(!row.available)
         .accessibilityLabel(Text("Entry \(row.ordinal), \(row.occurrence.track.title), \(row.occurrence.track.artist)"))
-        .accessibilityValue(row.available ? Text("Downloaded") : Text("Original unavailable"))
+        .accessibilityValue(row.available ? Text(verbatim: facts.spoken(after: String(localized: "Downloaded"))) : Text("Original unavailable"))
     }
 }
 

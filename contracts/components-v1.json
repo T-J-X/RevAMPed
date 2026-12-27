@@ -1,0 +1,48 @@
+{
+  "version": 1,
+  "palette": "prism-v1.json",
+  "destinations": ["Listen", "Library", "Playlists", "Downloads", "Search"],
+  "accountRoute": ["Settings", "Connected Services"],
+  "accountStates": ["disconnected", "connecting", "choosePerson", "chooseLibrary", "connected", "reconnect", "unavailable"],
+  "navigation": {
+    "compact": "tabBar",
+    "wide": "sidebar",
+    "carPlay": "systemTemplates"
+  },
+  "roles": {
+    "sleeve": {"aspect": 1, "layer": "content", "allowsBlur": false},
+    "atmosphere": {"layer": "background", "allowsArtworkTint": true, "neverOwnsGestures": true},
+    "miniPlayer": {"layer": "controls", "actions": ["openPlayer", "togglePlayback"]},
+    "transport": {"layer": "controls", "actions": ["previous", "togglePlayback", "next"]},
+    "seek": {"layer": "controls", "requiresAdjustableValue": true},
+    "queueRow": {"layer": "content", "spoken": ["title", "artist", "position", "count", "currentState"]},
+    "emptyLibrary": {"layer": "content", "actions": ["addMusic", "openSettings"]}
+  },
+  "touch": {"iOSPoints": 44, "iPadOSPoints": 44, "androidDp": 48},
+  "appleActionTints": {
+    "light": "#1545B6",
+    "dark": "#7FE5E0",
+    "highContrastLight": "#092B89",
+    "highContrastDark": "#B2FFF8"
+  },
+  "applePlayerActionTints": {
+    "light": "#07236E",
+    "dark": "#7FE5E0",
+    "highContrastLight": "#061A55",
+    "highContrastDark": "#B2FFF8"
+  },
+  "primaryPairs": {
+    "lightAndroid": ["#FFFFFF", "#153FB4"],
+    "darkAndroid": ["#101426", "#7FE5E0"],
+    "lightWindows": ["#FFFFFF", "#1545B6"],
+    "darkWindows": ["#07132B", "#7FE5E0"]
+  },
+  "fallbacks": {
+    "reduceMotion": "stationary",
+    "reduceTransparency": "opaque",
+    "highContrast": "systemColoursAndDistinctShapes",
+    "noAcceleratedCompositing": "staticSurface",
+    "powerSaving": "staticSurface",
+    "offscreen": "suspended"
+  }
+}

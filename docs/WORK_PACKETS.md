@@ -1,5 +1,7 @@
 # RevAMPed — orchestration and work-packet registry
 
+> **Historical handover.** Keep the product requirements and recorded evidence. The [current work queue](POLISH_WORK_QUEUE.md) supersedes earlier assignments, runtime access and environment assumptions. See the [cloud entry points](cloud/README.md).
+
 Implementation began on 2026-09-27 under the macOS orchestrator. The original release gates remain mandatory; foundation work is not release completion.
 
 ## Ownership protocol

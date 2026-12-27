@@ -1,6 +1,16 @@
+#if canImport(AVFoundation)
 import AVFoundation
+#endif
+#if canImport(CryptoKit)
 import CryptoKit
+#else
+import Crypto
+#endif
+#if canImport(Darwin)
 import Darwin
+#else
+import Glibc
+#endif
 import Foundation
 import RevAMPedDomain
 
@@ -12,6 +22,10 @@ public actor LibraryStore {
     let mediaDirectory: URL
     let manifestURL: URL
     var manifest: StoreManifest
+    private var savedManifest: (size: Int, digest: Data)?
+    private(set) var manifestRevision = UUID()
+    var isOptimizingOriginals = false
+    private(set) var manifestRequiresReopen = false
     var leases: [UUID: Int] = [:]
     // Process-local receipt identity only; the existing leases remain the pin authority.
     let receiverDeliveryStoreID = UUID()
@@ -23,9 +37,14 @@ public actor LibraryStore {
     let manifestWriter: @Sendable (Data, URL) throws -> Void
     var playlistMutationLease: PlaylistMutationLease?
     var activeLocalMusicImport: (id: UUID, control: ManagedOriginalControl)?
+    #if canImport(AVFoundation)
     var localMusicInspector: any LocalMusicInspecting = NativeLocalMusicInspector()
+    #else
+    var localMusicInspector: any LocalMusicInspecting = PortableWaveInspector()
+    #endif
     var localMusicCopyEnvironment = ManagedOriginalEnvironment()
     // Independent protected grant files; the existing manifest format stays unchanged.
+    let protectedLibraryRegistry = ProtectedLibraryRegistry()
     var protectedOfflineStoreID: UUID?
     var activeProtectedOfflineSeal: UUID?
     var protectedOfflineStagedCandidate: (token: UUID, url: URL, bytes: Data)?
@@ -40,7 +59,7 @@ public actor LibraryStore {
 
     /// Narrow fixture seam; production continues to atomically write the complete manifest.
     init(root: URL, manifestWriter: @escaping @Sendable (Data, URL) throws -> Void,
-         protectedOfflineWriter: @escaping @Sendable (Data, URL) throws -> Void = { data, url in try data.write(to: url, options: .atomic) }) throws {
+         protectedOfflineWriter: @escaping @Sendable (Data, URL) throws -> Void = LibraryStore.writeNewProtectedFile) throws {
         guard root.isFileURL else { throw LibraryStoreError.invalidManifest }
         self.root = root.standardizedFileURL
         mediaDirectory = root.appendingPathComponent("Media", isDirectory: true)
@@ -58,7 +77,6 @@ public actor LibraryStore {
             }
             do {
                 restored = try JSONDecoder().decode(StoreManifest.self, from: Data(contentsOf: manifestURL))
-                guard restored.version == 1 else { throw LibraryStoreError.unsupportedVersion }
                 for index in restored.remotePlaylistMutations.indices {
                     if [.dispatching, .verifying].contains(restored.remotePlaylistMutations[index].status) {
                         restored.remotePlaylistMutations[index].status = .uncertain
@@ -97,16 +115,24 @@ public actor LibraryStore {
             }
             restored.deviceMusic = device
         }
+        if restored.retainedAssetsVersion == 1 {
+            restored.artifacts.removeAll { $0.retentionIDs.isEmpty }
+            try restored.validateRetainedAssets()
+        }
         // Persist legacy playlist occurrence IDs in the existing startup transaction, never in decoding.
         restored.collections = try restored.collections.map { try $0.normalizedPlaylistMetadata() }
         try restored.collections.forEach { try $0.validatePlaylistMetadata(allowLegacy: false) }
         manifest = restored
         let data = try JSONEncoder().encode(restored)
         try manifestWriter(data, manifestURL)
+        savedManifest = (data.count, Data(SHA256.hash(data: data)))
         try Self.excludeFromBackup(mediaDirectory)
         // Only app-owned UUID files are eligible. A corrupt manifest's originals remain
         // untouched for recovery. This store has one process owner, not competing writers.
-        if recoveryMessages.isEmpty, restored.deviceMusic != nil {
+        if recoveryMessages.isEmpty, (restored.deviceMusic != nil || restored.retainedAssetsVersion == 1),
+           try !FileManager.default.contentsOfDirectory(atPath: root.path).contains(where: {
+               $0.hasPrefix("recovery-") && $0.hasSuffix(".json")
+           }) {
             let referenced = Set(restored.artifacts.map(\.filename) + (restored.deviceMusic?.originals.map(\.filename) ?? []))
             for candidate in try FileManager.default.contentsOfDirectory(at: mediaDirectory, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey]) {
                 let filename = candidate.lastPathComponent
@@ -161,7 +187,7 @@ public actor LibraryStore {
 
     /// Stores duplicate-safe queue state without a playback/autoplay flag.
     public func saveQueue(_ queue: QueueSnapshot, account: String) throws {
-        guard !account.isEmpty, queue.entries.allSatisfy({ $0.track.id.account == account }),
+        guard !account.isEmpty, queue.entries.allSatisfy({ $0.listeningReference == nil && $0.track.id.account == account }),
               Set(queue.entries.map(\.id)).count == queue.entries.count,
               queue.position.isFinite, queue.position >= 0,
               queue.currentID == nil || queue.entries.contains(where: { $0.id == queue.currentID }) else {
@@ -176,22 +202,40 @@ public actor LibraryStore {
 
     /// Returns verified retained tracks, excluding corrupt or missing files.
     public func downloads(account: String) -> [OfflineTrack] {
-        manifest.artifacts.compactMap { record in
+        guard !manifestRequiresReopen else { return [] }
+        return manifest.artifacts.compactMap { record in
             guard record.item.track.id.account == account, !record.retentionIDs.isEmpty,
                   (try? listedURL(record)) != nil else { return nil }
-            return record.item
+            return record.selectedItem
         }.sorted { $0.addedAt > $1.addedAt }
     }
 
     /// Resolves a retained file only after its byte count and SHA-256 have been verified.
     public func localURL(for id: MediaID) throws -> URL? {
+        try requireCurrentManifest()
         guard let record = manifest.artifacts.first(where: { $0.item.id == id && !$0.retentionIDs.isEmpty }) else { return nil }
         return try verifiedURL(record)
     }
 
     /// Protects an artifact from removal while a decoder owns its URL. Release after playback.
     public func acquirePlaybackLease(for id: MediaID) throws -> (id: UUID, url: URL)? {
+        try requireCurrentManifest()
         guard let record = manifest.artifacts.first(where: { $0.item.id == id && !$0.retentionIDs.isEmpty }) else { return nil }
+        let url = try verifiedURL(record)
+        leases[record.item.artifactID, default: 0] += 1
+        return (record.item.artifactID, url)
+    }
+
+    /// Compare the queue's chosen part and the retained artifact in one actor
+    /// turn. Never let a same-ID replacement silently satisfy a saved occurrence.
+    public func acquirePlaybackLease(matching track: Track) throws -> (id: UUID, url: URL)? {
+        try requireCurrentManifest()
+        var matches = manifest.artifacts.lazy.filter { $0.item.id == track.id && !$0.retentionIDs.isEmpty }.makeIterator()
+        guard let record = matches.next(), matches.next() == nil,
+              record.item.quality == .original,
+              let selected = record.selectedOriginal,
+              track.matchesRetainedOriginal(selected, bytes: record.item.bytes),
+              record.sourceSize.map({ $0 == record.item.bytes }) ?? true else { return nil }
         let url = try verifiedURL(record)
         leases[record.item.artifactID, default: 0] += 1
         return (record.item.artifactID, url)
@@ -221,13 +265,36 @@ public actor LibraryStore {
         try Self.checkDownloadCancellation()
         guard !retentionID.isEmpty, original.quality == .original,
               let index = manifest.artifacts.firstIndex(where: {
-                  $0.item == original && !$0.retentionIDs.isEmpty
+                  $0.selectedItem == original && !$0.retentionIDs.isEmpty
               }) else { throw LibraryStoreError.corruptFile }
         _ = try verifiedURL(manifest.artifacts[index])
         var next = manifest
         next.artifacts[index].retentionIDs.insert(retentionID)
         try Self.checkDownloadCancellation()
         try commit(next)
+    }
+
+    /// Compare and remove a single captured, independently owned reason in
+    /// one Store turn. Never apply a stale confirmation to a newer download,
+    /// a playlist or another record sharing the same physical bytes.
+    public func removeRetention(_ retentionID: String, account: String, matching original: OfflineTrack) throws {
+        try requireCurrentManifest()
+        try Self.checkDownloadCancellation()
+        guard !account.isEmpty, !retentionID.isEmpty, original.id.account == account,
+              !manifest.collections.contains(where: { $0.account == account && $0.id == retentionID }) else {
+            throw LibraryStoreError.invalidScope
+        }
+        guard let index = manifest.artifacts.firstIndex(where: { $0.item.artifactID == original.artifactID }),
+              manifest.artifacts[index].selectedItem == original, original.retainedEdition != nil,
+              manifest.artifacts[index].retentionIDs.contains(retentionID) else {
+            throw LibraryStoreError.corruptFile
+        }
+        var next = manifest
+        next.artifacts[index].retentionIDs.remove(retentionID)
+        try Self.checkDownloadCancellation()
+        try commit(next)
+        retentionGenerations[Self.scopeKey([account, retentionID]), default: 0] += 1
+        try collectUnretained()
     }
 
     /// Removes only one account's retention reason; other collections and active playback keep bytes.
@@ -291,13 +358,21 @@ public actor LibraryStore {
     /// Reads saved playlist occurrences and actual cached listing state without live membership requests.
     public func downloadedPlaylistSnapshots(account: String) throws -> [DownloadedPlaylistSnapshot] {
         let stored = try downloadsSnapshot(account: account)
-        let available = Set(stored.offlineTracks.map(\.id))
+        var saved = [MediaID: OfflineTrack]()
+        for original in stored.offlineTracks {
+            guard saved.updateValue(original, forKey: original.id) == nil else { throw LibraryStoreError.invalidManifest }
+        }
         return try stored.collections.filter { $0.kind == .playlist }.map { collection in
             try collection.validatePlaylistMetadata(allowLegacy: false)
             guard let ids = collection.playlistOccurrenceIDs else { throw LibraryStoreError.invalidPlaylist }
             let occurrences = zip(ids, collection.tracks).map { DownloadedPlaylistOccurrence(id: $0.0, track: $0.1) }
+            let available = occurrences.compactMap { row -> UUID? in
+                guard let local = saved[row.track.id], local.quality == .original,
+                      row.track.matchesRetainedOriginal(local.track, bytes: local.bytes) else { return nil }
+                return row.id
+            }
             return DownloadedPlaylistSnapshot(collection: collection, occurrences: occurrences,
-                availableOccurrenceIDs: Set(occurrences.filter { available.contains($0.track.id) }.map(\.id)))
+                availableOccurrenceIDs: Set(available))
         }
     }
 
@@ -306,20 +381,50 @@ public actor LibraryStore {
     /// Jobs are separate from the retained music library.
     public func downloadJobs(account: String) -> [DownloadJob] { manifest.jobs.filter { $0.track.id.account == account } }
     /// Unique bytes count each physical representation once, regardless of memberships.
-    public func retainedBytes(account: String) -> Int64 { downloads(account: account).reduce(0) { $0 + $1.bytes } }
+    public func retainedBytes(account: String) -> Int64 { uniqueRetainedBytes(for: downloads(account: account)) }
+
+    private static let recoveryMessage = "The last save could not be confirmed. Reopen your library before making more changes."
+
+    func requireCurrentManifest() throws {
+        guard !manifestRequiresReopen else { throw MusicError.storage(Self.recoveryMessage) }
+    }
 
     func commit(_ next: StoreManifest) throws {
+        try requireCurrentManifest()
         try next.collections.forEach { try $0.validatePlaylistMetadata(allowLegacy: false) }
         try PlaylistMutationDocument.validate(documents: next.playlistMutationDocuments, records: next.remotePlaylistMutations)
         try next.jobs.forEach { try $0.validateCompletion() }
         try next.deviceMusic?.validate()
+        try next.validateRetainedAssets()
+        try next.validateListeningShelf()
         try next.favourites.validate(deviceLibraryID: next.deviceMusic?.id)
-        do { try manifestWriter(JSONEncoder().encode(next), manifestURL) }
-        catch { throw MusicError.storage("The local library could not be saved. Your previous saved state remains available.") }
-        manifest = next
+        let affected = protectedLibraryRegistry.changes(from: manifest, to: next)
+        let bytes: Data
+        do { bytes = try JSONEncoder().encode(next) }
+        catch { throw MusicError.storage("The library change could not be saved.") }
+        do { try manifestWriter(bytes, manifestURL) }
+        catch {
+            // A write can fail before *or after* replacing the old file. Only
+            // the exact last confirmed snapshot is safe to keep using here.
+            // Do not replay writes or remove a possibly committed original.
+            if let savedManifest,
+               let persisted = try? Self.readProtectedOfflineFile(manifestURL, maximumBytes: savedManifest.size),
+               persisted.count == savedManifest.size,
+               Data(SHA256.hash(data: persisted)) == savedManifest.digest {
+                throw MusicError.storage("The local library could not be saved. Your previous saved state remains available.")
+            }
+            manifestRequiresReopen = true
+            protectedLibraryRegistry.retireAll()
+            recoveryMessages.append(Self.recoveryMessage)
+            throw MusicError.storage(Self.recoveryMessage)
+        }
+        savedManifest = (bytes.count, Data(SHA256.hash(data: bytes)))
+        protectedLibraryRegistry.commit(affected) { manifest = next }
+        manifestRevision = UUID()
     }
 
     func collectUnretained() throws {
+        guard !manifestRequiresReopen else { return }
         let removed = manifest.artifacts.filter { $0.retentionIDs.isEmpty && leases[$0.item.artifactID, default: 0] == 0 }
         let localRemoved = manifest.deviceMusic?.originals.filter { !$0.retained && leases[$0.artifactID, default: 0] == 0 } ?? []
         guard !removed.isEmpty || !localRemoved.isEmpty else { return }
@@ -328,12 +433,13 @@ public actor LibraryStore {
         var next = manifest; next.artifacts.removeAll { ids.contains($0.item.artifactID) }
         next.deviceMusic?.originals.removeAll { localIDs.contains($0.artifactID) }
         try commit(next)
-        for record in removed {
-            if let url = try? safeMediaURL(record.filename) { try? FileManager.default.removeItem(at: url) }
+        // A physical file can outlive the logical artifact that first brought it in.
+        // Pinned tombstones remain in next, so both lease and durable ownership count.
+        let unbound = Set(removed.map(\.filename) + localRemoved.map(\.filename)).subtracting(next.boundOriginalFilenames)
+        for filename in unbound {
+            if let url = try? safeMediaURL(filename) { try? FileManager.default.removeItem(at: url) }
         }
-        for record in localRemoved {
-            if let url = try? safeMediaURL(record.filename) { try? FileManager.default.removeItem(at: url) }
-        }
+        for id in ids.union(localIDs) { verifiedModificationDates.removeValue(forKey: id) }
     }
 
     func safeMediaURL(_ filename: String) throws -> URL {
@@ -404,7 +510,9 @@ public actor LibraryStore {
     }
 
     static func excludeFromBackup(_ url: URL) throws {
+        #if canImport(Darwin)
         var mutableURL = url; var values = URLResourceValues(); values.isExcludedFromBackup = true
         try mutableURL.setResourceValues(values)
+        #endif
     }
 }

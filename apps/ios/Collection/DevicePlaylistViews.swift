@@ -121,6 +121,7 @@ struct DevicePlaylistsView: View {
 }
 
 struct DevicePlaylistDetailView: View {
+    private var labels = SongLabelSettings()
     let model: AppModel
     let playlistID: DevicePlaylistID
     private let context: DevicePlaylistViewContext?
@@ -157,11 +158,8 @@ struct DevicePlaylistDetailView: View {
                             DevicePlaylistSummary(model: model, playlist: snapshot.playlist)
                             Button(playableEntries.count == snapshot.entries.count ? "Play playlist" : "Play available tracks", systemImage: "play.fill") {
                                 let entries = playableEntries
-                                Task {
-                                    guard context.isCurrent(in: model), !entries.isEmpty,
-                                          entries.allSatisfy({ model.canPlay($0.record.track) }) else { return }
-                                    await model.play(entries.map { $0.record.track })
-                                }
+                                guard context.isCurrent(in: model) else { return }
+                                model.requestPlayback(entries.map { $0.record.track }, expectedContextID: context.presentationID)
                             }.buttonStyle(.glassProminent).disabled(playableEntries.isEmpty)
                             if playableEntries.count != snapshot.entries.count {
                                 Text("Unavailable originals stay in this playlist. Playback includes only the available occurrences, in order.")
@@ -177,7 +175,9 @@ struct DevicePlaylistDetailView: View {
                                     VStack(alignment: .leading, spacing: 4) {
                                         Text(entry.record.track.title).font(.body.weight(.medium))
                                         Text(entry.record.track.artist).font(.subheadline)
-                                        if !model.canPlay(entry.record.track) {
+                                        if model.canPlay(entry.record.track) {
+                                            labels.line(for: entry.record.track, inspected: entry.record.sourceFormat)
+                                        } else {
                                             Text(entry.record.availability == .removed ? "Original removed" : "Original unavailable")
                                                 .font(.caption)
                                         }
@@ -314,10 +314,9 @@ struct DevicePlaylistDetailView: View {
     private func play(_ occurrenceID: UUID, context: DevicePlaylistViewContext) {
         let entries = playableEntries
         guard let index = entries.firstIndex(where: { $0.id == occurrenceID }) else { return }
-        Task {
-            guard context.isCurrent(in: model), entries.allSatisfy({ model.canPlay($0.record.track) }) else { return }
-            await model.play(entries.map { $0.record.track }, startingAtIndex: index)
-        }
+        guard context.isCurrent(in: model) else { return }
+        model.requestPlayback(entries.map { $0.record.track }, startingAtIndex: index,
+                              expectedContextID: context.presentationID)
     }
     private func load(_ context: DevicePlaylistViewContext) { Task { await read(context) } }
     private func read(_ context: DevicePlaylistViewContext) async {
@@ -1070,6 +1069,7 @@ private struct DevicePlaylistFailure: View {
 }
 
 private struct DevicePlaylistLibraryRecovery: View {
+    @Environment(MusicWindow.self) private var musicWindow
     let model: AppModel
     var body: some View {
         VStack(spacing: 16) {
@@ -1080,13 +1080,14 @@ private struct DevicePlaylistLibraryRecovery: View {
                                        description: Text(model.musicImportError ?? model.deviceCollection.error ?? "Choose On this device in Library to edit playlists for your imported originals."))
                 Button("Try opening device library", systemImage: "arrow.clockwise") {
                     let presentation = model.libraryPresentationID
+                    let onOpen = musicWindow.afterDeviceSelection()
                     Task {
                         guard presentation == model.libraryPresentationID, !Task.isCancelled else { return }
-                        await model.selectDeviceLibrary()
+                        await model.selectDeviceLibrary(onOpen: onOpen)
                     }
                 }.buttonStyle(.glassProminent)
             }
-            Button("Open Library", systemImage: "music.note.house") { model.requestedDestination = "library" }
+            Button("Open Library", systemImage: "music.note.house") { musicWindow.show(.library) }
                 .buttonStyle(.glass)
         }.padding(24)
     }

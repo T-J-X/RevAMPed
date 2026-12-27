@@ -328,6 +328,10 @@ struct MacRemotePlaylistFlowChecks {
         let entries = [QueueEntry(track: track), QueueEntry(track: track)]
         try await store.saveQueue(.init(entries: entries, currentID: entries[1].id, position: 12), account: account)
         let defaults = try #require(UserDefaults(suiteName: suite))
+        // Explicitly select this fixture's first library in the isolated
+        // suite. Initial production setup never guesses between two choices.
+        defaults.set("fixture-server", forKey: prefix + "server")
+        defaults.set("7", forKey: prefix + "library:fixture-server")
         defaults.set(false, forKey: "revamped.mac.lyrics.automatic.v1")
         let model = MacAppModel(visualizerDefaults: defaults, store: store, observesAudioOutput: false, plexClient: client)
         let fixture = Fixture(root: root, suite: suite, account: account, writer: writer, transport: transport,
@@ -383,9 +387,9 @@ struct MacRemotePlaylistFlowChecks {
             try await waitUntil { f.model.transport.queueEntries.count == 1 }
             #expect(savedQueue.tracks == [first, first] && savedQueue.queueEntryIDs == entries.map(\.id))
             let other = try #require(f.model.libraries.first { $0.id == "8" })
-            f.model.selectLibrary(other); try await waitUntil { !f.model.isBusy && f.model.remotePlaylistContext != nil }
+            f.model.selectLibrary(other, expected: f.model.catalogueVisit); try await waitUntil { !f.model.isBusy && f.model.remotePlaylistContext != nil }
             let original = try #require(f.model.libraries.first { $0.id == "7" })
-            f.model.selectLibrary(original); try await waitUntil { !f.model.isBusy && f.model.remotePlaylistContext != nil }
+            f.model.selectLibrary(original, expected: f.model.catalogueVisit); try await waitUntil { !f.model.isBusy && f.model.remotePlaylistContext != nil }
             #expect(!f.model.matchesRemotePlaylistContext(context))
             await #expect(throws: MacRemotePlaylistError.self) {
                 _ = try await f.model.createRemotePlaylist(title: "Stale", addition: addition, context: context)

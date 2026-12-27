@@ -167,7 +167,7 @@ struct MacVisualizerPaletteControls: View {
                 VStack(alignment: .leading, spacing: 18) {
                     if !hasCurrentScope {
                         ContentUnavailableView {
-                            Label(isDeviceSource ? "Open your On This Mac library" : "Verify your Plex profile",
+                            Label(isDeviceSource ? "Open your On This Mac library" : "Choose a library in Settings",
                                   systemImage: isDeviceSource ? "desktopcomputer" : "person.crop.circle.badge.exclamationmark")
                         } description: {
                             Text(isDeviceSource

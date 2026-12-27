@@ -7,6 +7,7 @@ import PlexKit
 struct HomeProfilePINView: View {
     let model: AppModel
     let member: PlexHomeMember
+    let contextID: UUID
     @State private var pin = ""
     @State private var hasAttemptedUnlock = false
     @State private var attemptID: UUID?
@@ -24,8 +25,9 @@ struct HomeProfilePINView: View {
                     VStack(alignment: .leading, spacing: 12) {
                         Label("Plex Home", systemImage: "lock.shield")
                             .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(Prism.azure)
+                            .foregroundStyle(Prism.actionTint)
                         Text(member.title)
+                            .privacySensitive()
                             .font(.system(.title, design: .rounded, weight: .bold))
                             .fixedSize(horizontal: false, vertical: true)
                         Text("Enter the four-digit PIN for this profile.")
@@ -91,11 +93,17 @@ struct HomeProfilePINView: View {
                 }
             }
         }
-        .tint(Prism.azure)
+        .tint(Prism.actionTint)
         .interactiveDismissDisabled(isPending)
         .onAppear { isPINFocused = true }
         .onChange(of: scenePhase) { _, phase in
             if phase != .active { cancelAttempt() }
+        }
+        .onChange(of: model.libraryPresentationID) { _, current in
+            if current != contextID {
+                cancelAttempt()
+                dismiss()
+            }
         }
         .onChange(of: model.requiresProfileSelection) { _, isRequired in
             if !isRequired {
@@ -107,19 +115,21 @@ struct HomeProfilePINView: View {
     }
 
     private func unlock() {
-        guard !isPending, HomePINValidation.accepts(pin) else { return }
+        guard !isPending, HomePINValidation.accepts(pin), contextID == model.libraryPresentationID,
+              model.requiresProfileSelection else { return }
         let submittedPIN = pin
         clearPIN()
         hasAttemptedUnlock = true
         let attempt = UUID()
         attemptID = attempt
         unlockTask = Task {
-            guard !Task.isCancelled, attemptID == attempt, model.requiresProfileSelection else { return }
+            guard !Task.isCancelled, attemptID == attempt, contextID == model.libraryPresentationID,
+                  model.requiresProfileSelection else { return }
             await model.unlockHomeProfile(member, pin: submittedPIN)
             guard attemptID == attempt else { return }
             attemptID = nil
             unlockTask = nil
-            if model.requiresProfileSelection && scenePhase == .active {
+            if contextID == model.libraryPresentationID && model.requiresProfileSelection && scenePhase == .active {
                 isPINFocused = true
             }
         }
@@ -135,7 +145,9 @@ struct HomeProfilePINView: View {
         unlockTask?.cancel()
         unlockTask = nil
         attemptID = nil
-        if model.requiresProfileSelection && model.isUnlockingProfile { model.cancelProfileUnlock() }
+        if contextID == model.libraryPresentationID && model.requiresProfileSelection && model.isUnlockingProfile {
+            model.cancelProfileUnlock()
+        }
     }
 
     private func back() {

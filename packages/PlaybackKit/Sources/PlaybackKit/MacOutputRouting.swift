@@ -1,4 +1,4 @@
-#if os(macOS)
+#if os(macOS) || os(Linux)
 import Foundation
 
 /// Opaque, machine-local Core Audio identity. Never display, log or export its underlying value.

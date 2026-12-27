@@ -4,7 +4,13 @@ Both applications use one versioned, project-local bundle at [`.agents/skills`](
 
 Native implementation now exists alongside this instruction pack. Skill examples and old evidence do not establish current runtime support or production readiness. Use [the toolchain baseline](docs/TOOLCHAIN_BASELINE.md), actual SDK declarations, and the [production polish handover](docs/PRODUCTION_POLISH_HANDOVER.md).
 
-## What was provisioned
+## Active cloud inventory
+
+`python3 -B scripts/bootstrap_skills.py --check-project` checks the five included project-authored trees against the [lock](.agents/skills.lock.json) offline. Read the relevant entries below. Start with `revamped-player-experience` and `revamped-native-typography` for interface work, `revamped-audio-fidelity` for playback, `revamped-plex-integration` for provider calls and `revamped-playlist-sync` for ordered updates. Use each platform guide for host details.
+
+The curated import omits 26 third-party trees, including the previous SwiftUI and screenshot helpers. Their paths below document the original bundle. No global skill or external account is assumed. Keep the full checks and their diagnostics intact. Skip automatic installation and lock refresh. Consult available official SDK documents and [verified tools](docs/TOOLCHAIN_BASELINE.md) where necessary.
+
+## What was provisioned in September
 
 | Provenance | Count | Meaning |
 | --- | ---: | --- |
@@ -17,9 +23,9 @@ The [machine-readable lock](.agents/skills.lock.json) records each source type, 
 
 Upstream screenshot source: [openai/skills at the pinned commit](https://github.com/openai/skills/tree/49f948faa9258a0c61caceaf225e179651397431/skills/.curated/screenshot). The initial installation used the existing official `skill-installer/scripts/install-skill-from-github.py` with `--ref`, `--dest`, and `--method download`. No global skills were overwritten, and no `sudo` or account changes were performed.
 
-## Integrity and recovery
+## Original bundle integrity and recovery
 
-From the repository root:
+Historical commands follow. During cloud work use only the read-only checks. Restoring dependencies or rewriting the lock requires a separately scoped dependency change.
 
 ```sh
 # Read-only and offline; verifies all expected file contents and paths.
@@ -90,8 +96,8 @@ Offline downloads and **CarPlay are first-release requirements**. They are not d
 
 ## Per-agent loading discipline
 
-1. Load `swift-development` for any Swift implementation, plus the domain skill governing the behavior being changed.
-2. For native UI, load `swiftui-specialist` and the relevant UI/motion skills. Full glass support includes legibility, light/dark parity, Increase Contrast, Reduce Transparency, and Reduce Motion—not glass on every content surface.
+1. Read the domain skill governing the behavior being changed. Use `swift-development` only if present.
+2. For native UI, load the player and typography skills. Consult `swiftui-specialist` and UI/motion helpers when present. Full glass support includes legibility, light/dark parity, Increase Contrast, Reduce Transparency, and Reduce Motion—not glass on every content surface.
 3. For Plex/playlist/audio work, load that domain's skill and verify the corresponding upstream source/evidence. Do not copy licensed source into the app merely because it is useful for research.
 4. For platform-only work, read that application's guide and keep shared package ownership with the assigned owner. iOS and macOS orchestrators must not concurrently invent incompatible copies of shared contracts.
 5. Use research/review skills within their actual scope and tool availability. Explicit user authorization takes precedence over skill suggestions; do not create redundant approval pauses for already authorized reversible implementation.
@@ -102,7 +108,7 @@ The [iOS orchestrator](prompts/IOS_ORCHESTRATOR.md), [macOS orchestrator](prompt
 
 Start with [the handover](docs/PRODUCTION_POLISH_HANDOVER.md), [the active queue](docs/POLISH_WORK_QUEUE.md), and the role's [orchestrator](prompts/PRODUCTION_POLISH_ORCHESTRATOR.md) or [worker](prompts/PRODUCTION_POLISH_WORKER.md) launch brief. Multi-agent settings and reusable roles live in `.codex/`; they do not automatically load skill entrypoints or create user-owned chats.
 
-Use **GPT-6.1 Sol / Ultra reasoning / Fast mode** for every RevAMPed chat and delegated agent, as Terry requested. Project and role defaults record this preference; check actual existing-chat selections separately. The orchestrator alone writes the active queue; worker findings go through native messages or individually owned `docs/polish/handoffs/` files.
+The table preserves the original routing by topic. Apply the active cloud inventory above and the [current role instructions](AGENTS.md) for available skills, model preference and tool access.
 
 | Work packet | Required skill reads and practical use |
 | --- | --- |

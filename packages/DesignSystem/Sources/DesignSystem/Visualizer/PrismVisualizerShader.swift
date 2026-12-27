@@ -1,5 +1,7 @@
 import Foundation
+#if canImport(Metal)
 import Metal
+#endif
 import RevAMPedDomain
 
 /// Candidate: five float4 values and six float2/uint2 streams; fresh mixed ABI proof required.
@@ -37,6 +39,7 @@ struct PrismVisualizerUniforms {
     }
 }
 
+#if canImport(Metal)
 /// Immutable Metal 3 objects; Metal declares these interfaces safe to pass across threads.
 struct PrismMetalResources: Sendable {
     let device: any MTLDevice
@@ -526,3 +529,4 @@ enum PrismVisualizerShader {
     }
     """#
 }
+#endif

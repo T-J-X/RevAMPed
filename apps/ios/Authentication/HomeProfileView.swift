@@ -2,12 +2,12 @@ import SwiftUI
 import DesignSystem
 import PlexKit
 
-/// The profile gate's interface. AppModel remains the authority for account access.
+/// Only mounted inside Connected Services. Leaving Settings never unlocks a profile.
 @MainActor
 struct HomeProfileView: View {
     let model: AppModel
+    let contextID: UUID
     @State private var protectedMember: PlexHomeMember?
-    @State private var reloadID = UUID()
     @State private var selectionID: UUID?
     @State private var selectionTask: Task<Void, Never>?
     @Environment(\.scenePhase) private var scenePhase
@@ -15,73 +15,44 @@ struct HomeProfileView: View {
     private var isSelecting: Bool { selectionID != nil || model.isUnlockingProfile }
 
     var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    HomeProfileIntroduction()
-                        .listRowBackground(Color.clear)
-                }
-                if let error = model.profileError {
-                    Section {
-                        HomeProfileError(message: error)
-                    }
-                }
-                Section {
-                    if model.isLoadingProfiles {
-                        ProgressView("Finding your Plex Home…")
-                            .frame(minHeight: 44)
-                    } else if model.homeMembers.isEmpty {
-                        ContentUnavailableView(
-                            "No profiles loaded",
-                            systemImage: "person.2",
-                            description: Text("Connect to the internet, then try loading your Plex Home again.")
-                        )
-                    } else {
-                        ForEach(model.homeMembers) { member in
-                            HomeProfileRow(member: member) { select(member) }
-                                .disabled(isSelecting)
-                        }
-                    }
-                } header: {
-                    Text("Your profiles")
-                } footer: {
-                    Text("Choose the profile you use for music. Protected profiles need their own Plex Home PIN.")
-                }
-                if isSelecting && protectedMember == nil {
-                    Section {
-                        ProgressView("Opening your profile…")
-                        Button("Cancel selection", role: .cancel, action: cancelSelection)
-                            .frame(minHeight: 44)
-                    }
-                }
-                Section {
-                    Button("Reload profiles", systemImage: "arrow.clockwise") {
-                        reloadID = UUID()
-                    }
+        Section {
+            if let error = model.profileError {
+                HomeProfileError(message: error)
+            }
+            if model.isLoadingProfiles {
+                ProgressView("Loading profiles…")
                     .frame(minHeight: 44)
-                    .disabled(model.isLoadingProfiles || isSelecting)
-                    .accessibilityIdentifier("home.profiles.reload")
-                    Button("Sign out of Plex", role: .destructive, action: signOut)
-                        .frame(minHeight: 44)
-                        .accessibilityIdentifier("home.profiles.signout")
+            } else if model.homeMembers.isEmpty && model.profileError == nil {
+                Text("No profiles loaded. Check your connection and reload Plex Home.")
+                    .foregroundStyle(Prism.secondaryText)
+            } else {
+                ForEach(model.homeMembers) { member in
+                    HomeProfileRow(member: member) { select(member) }
+                        .disabled(isSelecting)
                 }
             }
-            .formStyle(.grouped)
-            .scrollContentBackground(.hidden)
-            .frame(maxWidth: 680)
-            .frame(maxWidth: .infinity)
-            .background { PrismBackground() }
-            .navigationTitle("Plex Home")
-            .navigationBarTitleDisplayMode(.inline)
+            if isSelecting && protectedMember == nil {
+                Button("Cancel selection", role: .cancel, action: cancelSelection)
+                    .frame(minHeight: 44)
+            }
+            Button("Reload profiles", systemImage: "arrow.clockwise") {
+                // Initial discovery belongs to AppModel. Never retry a failed unlock on appearance.
+                Task {
+                    guard contextID == model.libraryPresentationID, model.requiresProfileSelection else { return }
+                    await model.reloadHomeMembers()
+                }
+            }
+            .frame(minHeight: 44)
+            .disabled(model.isLoadingProfiles || isSelecting)
+            .accessibilityIdentifier("home.profiles.reload")
+        } header: {
+            Text("Plex Home")
+                .accessibilityIdentifier("home.profiles")
+        } footer: {
+            Text("Protected profiles use their own four-digit PIN. You can close Settings and come back later.")
         }
-        .tint(Prism.azure)
-        .accessibilityIdentifier("home.profiles")
         .sheet(item: $protectedMember) { member in
-            HomeProfilePINView(model: model, member: member)
-        }
-        .task(id: reloadID) {
-            guard model.requiresProfileSelection, !model.isLoadingProfiles else { return }
-            await model.reloadHomeMembers()
+            HomeProfilePINView(model: model, member: member, contextID: contextID)
         }
         .onChange(of: scenePhase) { _, phase in
             if phase != .active { cancelSelection() }
@@ -90,14 +61,16 @@ struct HomeProfileView: View {
     }
 
     private func select(_ member: PlexHomeMember) {
-        guard !isSelecting, !model.isLoadingProfiles else { return }
+        guard !isSelecting, !model.isLoadingProfiles, contextID == model.libraryPresentationID,
+              model.requiresProfileSelection, model.homeMembers.contains(where: { $0.id == member.id }) else { return }
         if member.isProtected {
             protectedMember = member
         } else {
             let attempt = UUID()
             selectionID = attempt
             selectionTask = Task {
-                guard !Task.isCancelled, selectionID == attempt, model.requiresProfileSelection else { return }
+                guard !Task.isCancelled, selectionID == attempt, contextID == model.libraryPresentationID,
+                      model.requiresProfileSelection else { return }
                 await model.unlockHomeProfile(member, pin: nil)
                 guard selectionID == attempt else { return }
                 selectionID = nil
@@ -110,33 +83,11 @@ struct HomeProfileView: View {
         selectionTask?.cancel()
         selectionTask = nil
         selectionID = nil
-        if model.requiresProfileSelection && model.isUnlockingProfile { model.cancelProfileUnlock() }
-    }
-
-    private func signOut() {
-        cancelSelection()
-        protectedMember = nil
-        model.signOut()
-    }
-}
-
-private struct HomeProfileIntroduction: View {
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Image(systemName: "person.crop.circle.badge.checkmark")
-                .font(.system(.largeTitle, weight: .medium))
-                .foregroundStyle(Prism.azure)
-                .accessibilityHidden(true)
-            Text("Make yourself at home.")
-                .font(.system(.largeTitle, design: .rounded, weight: .bold))
-                .fixedSize(horizontal: false, vertical: true)
-            Text("Your profile. Your music.")
-                .font(.title3)
-                .foregroundStyle(Prism.secondaryText)
+        if contextID == model.libraryPresentationID && model.requiresProfileSelection && model.isUnlockingProfile {
+            model.cancelProfileUnlock()
         }
-        .padding(.vertical, 12)
-        .accessibilityElement(children: .combine)
     }
+
 }
 
 private struct HomeProfileRow: View {
@@ -151,6 +102,7 @@ private struct HomeProfileRow: View {
         layout {
             VStack(alignment: .leading, spacing: 6) {
                 Text(member.title)
+                    .privacySensitive()
                     .font(.headline)
                     .foregroundStyle(.primary)
                     .fixedSize(horizontal: false, vertical: true)

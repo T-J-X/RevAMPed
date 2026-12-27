@@ -1,4 +1,11 @@
 # Launch prompt — RevAMPed production polish orchestrator
+## Current cloud brief
+
+Read the [root contract](../AGENTS.md), [active board](../docs/POLISH_WORK_QUEUE.md) and [toolchain](../docs/TOOLCHAIN_BASELINE.md). Reconcile the existing private checkout and current signed GitHub head. Preserve the original handover and all outstanding native gates. Assign one shared-core owner and bounded, disjoint platform or review work within actual host capacity. Review and replay the affected entry point. Hand off an exact, private [signing batch](../docs/cloud/RELEASE_REVIEW.md) and continue independent work. No external writes, paid fallback, accounts, local machines or deployment.
+
+## Original local brief · historical reference only
+
+The earlier machine paths, model defaults, runtime access and assignments below are archival. Use the current cloud contract for execution.
 
 Paste this entire brief into a new Codex chat rooted at `/Users/terry/Documents/ChatGPT/RevAMPed`.
 

@@ -9,6 +9,10 @@ import UIKit
 @MainActor
 final class SystemPlaybackAdapter {
     private let playback: PlaybackController
+    private let admit: @MainActor @Sendable (SystemPlaybackUserCommand) -> Bool
+    private let retirePending: @MainActor @Sendable () -> Void
+    private let activationFailed: @MainActor @Sendable () -> Void
+    private let activated: @MainActor @Sendable () -> Void
     private let artworkData: (@Sendable (Track) async -> Data?)?
     private var observerID: UUID?
     private var commandTargets: [(MPRemoteCommand, Any)] = []
@@ -17,28 +21,50 @@ final class SystemPlaybackAdapter {
     private var artworkGeneration: UUID?
     private var artwork: MPMediaItemArtwork?
     private var sessionActive = false
+    private var configured = false
     private var lifecycleGeneration: UUID?
 
-    init(playback: PlaybackController, artworkData: (@Sendable (Track) async -> Data?)? = nil) {
-        self.playback = playback; self.artworkData = artworkData
+    init(playback: PlaybackController,
+         admit: @escaping @MainActor @Sendable (SystemPlaybackUserCommand) -> Bool,
+         retirePending: @escaping @MainActor @Sendable () -> Void,
+         activationFailed: @escaping @MainActor @Sendable () -> Void,
+         activated: @escaping @MainActor @Sendable () -> Void,
+         artworkData: (@Sendable (Track) async -> Data?)? = nil) {
+        self.playback = playback
+        self.admit = admit
+        self.retirePending = retirePending
+        self.activationFailed = activationFailed
+        self.activated = activated
+        self.artworkData = artworkData
     }
     isolated deinit { stop() }
 
-    /// Registers commands without interrupting other audio until playback is requested.
-    func start() throws {
+    /// Before an asynchronous first Play, observe unplug and interruption
+    /// without acquiring the audio session or registering remote commands.
+    func observePendingPlayback() {
         guard lifecycleGeneration == nil else { return }
-        try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, policy: .longFormAudio)
         let generation = UUID()
         lifecycleGeneration = generation
+        observeSession(generation: generation)
+    }
+
+    func start() throws {
+        observePendingPlayback()
+        guard let generation = lifecycleGeneration else { return }
+        if !configured {
+            try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, policy: .longFormAudio)
+            configured = true
+        }
+        guard observerID == nil else { return }
         observerID = playback.addStateObserver { [weak self] in self?.update() }
         installCommands(generation: generation)
-        observeSession(generation: generation)
         updateRoute()
         update()
     }
     func stop() {
         guard lifecycleGeneration != nil else { return }
         lifecycleGeneration = nil
+        configured = false
         if let observerID { playback.removeStateObserver(observerID) }; observerID = nil
         for (command, target) in commandTargets {
             command.isEnabled = false
@@ -51,41 +77,65 @@ final class SystemPlaybackAdapter {
         if sessionActive { try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation) }
         sessionActive = false
     }
+    /// Explicit requests activate before replacing a queue, acquiring an
+    /// original, or asking even an already attached item to play.
+    func activateForPlayback() throws {
+        try start()
+        if !sessionActive {
+            try AVAudioSession.sharedInstance().setActive(true)
+            sessionActive = true
+            updateRoute()
+        }
+        activated()
+    }
+
     private func installCommands(generation: UUID) {
         let center = MPRemoteCommandCenter.shared()
-        bind(center.playCommand, generation: generation) { [weak playback] in playback?.resume() }
-        bind(center.pauseCommand, generation: generation) { [weak playback] in
-            guard let playback, playback.isPlaying || playback.phase == .preparing else { return }
-            playback.pause()
-        }
-        bind(center.togglePlayPauseCommand, generation: generation) { [weak playback] in playback?.toggle() }
-        bind(center.stopCommand, generation: generation) { [weak playback] in playback?.stop() }
-        bind(center.nextTrackCommand, generation: generation) { [weak self] in
-            guard let self, hasNextEntry else { return }
-            await playback.next()
-        }
-        bind(center.previousTrackCommand, generation: generation) { [weak playback] in await playback?.previous() }
+        bind(center.playCommand, action: .play, generation: generation)
+        bind(center.pauseCommand, action: .pause, generation: generation)
+        bind(center.togglePlayPauseCommand, action: .toggle, generation: generation)
+        bind(center.stopCommand, action: .stop, generation: generation)
+        bind(center.nextTrackCommand, action: .next, generation: generation)
+        bind(center.previousTrackCommand, action: .previous, generation: generation)
         let target = center.changePlaybackPositionCommand.addTarget { @Sendable [weak self] event in
             guard let position = event as? MPChangePlaybackPositionCommandEvent, position.positionTime.isFinite else { return .commandFailed }
             let seconds = position.positionTime
-            Task { @MainActor [weak self] in
-                guard let self, lifecycleGeneration == generation, canSeek else { return }
-                playback.seek(to: seconds)
-            }
+            Task { @MainActor [weak self] in await self?.perform(.seek(seconds), generation: generation) }
             return .success
         }
         commandTargets.append((center.changePlaybackPositionCommand, target))
     }
-    private func bind(_ command: MPRemoteCommand, generation: UUID, action: @escaping @MainActor @Sendable () async -> Void) {
+
+    private func bind(_ command: MPRemoteCommand, action: SystemPlaybackUserCommand, generation: UUID) {
         let target = command.addTarget { @Sendable [weak self] _ in
-            Task { @MainActor [weak self] in
-                // Removing a target cannot retract a callback already queued on the main actor.
-                guard let self, lifecycleGeneration == generation, playback.currentTrack != nil else { return }
-                await action()
-            }
+            Task { @MainActor [weak self] in await self?.perform(action, generation: generation) }
             return .success
         }
         commandTargets.append((command, target))
+    }
+
+    /// The OS callback enqueues a command. Validate and admit it on the
+    /// same actor and in the same turn as its first transport operation.
+    private func perform(_ command: SystemPlaybackUserCommand, generation: UUID) async {
+        guard generation == lifecycleGeneration, playback.currentTrack != nil else { return }
+        if case .seek(let seconds) = command, !canSeek || !seconds.isFinite { return }
+        if command == .next, !hasNextEntry { return }
+        guard admit(command) else { return }
+        switch command {
+        case .pause: playback.pause()
+        case .stop: playback.stop()
+        case .seek(let seconds): playback.seek(to: seconds)
+        case .toggle where playback.playbackRequested: playback.pause()
+        case .play where playback.playbackRequested: break
+        case .previous where playback.playhead.elapsed > 3: playback.seek(to: 0)
+        case .play, .toggle, .next, .previous:
+            do { try activateForPlayback() }
+            catch { activationFailed(); return }
+            guard generation == lifecycleGeneration else { return }
+            if command == .next { await playback.next() }
+            else if command == .previous { await playback.previous() }
+            else { playback.resume() }
+        }
     }
     private var hasNextEntry: Bool {
         guard let index = playback.queue.firstIndex(where: { $0.id == playback.currentEntryID }) else { return false }
@@ -96,20 +146,18 @@ final class SystemPlaybackAdapter {
     }
     private func update() {
         guard lifecycleGeneration != nil else { return }
-        if (playback.isPlaying || playback.phase == .preparing), !sessionActive {
-            do {
-                try AVAudioSession.sharedInstance().setActive(true)
-                sessionActive = true
-                updateRoute()
-            } catch {
+        if playback.playbackRequested, !sessionActive {
+            do { try activateForPlayback() }
+            catch {
                 playback.pause()
+                activationFailed()
                 return
             }
         }
         let center = MPRemoteCommandCenter.shared()
         let hasTrack = playback.currentTrack != nil
         center.playCommand.isEnabled = hasTrack
-        center.pauseCommand.isEnabled = playback.isPlaying || playback.phase == .preparing
+        center.pauseCommand.isEnabled = hasTrack && playback.playbackRequested
         center.togglePlayPauseCommand.isEnabled = hasTrack
         center.stopCommand.isEnabled = hasTrack
         center.previousTrackCommand.isEnabled = hasTrack
@@ -151,32 +199,47 @@ final class SystemPlaybackAdapter {
         if let artwork { info[MPMediaItemPropertyArtwork] = artwork }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     }
+    /// Invalidate held requests even before the first queue is installed.
+    /// Only a deliberate play request can resume after an interruption.
+    private func suspendPlayback(generation: UUID, reset: Bool = false) {
+        guard generation == lifecycleGeneration else { return }
+        retirePending()
+        sessionActive = false
+        if reset {
+            configured = false
+            playback.stop()
+        } else { playback.pause() }
+        updateRoute()
+    }
+
     private func observeSession(generation: UUID) {
         let center = NotificationCenter.default
+        // These observers are explicitly scheduled on the main queue. Do not
+        // defer suspension past a subsequent user action on that queue.
         notifications.append(center.addObserver(forName: AVAudioSession.didBecomeInactiveNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self, lifecycleGeneration == generation else { return }
-                // Require deliberate resume after an interruption, preserving any subsequent user pause.
-                sessionActive = false; playback.pause()
-            }
+            MainActor.assumeIsolated { self?.suspendPlayback(generation: generation) }
         })
-        notifications.append(center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] notification in
-            let removed = (notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt) == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue
-            Task { @MainActor [weak self] in
-                guard let self, lifecycleGeneration == generation else { return }
-                if removed { playback.pause() }
-                updateRoute()
+        notifications.append(center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
+            guard let type = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+                  type == AVAudioSession.InterruptionType.began.rawValue else { return }
+            MainActor.assumeIsolated { self?.suspendPlayback(generation: generation) }
+        })
+        notifications.append(center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] note in
+            let removed = (note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt) == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue
+            MainActor.assumeIsolated {
+                guard let self, self.lifecycleGeneration == generation else { return }
+                if removed {
+                    self.retirePending()
+                    self.playback.pause()
+                }
+                self.updateRoute()
             }
         })
         notifications.append(center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self, lifecycleGeneration == generation else { return }
-                playback.stop(); sessionActive = false
-                try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, policy: .longFormAudio)
-                updateRoute()
-            }
+            MainActor.assumeIsolated { self?.suspendPlayback(generation: generation, reset: true) }
         })
     }
+
     private func updateRoute() {
         let session = AVAudioSession.sharedInstance()
         let names = session.currentRoute.outputs.map(\.portName).joined(separator: ", ")

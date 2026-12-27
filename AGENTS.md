@@ -2,7 +2,9 @@
 
 ## Scope and precedence
 
-RevAMPed is a personal Plex music client with native Swift applications targeting iOS 27.2 and macOS 27.2. The repository now contains native app and shared-package implementations with provisional build/fixture evidence. Do not describe documents, mock data, source presence or a passing build as production readiness or live Plex success.
+The [current board](docs/POLISH_WORK_QUEUE.md) governs this cloud continuation. Resume the signed private `T-J-X/RevAMPed` source and its reviewed checkpoints. Check GitHub heads, open reviews, local changes and the closest guidance before editing. The original iOS/iPadOS and Mac hosts share Swift packages. CarPlay runs through the phone. Windows WPF and Android studies share portable code and remain first-release qualification targets.
+
+Keep Listen, Library, Search and Now Playing focused on music. Account management belongs in **Settings → Connected Services**. Support authorized personal Plex libraries and local DRM-free purchases. An approved play decision does not grant download rights. Follow the [service boundaries](docs/cloud/CONNECTED_SERVICES.md). Keep provider-managed content out of personal transitions, EQ, ranking and storage.
 
 Follow the current user's instructions first, then this shared contract and the closest platform `AGENTS.md`. The two platform prompts are complementary build briefs, not competing owners of shared code. Skills are focused technical guidance, not permission to change the brief or introduce unrelated workflows. If guidance disagrees with actual SDK declarations, inspect and record the discrepancy before implementation.
 
@@ -49,11 +51,7 @@ Use the handover and work queue as the current restart point. Older evidence rem
 
 ## Skills
 
-Use project-local skills in `.agents/skills/`; do not rely on a `skills.md` file automatically activating them. Read the actual relevant `SKILL.md` entrypoints and routed references. Start with Swift development, SwiftUI specialist, and SDK 27 guidance when working on SwiftUI code. Read the glass material, custom glass, glass motion, and Apple motion guidance for glass/motion work.
-
-Run `python3 scripts/bootstrap_skills.py --check` before the first implementation packet. Skills are vendored once for both apps. Do not download unrelated skills or override local/global skill installations. Record an intentional dependency update instead of silently replacing a locked skill.
-
-Use the three RevAMPed domain skills for Plex integration, audio fidelity, and playlist synchronization. Their instructions prevent plausible-looking but incorrect implementations; they are not substitute API documentation.
+Read [skills.md](skills.md) and the applicable `SKILL.md` files under `.agents/skills/`. Run `python3 -B scripts/bootstrap_skills.py --check-project` offline. This checkout includes five authored trees for Plex, playlist sync, audio fidelity, native player experience and typography. The full historical check also expects 26 external trees. Preserve the original lock and report those omissions. Use installed SDK declarations and current official documentation for missing guidance. Do not fetch or substitute missing skills automatically.
 
 ## Collaboration and ownership
 
@@ -65,16 +63,13 @@ Use the three RevAMPed domain skills for Plex integration, audio fidelity, and p
 - Use a separate worktree if isolation materially helps; worktrees do not remove API ownership or integration obligations.
 - Avoid a ceremonial swarm: delegate useful bounded work, integrate it, and check it.
 
-### Orchestrator and working chat protocol
+### Current cloud roles and delivery
 
-- Terry's model preference for every RevAMPed chat and delegated agent is **GPT-6.1 Sol, Ultra reasoning, Fast mode**. Project defaults and both reusable roles record it. Preserve this selection when launching or delegating; do not silently substitute a cheaper model. Existing chat selections must be checked separately because saved project defaults do not retroactively switch them.
-- Proactively delegate independent analysis, implementation and read-only review. Project `.codex/config.toml` explicitly enables multi-agent tools; `.codex/agents/` supplies reusable roles. These settings do not create sidebar chats or override host capabilities.
-- The orchestration role owns assignments, contract coordination, integration and release evidence. The working role implements exact ready packets. Use the two production-polish launch prompts under `prompts/`.
-- Record active chat/agent identity, exact owned paths, dependencies, state and handoff in `docs/POLISH_WORK_QUEUE.md`. Never assume an old owner is idle merely because a timestamp is old; reconcile ownership with available tools/mailbox, then record any transfer.
-- The orchestrator alone writes the active queue. Workers submit findings through native chat tools or their own uniquely named file under `docs/polish/handoffs/`; the orchestrator integrates those notices. Legacy platform prompts retain product context but do not replace an assigned worker role or establish competing leases.
-- Discover native thread tools before creating or messaging user-owned chats. When unavailable, deliver the ready launch prompts and use the queue plus `docs/MACOS_COORDINATION.md`; never type coordination messages into the user's Codex composer or edit private chat databases.
-- Only one agent drives the app, simulator, playback or screenshots per execution wave. Other workers use isolated builds/checks and read-only evidence; they do not compete for UI focus or enter credentials.
-- Every integration wave has a bounded independent review. Implementations close packets only after their stated checks; production release requires the complete product gates.
+- The lead owns integration, the single active board and signing handoffs. Designate one shared-core writer for the packages, schema, PCM ownership, tests and build membership. Freeze shared interfaces before parallel host work. A worker owns only its assigned paths. Use the current [lead](prompts/PRODUCTION_POLISH_ORCHESTRATOR.md) and [worker](prompts/PRODUCTION_POLISH_WORKER.md) briefs.
+- Use independent platform work and bounded read-only review where supported. One driver per native run. Record the real scope and evidence. Historical chat IDs, role files and ACTIVE rows confer no current assignment. No project `.codex` role files are included here.
+- Terry requests **GPT-6.3 Astra Fast Persistent** on his normal account allowance. Report the actual exposed controls honestly. No paid fallback or invented agent capacity.
+- Cloud only. Use synthetic catalogues, local non-musical fixtures and isolated scratch outputs. No personal device or account access, live sign-in, real media, private key handling, publication, push, merge or deployment.
+- Follow [source verification and signing](docs/cloud/RELEASE_REVIEW.md). Batch reviewed work privately for Dot and owner-local GPG signing. Record the exact base, candidate tree, patch checksum and evidence. Continue independent work while waiting for signing or native hardware. Reconcile moved heads before handing off.
 
 ## Implementation defaults
 
@@ -96,11 +91,11 @@ Native audio first; evaluate open-source libraries when a supported format or pl
 
 Do not invent iOS/macOS 27.2 APIs, CarPlay entitlements, Plex Pass availability, native codec guarantees, server transactions, background execution guarantees, artist image licences, sample-rate guarantees, or test results.
 
-Start with reversible fixture-based development and non-mutating server inspection. Real playback naturally reports progress; make such behaviour explicit in integration evidence. Playlist/rating mutations used for tests must use a designated disposable library/playlist or explicit user-approved scope; never use the user's valuable playlists as a destructive test fixture.
+Run the [portable checks](docs/cloud/README.md) and exercise the affected entry points. Keep generated outputs outside the candidate tree. Preserve original test failures. Future authorized live playback can report progress to a server. Scope those tests separately and never use valuable playlists as disposable fixtures.
 
 ## Delivery and communication
 
-Proceed with authorized local, reversible implementation without repeatedly asking for confirmation. Ask only for a material missing credential, external entitlement, preference, or action outside authorization; continue independent work meanwhile. Never ask the user to paste tokens into the repository or conversation.
+Proceed with authorized cloud-only, reversible implementation without repeatedly asking for confirmation. Ask only for a material missing credential, external entitlement, preference, or action outside authorization; continue independent work meanwhile. Never ask the user to paste tokens into the repository or conversation.
 
 Report meaningful progress and concrete blockers. A milestone update includes changed files, runnable entrypoints, commands actually run, test evidence, physical versus simulator scope, unresolved risks, and the next independent step.
 

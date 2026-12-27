@@ -1,5 +1,7 @@
-#if os(macOS)
+#if os(macOS) || os(Linux)
+#if canImport(CoreAudio)
 import CoreAudio
+#endif
 import Foundation
 
 /// Synchronous read-only seam used adjacent to the player's route assignment.
@@ -17,7 +19,11 @@ public protocol MacOutputHALReading: Sendable {
 /// Bounds attempts and data volume, without claiming an atomic HAL snapshot or getter timeout.
 public struct MacOutputInventoryReader: MacOutputInventoryReading {
     private let hal: any MacOutputHALReading
+    #if canImport(CoreAudio)
     public init(hal: any MacOutputHALReading = NativeCoreAudioFacts()) { self.hal = hal }
+    #else
+    public init(hal: any MacOutputHALReading) { self.hal = hal }
+    #endif
     public func readInventory() -> OutputInventorySnapshot {
         for _ in 0..<2 {
             guard let before = hal.deviceIDs(), before.count <= OutputDeviceCatalog.maximumDevices,
@@ -33,6 +39,7 @@ public struct MacOutputInventoryReader: MacOutputInventoryReading {
     }
 }
 
+#if canImport(CoreAudio)
 /// Native metadata getters only; no HAL setters, IO, capture, process inspection or permissions.
 public struct NativeCoreAudioFacts: MacOutputHALReading {
     public init() {}
@@ -162,6 +169,8 @@ public struct NativeCoreAudioFacts: MacOutputHALReading {
         }
     }
 }
+
+#endif
 
 /// Private local profile metadata; the UID remains in the descriptor's redacted opaque wrapper.
 public struct MacNativeOutputCategory: Equatable, Sendable {

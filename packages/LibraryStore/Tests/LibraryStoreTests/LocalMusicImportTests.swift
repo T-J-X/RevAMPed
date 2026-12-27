@@ -1,9 +1,18 @@
+#if canImport(AVFoundation)
 import AVFoundation
+#endif
+#if canImport(CryptoKit)
 import CryptoKit
+#else
+import Crypto
+#endif
+#if canImport(CoreGraphics)
 import CoreGraphics
+#endif
 import Foundation
+#if canImport(ImageIO)
 import ImageIO
-import os
+#endif
 import RevAMPedDomain
 import Testing
 @testable import LibraryStore
@@ -29,6 +38,7 @@ enum LocalMusicFixtures {
     }
     static func hash(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
     static var policy: LocalMusicImportPolicy { .init(minimumFreeBytes: 0) }
+    #if canImport(AVFoundation)
     static func png() throws -> Data {
         let context = try #require(CGContext(data: nil, width: 4, height: 4, bitsPerComponent: 8, bytesPerRow: 16,
                                              space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
@@ -57,6 +67,7 @@ enum LocalMusicFixtures {
         try await export.export(to: output, as: .m4a)
         return output
     }
+    #endif
     static func result(metadata: LocalMusicMetadata = .init(title: "Tagged title", artist: "Artist", album: "Album"), artwork: Data? = nil, lyrics: String? = nil) -> LocalMusicInspectionResult {
         .init(metadata: metadata, sourceFormat: .init(codec: "fixture", sampleRate: 44_100, channels: 1),
               decoder: .init(decodedFrames: 32, sampleRate: 44_100, channels: 1), duration: 1, artwork: artwork, lyrics: lyrics)
@@ -107,6 +118,7 @@ extension LibraryStore {
 }
 
 struct LocalMusicImportTests {
+    #if canImport(AVFoundation)
     @Test func genuineEmbeddedTagsArtworkLyricsAndGroupingReopenFromOriginal() async throws {
         let root = try LocalMusicFixtures.directory(); defer { try? FileManager.default.removeItem(at: root) }
         let image = try LocalMusicFixtures.png()
@@ -129,6 +141,7 @@ struct LocalMusicImportTests {
         #expect(try await reopened.localMusicArtworkData(for: record.id, in: library) == image)
         #expect(try await reopened.localMusicEmbeddedLyrics(for: record.id, in: library) == "Embedded line one\nEmbedded line two")
     }
+    #endif
     @Test func explicitCreationAndReadOnlySavedLookupNeverExposePlex() async throws {
         let root = try LocalMusicFixtures.directory(); defer { try? FileManager.default.removeItem(at: root) }
         let store = try LibraryStore(root: root)
@@ -146,7 +159,7 @@ struct LocalMusicImportTests {
         #expect(await store.savedDeviceLibraryID() == id)
         #expect(await store.validateDeviceLibrary(.init(rawValue: UUID())) == false)
     }
-    @Test func generatedPCMUsesActualNativeDecodeAndProtectedByteIdenticalOriginal() async throws {
+    @Test func generatedPCMUsesPlatformProbeAndProtectedByteIdenticalOriginal() async throws {
         let root = try LocalMusicFixtures.directory(); defer { try? FileManager.default.removeItem(at: root) }
         let source = try LocalMusicFixtures.wave(root); let original = try Data(contentsOf: source)
         let store = try LibraryStore(root: root); let library = try await store.deviceLibrary()
@@ -164,7 +177,7 @@ struct LocalMusicImportTests {
         #expect(try await store.localURL(for: record.id.mediaID) == nil)
         try await store.releasePlaybackLease(lease.id)
     }
-    @Test func genuineNativeUnsupportedInputCannotPublishReadyMusic() async throws {
+    @Test func unsupportedPlatformInputCannotPublishReadyMusic() async throws {
         let root = try LocalMusicFixtures.directory(); defer { try? FileManager.default.removeItem(at: root) }
         let source = try LocalMusicFixtures.bytes(root, name: "pretend.flac")
         let store = try LibraryStore(root: root); let library = try await store.deviceLibrary()

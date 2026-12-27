@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <PackageReference Include="NSec.Cryptography" Version="[26.4.0]"/>
+    <InternalsVisibleTo Include="RevAMPed.Tests"/>
+    <InternalsVisibleTo Include="RevAMPed.Windows"/>
+    <EmbeddedResource Include="$(Contracts)study-v1.json" LogicalName="study-v1.json"/>
+    <EmbeddedResource Include="$(Contracts)prism-v1.json" LogicalName="prism-v1.json"/>
+  </ItemGroup>
+</Project>

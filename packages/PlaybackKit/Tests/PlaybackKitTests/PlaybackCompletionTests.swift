@@ -94,6 +94,22 @@ private func completionTrack(_ key: String, album: String? = "album") -> Track {
 @Suite("Controller completion intent and occurrence fences")
 @MainActor
 struct PlaybackCompletionTests {
+    @Test(arguments: [8_000, 11_025, 12_000, 16_000, 22_050, 24_000, 32_000,
+                      44_100, 48_000, 64_000, 88_200, 96_000, 176_400, 192_000,
+                      352_800, 384_000, 705_600, 768_000])
+    func scrubTargetPreservesFrameBoundaryAtTheNativeClock(_ rate: Int32) throws {
+        for frame: Int64 in [0, 1, 8_184, 8_190, 8_191] {
+            let value = try #require(PlaybackController.seekTarget(Double(frame) / Double(rate)))
+            #expect(CMTimeCompare(value, CMTime(value: frame, timescale: rate)) == 0)
+        }
+    }
+
+    @Test func unrepresentableTargetsHaveNoNativeTime() {
+        for seconds in [-1.0, .nan, .infinity, Double.greatestFiniteMagnitude] {
+            #expect(PlaybackController.seekTarget(seconds) == nil)
+        }
+    }
+
     private func study(_ tracks: [Track], body: (CompletionStudy) async throws -> Void) async throws {
         let study = CompletionStudy()
         study.play(tracks)
@@ -336,6 +352,25 @@ struct PlaybackCompletionTests {
             #expect(controller.history.map(\.track) == [original[0].track, original[1].track])
             await first(); await second()
             #expect(controller.history.count == 2)
+            #expect(await study.resolver.requests().count == 2)
+        }
+    }
+
+    @Test(arguments: [RepeatMode.one, .all])
+    func albumSleepIgnoresRepeatAndCannotWrap(_ mode: RepeatMode) async throws {
+        try await study([completionTrack("A1", album: "A"), completionTrack("A2", album: "A")]) { study in
+            let controller = study.controller
+            controller.repeatMode = mode
+            controller.setSleepTimer(endOfAlbum: true)
+            let first = try #require(controller.captureEndCompletion())
+            study.deliver(first)
+            let advanced = await study.resolver.waitForCalls(2)
+            try #require(advanced)
+            let second = try #require(controller.captureEndCompletion())
+            await second()
+            #expect(controller.phase == .paused && !controller.isPlaybackRequested)
+            #expect(controller.currentEntryID == controller.queue.last?.id)
+            #expect(!controller.isSleepTimerActive && controller.repeatMode == mode)
             #expect(await study.resolver.requests().count == 2)
         }
     }

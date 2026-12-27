@@ -1,5 +1,7 @@
 import AudioDSP
+#if canImport(AudioToolbox)
 import AudioToolbox
+#endif
 import Foundation
 import Observation
 import Synchronization
@@ -263,6 +265,7 @@ struct VisualizationStampedTests {
         #expect(publication.state.frame?.observedAt.clockDomainID == first.observedAt.clockDomainID)
     }
 
+    #if canImport(AVFoundation)
     @Test func accountClearAndLastRequestReleaseClearStampedPublicationAndFenceItsSession() throws {
         let dsp = try makeDSP()
         defer { REVEQRelease(dsp) }
@@ -281,6 +284,8 @@ struct VisualizationStampedTests {
             #expect(!publication.publish(block: block, for: session, at: publication.clockOrigin))
         }
     }
+
+    #endif
 
     private func makeDSP() throws -> OpaquePointer {
         let state = try #require(REVEQCreate())

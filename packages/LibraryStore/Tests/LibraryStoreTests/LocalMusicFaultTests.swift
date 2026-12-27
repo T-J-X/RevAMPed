@@ -1,6 +1,9 @@
 import Foundation
+#if canImport(Darwin)
 import Darwin
-import os
+#else
+import Glibc
+#endif
 import RevAMPedDomain
 import Testing
 @testable import LibraryStore
@@ -8,7 +11,7 @@ import Testing
 struct LocalMusicFaultTests {
     @Test(arguments: [false, true]) func sameStoreTransientItemOrTerminalCommitFailureRecoversOnNewExplicitImport(terminal: Bool) async throws {
         let root = try LocalMusicFixtures.directory(); defer { try? FileManager.default.removeItem(at: root) }
-        let writes = OSAllocatedUnfairLock(initialState: (count: 0, failAt: Int.max, unavailable: false))
+        let writes = StoreStateLock(initialState: (count: 0, failAt: Int.max, unavailable: false))
         let store = try LibraryStore(root: root, manifestWriter: { data, url in
             let fail = writes.withLock { state in state.count += 1; return state.unavailable || state.count == state.failAt }
             if fail { throw LocalMusicImportError.storageFailure }; try data.write(to: url, options: .atomic)
@@ -67,7 +70,11 @@ struct LocalMusicFaultTests {
         try descriptor.write(contentsOf: Data(repeating: 9, count: original.count))
         // Preserve exact nanoseconds rather than FileManager/Date rounding away the
         // adversarial unchanged-timestamp condition this fixture must exercise.
+        #if canImport(Darwin)
         let timestamps = [before.st_atimespec, before.st_mtimespec]
+        #else
+        let timestamps = [before.st_atim, before.st_mtim]
+        #endif
         #expect(timestamps.withUnsafeBufferPointer { futimens(descriptor.fileDescriptor, $0.baseAddress) } == 0)
         try descriptor.close()
         // Same inode/size/restored timestamp can pass the deliberately cheap listing stat.
@@ -109,7 +116,7 @@ struct LocalMusicFaultTests {
         let root = try LocalMusicFixtures.directory(); defer { try? FileManager.default.removeItem(at: root) }
         let source = try LocalMusicFixtures.bytes(root, count: 2_100_000); let original = try Data(contentsOf: source)
         let media = root.appendingPathComponent("Media"); try FileManager.default.createDirectory(at: media, withIntermediateDirectories: true)
-        let control = ManagedOriginalControl(); let copied = OSAllocatedUnfairLock(initialState: Int64(0))
+        let control = ManagedOriginalControl(); let copied = StoreStateLock(initialState: Int64(0))
         await #expect(throws: LocalMusicImportError.cancelled) {
             try await ManagedOriginal.copy(source: source, directory: media, maximumBytes: 3_000_000, minimumFreeBytes: 0,
                 control: control, environment: .init(availableBytes: { _ in Int64.max }, didCopy: { bytes in copied.withLock { $0 = bytes }; control.cancel() }))
@@ -195,9 +202,39 @@ struct LocalMusicFaultTests {
         await #expect(throws: LocalMusicImportError.invalidBatch) { try await store.importLocalMusic([], into: id, batchID: UUID()) }
         #expect(await store.localMusicImportBatches(in: id).isEmpty)
     }
+    @Test func fileCountLimitExplainsOversizedSelectionsWithoutStagingAnyInput() async throws {
+        let root = try LocalMusicFixtures.directory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = try LocalMusicFixtures.bytes(root)
+        let store = try LibraryStore(root: root)
+        let id = try await store.deviceLibrary()
+        await store.configureLocalMusicFixture(inspector: LocalMusicFixtureInspector())
+        let limit = LocalMusicImportPolicy.fileLimit
+        let selected = Array(repeating: source, count: limit)
+        let sameAttemptID = UUID()
+        #expect(limit == 256)
+        await #expect(throws: LocalMusicImportError.tooManyFiles) {
+            try await store.importLocalMusic(selected + [source], into: id, batchID: sameAttemptID)
+        }
+        await #expect(throws: LocalMusicImportError.tooManyFiles) {
+            try await store.importLocalMusic([source, source], into: id, batchID: sameAttemptID,
+                                             policy: .init(maximumFiles: 1))
+        }
+        #expect(await store.localMusicImportBatches(in: id).isEmpty)
+        #expect(await store.localMusic(in: id).isEmpty)
+        let imported = try await store.importLocalMusic(selected, into: id, batchID: sameAttemptID,
+                                                        policy: .init(minimumFreeBytes: 0))
+        #expect(imported.state == .completed && imported.outcomes.count == limit)
+        #expect(imported.outcomes.first?.disposition == .imported)
+        #expect(imported.outcomes.dropFirst().allSatisfy { $0.disposition == .alreadyPresent })
+        let cold = try LibraryStore(root: root)
+        #expect(await cold.localMusic(in: id).count == 1)
+        #expect(await cold.localMusicImportBatches(in: id).first?.outcomes.count == limit)
+    }
+
     @Test func initialCommitFailureStartsNoCopyAndItemCommitFailureKeepsEarlierItems() async throws {
         let root = try LocalMusicFixtures.directory(); defer { try? FileManager.default.removeItem(at: root) }
-        let writes = OSAllocatedUnfairLock(initialState: (count: 0, fail: Int.max))
+        let writes = StoreStateLock(initialState: (count: 0, fail: Int.max))
         let store = try LibraryStore(root: root, manifestWriter: { data, url in
             let fail = writes.withLock { $0.count += 1; return $0.count == $0.fail }
             if fail { throw LocalMusicImportError.storageFailure }; try data.write(to: url, options: .atomic)
@@ -254,7 +291,7 @@ struct LocalMusicFaultTests {
     }
     @Test func cancellationCommitFailureStillStopsWorkerAndPreservesDurableRecovery() async throws {
         let root = try LocalMusicFixtures.directory(); defer { try? FileManager.default.removeItem(at: root) }
-        let fail = OSAllocatedUnfairLock(initialState: false)
+        let fail = StoreStateLock(initialState: false)
         let store = try LibraryStore(root: root, manifestWriter: { data, url in
             if fail.withLock({ $0 }) { throw LocalMusicImportError.storageFailure }; try data.write(to: url, options: .atomic)
         })
@@ -275,7 +312,7 @@ struct LocalMusicFaultTests {
         let root = try LocalMusicFixtures.directory(); defer { try? FileManager.default.removeItem(at: root) }
         let source = try LocalMusicFixtures.bytes(root, count: 2_100_000)
         let store = try LibraryStore(root: root); let library = try await store.deviceLibrary()
-        let checks = OSAllocatedUnfairLock(initialState: 0)
+        let checks = StoreStateLock(initialState: 0)
         await store.configureLocalMusicFixture(inspector: LocalMusicFixtureInspector(), environment: .init(availableBytes: { _ in
             checks.withLock { $0 += 1; return $0 < 3 ? Int64.max : 0 }
         }))
@@ -294,7 +331,7 @@ struct LocalMusicFaultTests {
     @Test func changedInputAndSymlinkAreRejectedWithoutChangingSourceByImporter() async throws {
         let root = try LocalMusicFixtures.directory(); defer { try? FileManager.default.removeItem(at: root) }
         let source = try LocalMusicFixtures.bytes(root, count: 2_100_000)
-        let mutation = OSAllocatedUnfairLock(initialState: false)
+        let mutation = StoreStateLock(initialState: false)
         let store = try LibraryStore(root: root); let library = try await store.deviceLibrary()
         await store.configureLocalMusicFixture(inspector: LocalMusicFixtureInspector(), environment: .init(availableBytes: { _ in Int64.max }, didCopy: { _ in
             if mutation.withLock({ already in if already { return false }; already = true; return true }) {

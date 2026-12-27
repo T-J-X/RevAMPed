@@ -1,0 +1,323 @@
+{
+  "schemaVersion": 1,
+  "scope": "study-v1",
+  "tracks": [
+    {
+      "id": "t01",
+      "title": "First light",
+      "artist": "Study Ensemble 1",
+      "album": "After the light",
+      "artistID": "r01",
+      "albumID": "a01",
+      "genre": "Electronic",
+      "year": 2026,
+      "toneHz": 213,
+      "durationMs": 12000,
+      "art": [
+        "#246BFD",
+        "#D936AA",
+        "#101426"
+      ]
+    },
+    {
+      "id": "t02",
+      "title": "The shape of a quiet morning",
+      "artist": "Study Ensemble 1",
+      "album": "After the light",
+      "artistID": "r01",
+      "albumID": "a01",
+      "genre": "Electronic",
+      "year": 2026,
+      "toneHz": 226,
+      "durationMs": 12000,
+      "art": [
+        "#246BFD",
+        "#D936AA",
+        "#101426"
+      ]
+    },
+    {
+      "id": "t03",
+      "title": "Colour after midnight",
+      "artist": "Study Ensemble 1",
+      "album": "After the light",
+      "artistID": "r01",
+      "albumID": "a01",
+      "genre": "Electronic",
+      "year": 2026,
+      "toneHz": 239,
+      "durationMs": 12000,
+      "art": [
+        "#246BFD",
+        "#D936AA",
+        "#101426"
+      ]
+    },
+    {
+      "id": "t04",
+      "title": "Folded tide",
+      "artist": "Study Ensemble 2",
+      "album": "Tidal geometry",
+      "artistID": "r02",
+      "albumID": "a02",
+      "genre": "Ambient",
+      "year": 2024,
+      "toneHz": 252,
+      "durationMs": 12000,
+      "art": [
+        "#007A8D",
+        "#7FE5E0",
+        "#05233D"
+      ]
+    },
+    {
+      "id": "t05",
+      "title": "Sandbar",
+      "artist": "Study Ensemble 2",
+      "album": "Tidal geometry",
+      "artistID": "r02",
+      "albumID": "a02",
+      "genre": "Ambient",
+      "year": 2024,
+      "toneHz": 265,
+      "durationMs": 12000,
+      "art": [
+        "#007A8D",
+        "#7FE5E0",
+        "#05233D"
+      ]
+    },
+    {
+      "id": "t06",
+      "title": "A line beneath the water",
+      "artist": "Study Ensemble 2",
+      "album": "Tidal geometry",
+      "artistID": "r02",
+      "albumID": "a02",
+      "genre": "Ambient",
+      "year": 2024,
+      "toneHz": 278,
+      "durationMs": 12000,
+      "art": [
+        "#007A8D",
+        "#7FE5E0",
+        "#05233D"
+      ]
+    },
+    {
+      "id": "t07",
+      "title": "Quiet relay",
+      "artist": "Study Ensemble 3",
+      "album": "Soft machinery",
+      "artistID": "r03",
+      "albumID": "a03",
+      "genre": "Electronic",
+      "year": 2022,
+      "toneHz": 291,
+      "durationMs": 12000,
+      "art": [
+        "#C92B64",
+        "#FFB52E",
+        "#481950"
+      ]
+    },
+    {
+      "id": "t08",
+      "title": "Silk gears",
+      "artist": "Study Ensemble 3",
+      "album": "Soft machinery",
+      "artistID": "r03",
+      "albumID": "a03",
+      "genre": "Electronic",
+      "year": 2022,
+      "toneHz": 304,
+      "durationMs": 12000,
+      "art": [
+        "#C92B64",
+        "#FFB52E",
+        "#481950"
+      ]
+    },
+    {
+      "id": "t09",
+      "title": "Small hours",
+      "artist": "Study Ensemble 3",
+      "album": "Soft machinery",
+      "artistID": "r03",
+      "albumID": "a03",
+      "genre": "Electronic",
+      "year": 2022,
+      "toneHz": 317,
+      "durationMs": 12000,
+      "art": [
+        "#C92B64",
+        "#FFB52E",
+        "#481950"
+      ]
+    },
+    {
+      "id": "t10",
+      "title": "Winter glass",
+      "artist": "Study Ensemble 1",
+      "album": "A room full of weather",
+      "artistID": "r01",
+      "albumID": "a04",
+      "genre": "Ambient",
+      "year": 2020,
+      "toneHz": 330,
+      "durationMs": 12000,
+      "art": [
+        "#5357CA",
+        "#C3F7F4",
+        "#23235D"
+      ]
+    },
+    {
+      "id": "t11",
+      "title": "Thin rain",
+      "artist": "Study Ensemble 1",
+      "album": "A room full of weather",
+      "artistID": "r01",
+      "albumID": "a04",
+      "genre": "Ambient",
+      "year": 2020,
+      "toneHz": 343,
+      "durationMs": 12000,
+      "art": [
+        "#5357CA",
+        "#C3F7F4",
+        "#23235D"
+      ]
+    },
+    {
+      "id": "t12",
+      "title": "The last cloud",
+      "artist": "Study Ensemble 1",
+      "album": "A room full of weather",
+      "artistID": "r01",
+      "albumID": "a04",
+      "genre": "Ambient",
+      "year": 2020,
+      "toneHz": 356,
+      "durationMs": 12000,
+      "art": [
+        "#5357CA",
+        "#C3F7F4",
+        "#23235D"
+      ]
+    },
+    {
+      "id": "t13",
+      "title": "Streetlamps",
+      "artist": "Study Ensemble 4",
+      "album": "Orange nights",
+      "artistID": "r04",
+      "albumID": "a05",
+      "genre": "Electronic",
+      "year": 2025,
+      "toneHz": 369,
+      "durationMs": 12000,
+      "art": [
+        "#FF6C31",
+        "#FFE38F",
+        "#491034"
+      ]
+    },
+    {
+      "id": "t14",
+      "title": "After the last ferry",
+      "artist": "Study Ensemble 4",
+      "album": "Orange nights",
+      "artistID": "r04",
+      "albumID": "a05",
+      "genre": "Electronic",
+      "year": 2025,
+      "toneHz": 382,
+      "durationMs": 12000,
+      "art": [
+        "#FF6C31",
+        "#FFE38F",
+        "#491034"
+      ]
+    },
+    {
+      "id": "t15",
+      "title": "Western sky",
+      "artist": "Study Ensemble 4",
+      "album": "Orange nights",
+      "artistID": "r04",
+      "albumID": "a05",
+      "genre": "Electronic",
+      "year": 2025,
+      "toneHz": 395,
+      "durationMs": 12000,
+      "art": [
+        "#FF6C31",
+        "#FFE38F",
+        "#491034"
+      ]
+    },
+    {
+      "id": "t16",
+      "title": "The north platform",
+      "artist": "Study Ensemble 5",
+      "album": "Piano studies for the last train home",
+      "artistID": "r05",
+      "albumID": "a06",
+      "genre": "Acoustic",
+      "year": 2023,
+      "toneHz": 408,
+      "durationMs": 12000,
+      "art": [
+        "#7960C0",
+        "#DD9CBE",
+        "#251C3F"
+      ]
+    },
+    {
+      "id": "t17",
+      "title": "Ticket window",
+      "artist": "Study Ensemble 5",
+      "album": "Piano studies for the last train home",
+      "artistID": "r05",
+      "albumID": "a06",
+      "genre": "Acoustic",
+      "year": 2023,
+      "toneHz": 421,
+      "durationMs": 12000,
+      "art": [
+        "#7960C0",
+        "#DD9CBE",
+        "#251C3F"
+      ]
+    },
+    {
+      "id": "t18",
+      "title": "Home again",
+      "artist": "Study Ensemble 5",
+      "album": "Piano studies for the last train home",
+      "artistID": "r05",
+      "albumID": "a06",
+      "genre": "Acoustic",
+      "year": 2023,
+      "toneHz": 434,
+      "durationMs": 12000,
+      "art": [
+        "#7960C0",
+        "#DD9CBE",
+        "#251C3F"
+      ]
+    }
+  ],
+  "favourites": [
+    "t01",
+    "t05",
+    "t18"
+  ],
+  "playlist": [
+    "t01",
+    "t07",
+    "t01",
+    "t10"
+  ]
+}

@@ -1,6 +1,9 @@
+#if canImport(CryptoKit)
 import CryptoKit
+#else
+import Crypto
+#endif
 import Foundation
-import os
 import RevAMPedDomain
 import Testing
 @testable import LibraryStore
@@ -162,7 +165,7 @@ struct ManagedDownloadOriginalTests {
 
     @Test func postValidationCommitFailurePreservesLastOriginalAndQueue() async throws {
         let root = try directory(); defer { try? FileManager.default.removeItem(at: root) }
-        let fail = OSAllocatedUnfairLock(initialState: false)
+        let fail = StoreStateLock(initialState: false)
         let store = try LibraryStore(root: root, manifestWriter: { data, url in
             if fail.withLock({ $0 }) { throw LibraryStoreError.invalidManifest }
             try data.write(to: url, options: .atomic)

@@ -1,5 +1,4 @@
 import Foundation
-import os
 import RevAMPedDomain
 import Testing
 @testable import LibraryStore
@@ -9,11 +8,11 @@ private struct DeviceCurationFixture {
     let store: LibraryStore
     let library: DeviceLibraryID
     let recordings: [LocalMusicID]
-    let fail: OSAllocatedUnfairLock<Bool>
+    let fail: StoreStateLock<Bool>
     var manifestURL: URL { root.appendingPathComponent("library-v1.json") }
     static func make() async throws -> Self {
         let root = try LocalMusicFixtures.directory()
-        let fail = OSAllocatedUnfairLock(initialState: false)
+        let fail = StoreStateLock(initialState: false)
         let store = try LibraryStore(root: root, manifestWriter: { data, url in
             if fail.withLock({ $0 }) { throw LibraryStoreError.invalidManifest }
             try data.write(to: url, options: .atomic)

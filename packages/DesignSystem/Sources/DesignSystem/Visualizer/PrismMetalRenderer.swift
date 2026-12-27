@@ -1,6 +1,8 @@
 import Foundation
+#if canImport(MetalKit)
 import MetalKit
 import QuartzCore
+#endif
 
 /// Candidate-only clock storage. No timer, playback or observation authority.
 struct PrismNoiseUniform: Sendable {
@@ -79,6 +81,7 @@ struct PrismBoundedClock: Sendable {
     var colorPhase: Float { Self.packedUnit(colorTurns) }
 }
 
+#if canImport(MetalKit)
 /// UI and delegate callbacks are MainActor-isolated by the installed MetalKit SDK.
 @MainActor
 final class PrismMetalRenderer: NSObject, MTKViewDelegate {
@@ -313,3 +316,4 @@ final class PrismMetalRenderer: NSObject, MTKViewDelegate {
         resources = nil
     }
 }
+#endif

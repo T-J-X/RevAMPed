@@ -13,8 +13,11 @@ final class MacTransportModel {
 
     var currentTrack: Track? { controller.currentTrack }
     var currentEntryID: UUID? { controller.currentEntryID }
+    var currentPlaybackPolicy: QueueEntryPlaybackPolicy { controller.currentEntry?.playbackPolicy ?? .automatic }
     var queueEntries: [QueueEntry] { controller.queue }
+    var isPersonalQueue: Bool { controller.isPersonalQueue }
     var isPlaying: Bool { controller.isPlaying }
+    var playbackRequested: Bool { controller.playbackRequested }
     var isActivelyPlaying: Bool { controller.phase == .playing }
     var visualization: PlaybackVisualization { controller.visualization }
     var isPreparing: Bool { controller.phase == .preparing }
@@ -23,6 +26,17 @@ final class MacTransportModel {
     var error: String? { presentationError ?? controller.error }
     var sourceDescription: String { controller.sourceDescription }
     var processingDescription: String { controller.processingDescription }
+    var upcomingInspectionID: UUID? { controller.upcomingInspectionID }
+
+    /// Inspect only the opening the playback authority has already validated.
+    /// This path never resolves a source or prepares additional audio.
+    func inspectUpcomingAudio(id: UUID) async -> UpcomingAudioInspection? {
+        guard let occurrence = currentEntryID, !Task.isCancelled, upcomingInspectionID == id else { return nil }
+        let result = await controller.inspectUpcomingAudio(id: id)
+        guard !Task.isCancelled, occurrence == currentEntryID, upcomingInspectionID == id,
+              let result, result.id == id else { return nil }
+        return result
+    }
     var outputDescription: String { controller.outputDescription }
     var canUndoQueue: Bool { controller.canUndoQueue }
     var equalizerSettings: EqualizerSettings { controller.equalizerSettings }
@@ -30,7 +44,24 @@ final class MacTransportModel {
     var equalizerError: String? { controller.equalizerError }
     /// The observed PCM rate, independent of the source and physical output formats.
     var equalizerSampleRate: Double? { controller.equalizerStatus?.sampleRate }
-    var sleepTimerDescription: String? { controller.sleepTimerDescription }
+    var sleepTimer: PlaybackSleepTimer { controller.sleepTimer }
+    var sleepTimerDescription: String? {
+        switch sleepTimer.mode {
+        case .off: return nil
+        case .duration:
+            guard let seconds = sleepTimer.remainingSeconds(),
+                  let remaining = MacSleepTimerAdmission.remainingLabel(seconds) else { return nil }
+            return String(localized: "\(remaining) remaining")
+        case .endOfTrack, .endOfAlbum:
+            let target = queueEntries.first { $0.id == sleepTimer.targetOccurrenceID }?.track
+            if sleepTimer.mode == .endOfAlbum {
+                if let target { return String(localized: "End of album after \(target.title)") }
+                return String(localized: "At end of album")
+            }
+            if let target { return String(localized: "After \(target.title)") }
+            return String(localized: "At end of song")
+        }
+    }
     var isSleepTimerActive: Bool { controller.isSleepTimerActive }
 
     var volume: Double = 0.7 {

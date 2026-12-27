@@ -6,7 +6,7 @@ import RevAMPedDomain
 
 struct LocalCollectionsView: View {
     let model: LocalCollectionModel
-    let play: @MainActor ([Track], Int) async -> Void
+    let play: @MainActor ([Track], Int) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var createsPlaylist = false
     @State private var createsSmartCollection = false
@@ -303,12 +303,14 @@ private struct CollectionImportView: View {
 }
 
 struct CollectionTrackText: View {
+    var labels = SongLabelSettings()
     let track: Track
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             Text(track.title).font(.body.weight(.medium)).foregroundStyle(.primary)
             Text(track.artist).font(.subheadline).foregroundStyle(.secondary)
             if !track.album.isEmpty { Text(track.album).font(.caption).foregroundStyle(.secondary) }
+            labels.line(for: track)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.vertical, 6)

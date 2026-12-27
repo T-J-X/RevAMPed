@@ -10,6 +10,13 @@ public struct DownloadsSnapshot: Sendable {
     public let jobs: [DownloadJob]
     public let collections: [DownloadCollection]
     public let protectedBytes: Int64
+    fileprivate let reasons: [UUID: Set<String>]
+
+    /// Only the captured reason can be offered for removal. A playlist's
+    /// independent ownership never becomes a single-track delete action.
+    public func retains(_ artifactID: UUID, for reason: String) -> Bool {
+        !reason.isEmpty && reasons[artifactID]?.contains(reason) == true
+    }
 }
 
 extension LibraryStore {
@@ -18,12 +25,17 @@ extension LibraryStore {
         try Self.checkDownloadCancellation()
         guard !account.isEmpty else { throw LibraryStoreError.invalidScope }
         let tracks = downloads(account: account)
-        var seen: Set<UUID> = []
-        let bytes = tracks.reduce(Int64(0)) { total, item in
-            seen.insert(item.artifactID).inserted ? total + item.bytes : total
+        let bytes = uniqueRetainedBytes(for: tracks)
+        let available = Set(tracks.map(\.artifactID))
+        var reasons = [UUID: Set<String>]()
+        for artifact in manifest.artifacts where artifact.item.id.account == account &&
+                available.contains(artifact.item.artifactID) {
+            guard reasons.updateValue(artifact.retentionIDs, forKey: artifact.item.artifactID) == nil else {
+                throw LibraryStoreError.invalidManifest
+            }
         }
         return DownloadsSnapshot(account: account, offlineTracks: tracks,
             jobs: manifest.jobs.filter { $0.track.id.account == account },
-            collections: manifest.collections.filter { $0.account == account }, protectedBytes: bytes)
+            collections: manifest.collections.filter { $0.account == account }, protectedBytes: bytes, reasons: reasons)
     }
 }

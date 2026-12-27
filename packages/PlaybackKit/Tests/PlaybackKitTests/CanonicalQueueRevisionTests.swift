@@ -4,6 +4,55 @@ import Testing
 @testable import PlaybackKit
 
 @Suite struct CanonicalQueueRevisionTests {
+    @Test func undoAfterAdvancingToAnIdenticalTitleKeepsThePlayingOccurrenceAndItsPolicy() {
+        let entries = revisionEntries()
+        var queue = PlaybackQueue(snapshot: .init(entries: entries, currentID: entries[0].id, position: 0.59))
+        queue.move(entries[2].id, before: entries[1].id)
+        let next = queue.following(repeatMode: .off, automatic: true)
+        #expect(next == entries[2].id)
+        queue.select(entries[2].id)
+        queue.setPosition(2.565)
+        let stamp = queue.revisionID
+        let retired = queue.undoRequiringSourceRetirement()
+        #expect(!retired && queue.revisionID != stamp)
+        #expect(queue.snapshot.entries == entries)
+        #expect(queue.current == entries[2] && queue.current?.playbackPolicy == .downloadedOnly)
+        #expect(queue.snapshot.position == 2.565)
+    }
+
+    @Test func undoUnrelatedRemovalAndRepeatedMovesKeepsTheLiveCursor() {
+        let entries = revisionEntries()
+        var queue = PlaybackQueue(snapshot: .init(entries: entries, currentID: entries[0].id, position: 0.59))
+        queue.remove(entries[2].id)
+        queue.select(entries[1].id)
+        queue.setPosition(2.565)
+        queue.move(entries[1].id, before: entries[0].id)
+        queue.setPosition(3.75)
+        for _ in 0..<2 {
+            let retired = queue.undoRequiringSourceRetirement()
+            #expect(!retired && queue.current == entries[1])
+            #expect(queue.snapshot.position == 3.75)
+        }
+        #expect(queue.snapshot.entries == entries && !queue.canUndo)
+    }
+
+    @Test func advancingIntoAnInsertionExpiresTheEditThatWouldDeleteTheCurrentSource() {
+        let entries = revisionEntries()
+        var queue = PlaybackQueue(snapshot: .init(entries: Array(entries.prefix(2)), currentID: entries[0].id))
+        let accepted = queue.append(entries: [entries[2]], next: true)
+        #expect(accepted && queue.canUndo)
+        queue.select(entries[2].id)
+        queue.setPosition(2.5)
+        let snapshot = queue.snapshot, revision = queue.revision
+        #expect(!queue.canUndo)
+        queue.undo()
+        #expect(queue.snapshot == snapshot && queue.revision == revision)
+        queue.move(entries[1].id, before: entries[0].id)
+        #expect(queue.canUndo)
+        queue.undo()
+        #expect(queue.snapshot == snapshot && !queue.canUndo)
+    }
+
     @Test func acceptedEditsAdvanceTheRealClockAndPreserveDuplicatePolicies() {
         let entries = revisionEntries()
         var queue = PlaybackQueue()

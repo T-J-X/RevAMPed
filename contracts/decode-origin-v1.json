@@ -1,0 +1,63 @@
+{
+  "correction": [
+    [
+      "17,836",
+      "fbda13c27fd930d900f59458ab83aa1f10354971780c6b4fb23ec5a50439ff86"
+    ],
+    [
+      "17,933",
+      "b1945ef429bcc7787562358857ce7afaaef32ffe5d222a6c4d4f82b49523a260"
+    ]
+  ],
+  "freeze": [
+    [
+      "packages/PlaybackKit/Sources/PlaybackKit/PlaybackController.swift",
+      "9b60516b1670a309dc8c7abeff49d415603b34c4a9e0a624c0ef30184644fa9a",
+      "65318"
+    ],
+    [
+      "packages/PlaybackKit/Sources/PlaybackKit/PreparedPlaybackAsset.swift",
+      "98f656acf09cd1b0f96e24462d0d32b0eaaa3e4c45d4e15768108676f6f389c0",
+      "7286"
+    ],
+    [
+      "packages/PlaybackKit/Sources/PlaybackKit/PlaybackTransitionCoordinator.swift",
+      "fd4a6854d53765cafad765aa4af6af06ba90b97874bded00ee1125293ea09c50",
+      "11013"
+    ],
+    [
+      "packages/PlaybackKit/Sources/PlaybackKit/DecodedPCMSource.swift",
+      "ea852ca043ea0e0ed3e905b81ff847aaa5409d4d916b60971e67580f42c8ed71",
+      "14330"
+    ],
+    [
+      "packages/PlaybackKit/Sources/PlaybackKit/PreparedPCMWindow.swift",
+      "271f003e4d6bc16ae274a283d8dc3808d244d20c903a444d162018a0c8b98a37",
+      "5841"
+    ],
+    [
+      "packages/PlaybackKit/Tests/PlaybackKitTests/DecodedPCMSourceTests.swift",
+      "fbda13c27fd930d900f59458ab83aa1f10354971780c6b4fb23ec5a50439ff86",
+      "17836"
+    ],
+    [
+      "packages/PlaybackKit/Tests/PlaybackKitTests/PlaybackDecodedLookaheadTests.swift",
+      "5d10050c3ed17ae7b79fa54800a77cb18af2b7012ffc58132ddc52b95b12d596",
+      "12439"
+    ]
+  ],
+  "ready": [
+    [
+      "Sources/PlaybackKit/PreparedPCMWindow.swift",
+      "271f003e4d6bc16ae274a283d8dc3808d244d20c903a444d162018a0c8b98a37"
+    ],
+    [
+      "Sources/AudioDSP/include/AudioDSP.h",
+      "e15c98c4304e17c995fde9626d5ca973379131e97f9e396fb63d7e7efd0b1846"
+    ],
+    [
+      "Sources/AudioDSP/AudioDSP.c",
+      "77ad2aa4af78bcce825119989f0ce5cb619c03b624c2a80e1d480cd953a2e641"
+    ]
+  ]
+}

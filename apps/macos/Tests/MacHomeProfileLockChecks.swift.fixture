@@ -1,3 +1,4 @@
+import PlaybackKit
 import AppKit
 import ArtworkKit
 import Darwin
@@ -14,6 +15,7 @@ import Testing
 private final class MacHomeFixtureCredentials: CredentialStore, @unchecked Sendable {
     private let lock = NSLock()
     private var bytes: Data
+    private var failsNextRemoval = false
     init() throws {
         var credentials = DeviceCredentials.make()
         credentials.accountID = "1"
@@ -24,7 +26,16 @@ private final class MacHomeFixtureCredentials: CredentialStore, @unchecked Senda
     }
     func read() throws -> Data? { lock.withLock { bytes } }
     func write(_ data: Data) throws { lock.withLock { bytes = data } }
-    func remove() throws { lock.withLock { bytes = Data() } }
+    func rejectNextRemoval() { lock.withLock { failsNextRemoval = true } }
+    func remove() throws {
+        try lock.withLock {
+            if failsNextRemoval {
+                failsNextRemoval = false
+                throw PlexError.credentialStorage
+            }
+            bytes = Data()
+        }
+    }
     func bootstrapIsRetained() throws -> Bool {
         try lock.withLock {
             let value = try JSONDecoder().decode(DeviceCredentials.self, from: bytes)
@@ -376,7 +387,11 @@ struct MacHomeProfileLockChecks {
     }
 
     private func expectRetiredProfile(_ f: Fixture) async throws {
-        try await waitUntil { f.model.showProfilePicker && !f.model.isLoadingHomeProfiles && !f.model.homeProfiles.isEmpty }
+        try await waitUntil { f.model.isHomeProfileLocked && !f.model.signedIn && !f.model.isBusy }
+        #expect(!f.model.showProfilePicker && f.model.homeProfiles.isEmpty)
+        #expect(f.model.privateListening.scope == nil && f.model.privateListening.favourites.isEmpty)
+        #expect(!f.model.listeningHistory.isAvailable && f.model.listeningHistory.history.isEmpty)
+        #expect(f.model.servicePolicy.state == .locked)
         #expect(f.model.isHomeProfileLocked && !f.model.signedIn && !f.model.canUseSelectedLibrary)
         #expect(f.model.currentProfileID == nil && !f.model.canPlay(f.track))
         #expect(f.model.transport.queueEntries.isEmpty && f.model.transport.currentTrack == nil)
@@ -390,18 +405,80 @@ struct MacHomeProfileLockChecks {
     @Test(arguments: [401, 498])
     func selectedResourceRejectionRetiresProfileAndPreservesPausedOccurrences(status: Int) async throws {
         try await withFixture([
-            .init(origin: .browse, endpoint: .resources, status: status),
-            .init(origin: .browse, endpoint: .directory, body: macHomeFixtureDirectory)
+            .init(origin: .browse, endpoint: .resources, status: status)
         ]) { f in
             await f.withOrigin(.browse) { f.model.refresh() }
             try await expectRetiredProfile(f)
         }
     }
 
+    @Test func unverifiedOriginalAccessRetainsReadAndRemovalWithoutProviderTraffic() async throws {
+        try await withFixture([]) { f in
+            let context = try #require(f.model.captureDownloadedPlaylistContext())
+            #expect(!f.model.canRequestOfflineOriginals && !f.model.canDownload)
+            let playlist = MusicPlaylist(id: .init(account: context.accountID, server: f.track.id.server,
+                library: "playlists", key: "9"), title: "Earlier copy")
+            let snapshot = try await f.store.saveDownloadedPlaylistSnapshot(collectionID: "mac-playlist:" + UUID().uuidString.lowercased(),
+                account: context.accountID, title: playlist.title, origin: .plex(playlist.id),
+                occurrences: [.init(track: f.track), .init(track: f.track)], savedAt: .now)
+            try await f.model.refreshDownloadedPlaylists(expectedContext: context)
+            let earlier = try #require(f.model.downloadedPlaylistSnapshots.first)
+            #expect(earlier.totalOccurrenceCount == 2 && earlier.availableOccurrenceCount == 0)
+            f.model.download([f.track])
+            #expect(!f.model.isTransferringDownloads)
+            do {
+                _ = try await f.model.captureDownloadedPlaylist(playlist, expectedContext: context)
+                Issue.record("Acquired playlist membership without eligibility")
+            } catch PlexError.downloadEligibilityUnverified { }
+            do {
+                try await f.model.retryDownloadedPlaylist(snapshot.id, expectedContext: context)
+                Issue.record("Started a retry without eligibility")
+            } catch PlexError.downloadEligibilityUnverified { }
+            #expect(f.model.downloadedPlaylistOperation == nil && !f.model.isTransferringDownloads)
+            let queue = try await f.model.downloadedPlaylistQueueEntries(snapshot.id, expectedContext: context)
+            #expect(queue.isEmpty)
+            try await f.model.removeDownloadedPlaylist(snapshot.id, expectedContext: context)
+            #expect(f.model.downloadedPlaylistSnapshots.isEmpty)
+            #expect(f.model.transport.queueEntries == f.queue.entries && !f.model.transport.isPlaying)
+        }
+    }
+
+    @Test func connectedServicesSamplesAndClearsMemoryWithoutAnAdditionalRequest() async throws {
+        try await withFixture([]) { f in
+            f.model.settingsCategory = .connectedServices
+            let scope = try #require(f.model.connectionCheckScope)
+            var review = MacConnectionReview<PlexConnectionChecks>()
+            review.open(in: scope)
+            let request = try #require(review.request)
+            let snapshot = try #require(await f.model.serviceChecks(request))
+            #expect(!snapshot.operations.isEmpty && snapshot.stepCount <= 64)
+            let didLoad = review.publish(snapshot, empty: false, for: request, current: scope)
+            #expect(didLoad)
+            review.clear(snapshot, in: scope)
+            let pending = try #require(review.request)
+            f.model.settingsCategory = .playback
+            #expect(await f.model.serviceChecks(pending) == nil)
+            #expect(await f.client.connectionChecks().id == snapshot.id)
+            review.retire()
+            f.model.settingsCategory = .connectedServices
+            let second = try #require(f.model.connectionCheckScope)
+            review.open(in: second)
+            let refresh = try #require(review.request)
+            let current = try #require(await f.model.serviceChecks(refresh))
+            let didRefresh = review.publish(current, empty: false, for: refresh, current: second)
+            #expect(didRefresh)
+            review.clear(current, in: second)
+            let clear = try #require(review.request)
+            let empty = try #require(await f.model.serviceChecks(clear))
+            #expect(empty.operations.isEmpty && empty.stepCount == 0)
+            #expect(f.model.transport.queueEntries == f.queue.entries && f.model.signedIn)
+        }
+    }
+
     @Test func ordinaryOfflineFailurePreservesVerifiedProfileAndQueue() async throws {
         try await withFixture([.init(origin: .browse, endpoint: .resources, failure: .serverUnavailable)]) { f in
             await f.withOrigin(.browse) { f.model.refresh() }
-            try await waitUntil { !f.model.isBusy && f.model.message != nil }
+            try await waitUntil { !f.model.isBusy && f.model.serviceError != nil }
             #expect(f.model.signedIn && f.model.canPlay(f.track) && !f.model.isHomeProfileLocked)
             #expect(!f.model.showProfilePicker && f.model.currentProfileID == "1")
             #expect(f.model.transport.queueEntries == f.queue.entries && f.model.transport.position == 11)
@@ -418,7 +495,7 @@ struct MacHomeProfileLockChecks {
             .init(origin: .browse, endpoint: .sections, body: "{}", status: 401)
         ]) { f in
             await f.withOrigin(.browse) { f.model.refresh() }
-            try await waitUntil { !f.model.isBusy && f.model.message != nil }
+            try await waitUntil { !f.model.isBusy && f.model.serviceError != nil }
             #expect(f.model.signedIn && f.model.canPlay(f.track) && !f.model.isHomeProfileLocked)
             #expect(!f.model.showProfilePicker)
             #expect(!(try await f.client.homeSelectionRequired()))
@@ -430,8 +507,7 @@ struct MacHomeProfileLockChecks {
         let gate = MacHomeFixtureGate()
         try await withFixture([
             .init(origin: .artwork, endpoint: .resources, status: 401, gate: gate),
-            .init(origin: .browse, endpoint: .resources),
-            .init(origin: .artwork, endpoint: .directory, body: macHomeFixtureDirectory)
+            .init(origin: .browse, endpoint: .resources)
         ], artwork: true) { f in
             let art = Task { await f.withOrigin(.artwork) { await f.model.artwork(for: f.track, maxDimension: 160) } }
             f.owner.tasks.append(art)
@@ -491,10 +567,87 @@ struct MacHomeProfileLockChecks {
         }
     }
 
+    @Test func cancellingSettingsPickerAndDisconnectingDormantPlexPreservesDeviceScope() async throws {
+        try await withFixture([
+            .init(origin: .profileSwitch, endpoint: .directory, body: macHomeFixtureDirectory)
+        ]) { f in
+            try await f.withOrigin(.profileSwitch) {
+                await f.model.selectDeviceLibrary()
+                let library = try #require(f.model.deviceLibraryID)
+                let presentation = f.model.libraryPresentationID
+                let librarySession = f.model.deviceCollection.librarySessionID
+                let historySession = f.model.listeningHistory.sessionID
+                let timerAdmission = f.model.sleepTimerAdmission
+                let retainedQueue = f.model.transport.queueEntries
+                let previousPicker = f.model.profilePickerPresentationID
+                let oldConfirmation = f.model.serviceRemoval
+                await f.model.presentProfilePicker()
+                #expect(f.model.showProfilePicker && !f.model.homeProfiles.isEmpty)
+                await f.model.cancelProfileSelection(expectedPresentationID: previousPicker)
+                #expect(f.model.showProfilePicker)
+                await f.model.cancelProfileSelection(expectedPresentationID: f.model.profilePickerPresentationID)
+                #expect(!f.model.showProfilePicker && f.model.isHomeProfileLocked)
+                #expect(f.model.libraryPresentationID == presentation && f.model.canUseSelectedLibrary)
+                #expect(f.model.servicePolicy.state == .locked)
+                await f.model.disconnectPlex(oldConfirmation)
+                #expect(f.model.hasLinkedPlexAccount)
+                await f.model.disconnectPlex(f.model.serviceRemoval)
+                #expect(f.model.servicePolicy.state == .disconnected && !f.model.hasLinkedPlexAccount)
+                #expect(f.model.deviceLibraryID == library && f.model.libraryPresentationID == presentation)
+                #expect(f.model.deviceCollection.librarySessionID == librarySession)
+                #expect(f.model.listeningHistory.sessionID == historySession)
+                #expect(f.model.sleepTimerAdmission == timerAdmission)
+                #expect(f.model.transport.queueEntries == retainedQueue)
+                #expect(f.model.canImportMusic && f.model.privateListening.scope == .device(library))
+            }
+        }
+    }
+
+    @Test func failedDisconnectStaysLockedAndRetryConfirmsRemoval() async throws {
+        try await withFixture([]) { f in
+            f.credentials.rejectNextRemoval()
+            await f.model.disconnectPlex(f.model.serviceRemoval)
+            #expect(f.model.servicePolicy.state == .disconnectFailed)
+            #expect(f.model.serviceError != nil && f.model.isHomeProfileLocked && !f.model.signedIn)
+            #expect(f.model.currentProfileID == nil && f.model.tracks.isEmpty && f.model.transport.currentTrack == nil)
+            #expect(f.model.privateListening.scope == nil && !f.model.listeningHistory.isAvailable)
+            #expect(await f.client.activeProfileSession() == nil)
+            await f.model.inspectSavedService()
+            #expect(f.model.servicePolicy.state == .disconnectFailed)
+            await f.model.disconnectPlex(f.model.serviceRemoval)
+            #expect(f.model.servicePolicy.state == .disconnected && f.model.serviceError == nil)
+            #expect(await f.store.queue(account: "1") == f.queue)
+        }
+    }
+
+    @Test func cacheOnlyAlbumReadDoesNotAcquireAProviderArtworkRequest() async throws {
+        try await withFixture([], artwork: true) { f in
+            await f.withOrigin(.artwork) {
+                let image = await f.model.artwork(for: f.track, maxDimension: 160, cacheOnly: true)
+                #expect(image == nil)
+                await f.model.selectAtmosphere(for: f.track, cacheOnly: true)
+                #expect(f.model.selectedPalette == nil)
+            }
+            #expect(f.model.signedIn && f.model.transport.queueEntries == f.queue.entries)
+        }
+    }
+
+    @Test func nativeTimerRejectsStaleCancelWithoutPlayingAMediaFile() async throws {
+        try await withFixture([]) { f in
+            let menu = f.model.sleepTimerAdmission
+            #expect(f.model.setSleepTimer(endOfTrack: true, expected: menu))
+            #expect(f.model.transport.sleepTimer.targetOccurrenceID == f.queue.currentID)
+            #expect(!f.model.setSleepTimer(expected: menu))
+            #expect(f.model.transport.sleepTimer.isActive)
+            let activeMenu = f.model.sleepTimerAdmission
+            #expect(f.model.setSleepTimer(expected: activeMenu))
+            #expect(!f.model.transport.sleepTimer.isActive && !f.model.transport.isPlaying)
+        }
+    }
+
     @Test func paletteRequestPropagatesTypedHomeLock() async throws {
         try await withFixture([
-            .init(origin: .palette, endpoint: .resources, status: 401),
-            .init(origin: .palette, endpoint: .directory, body: macHomeFixtureDirectory)
+            .init(origin: .palette, endpoint: .resources, status: 401)
         ], artwork: true) { f in
             await f.withOrigin(.palette) { await f.model.selectAtmosphere(for: f.track) }
             try await expectRetiredProfile(f)
@@ -502,7 +655,7 @@ struct MacHomeProfileLockChecks {
     }
 }
 
-/// Worker-safe CPU controls only; root's native entry filters the seven model functions above.
+/// Worker-safe CPU controls only. Model cases above require a separately authorized native run.
 @Suite(.serialized) @MainActor
 struct MacHomeFixtureInfrastructureChecks {
     private func request(_ endpoint: MacHomeFixtureEndpoint) -> URLRequest {

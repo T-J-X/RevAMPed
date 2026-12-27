@@ -1,28 +1,11 @@
 import Foundation
+import Observation
 import RevAMPedDomain
-
-/// Every accepted boundary fact, including occurrence values rather than only IDs.
-/// Position is deliberately excluded: ordinary elapsed time does not supersede a
-/// boundary. Seek supplies a fresh completion cycle. No URLs or tokens are stored.
-struct PlaybackLookaheadCapture: Equatable, Sendable {
-    let generation: UUID
-    let registrationID: UUID
-    let queueRevision: UInt64
-    let queueRevisionID: UUID
-    let completionCycle: UUID
-    let outgoing: QueueEntry
-    let incoming: QueueEntry
-    let repeatMode: RepeatMode
-    let outputGeneration: UUID
-    let routeGeneration: UUID
-    let routeContext: UUID?
-    var sourceTicket: PlaybackSourceResolutionTicket { .init(generation: generation, entry: incoming) }
-}
 
 /// Asset custody beneath the sole PlaybackController. There is no player, queue,
 /// transport intent, DSP or renderer here. At most one incoming slot and one old
 /// promoted-current retirement exist. A failed/ignored drain keeps its capacity.
-@MainActor
+@MainActor @Observable
 final class PlaybackTransitionCoordinator {
     enum State: Equatable { case empty, preparing, assetPrepared, retiring, declined, blocked }
     @MainActor fileprivate final class Slot {
@@ -38,6 +21,7 @@ final class PlaybackTransitionCoordinator {
     }
     @MainActor final class Promotion {
         fileprivate let slot: Slot
+        fileprivate var manualReservation: UUID?
         let claim: PlaybackSourceClaim
         let asset: PreparedPlaybackAsset
         fileprivate init(_ slot: Slot, claim: PlaybackSourceClaim, asset: PreparedPlaybackAsset) {
@@ -49,7 +33,8 @@ final class PlaybackTransitionCoordinator {
     private let factory: PreparedPlaybackAssetFactory
     private let preparationDeadline: Duration
     private var slot: Slot?
-    private var promotion: Promotion?
+    @ObservationIgnored private var promotion: Promotion?
+    @ObservationIgnored private var transferring = false
     private var outgoing: PlaybackSourceLifecycle?
     private var outgoingCleanup: Task<Void, Never>?
     private var attempted: PlaybackLookaheadCapture?
@@ -62,6 +47,27 @@ final class PlaybackTransitionCoordinator {
         self.factory = factory; self.preparationDeadline = preparationDeadline
     }
 
+    /// A read-only inspection borrows just the in-memory decoded value. It
+    /// never initiates preparation or transfers custody of either source.
+    func preparedWindow(for capture: PlaybackLookaheadCapture) -> PreparedPCMWindow? {
+        guard state == .assetPrepared, let slot, !slot.retiring, slot.capture == capture,
+              slot.preparation == nil, let (claim, asset) = slot.value,
+              claim.acquisition.state == .consumed, slot.lifetime.active?.receipt == claim.receipt,
+              let window = asset.decodedHead, window.capture == capture, window.receipt == claim.receipt,
+              window.qualifiesPostTrimTimeline else { return nil }
+        return window
+    }
+
+    func inspectUpcomingAudio(id: UUID, capture: PlaybackLookaheadCapture,
+                              currentCapture: @MainActor () -> PlaybackLookaheadCapture?) async -> UpcomingAudioInspection? {
+        guard !Task.isCancelled, currentCapture() == capture,
+              let window = preparedWindow(for: capture), window.receipt == id,
+              let analysis = try? await PreparedBoundaryMeasurement.inspect(window),
+              !Task.isCancelled, currentCapture() == capture,
+              preparedWindow(for: capture)?.receipt == id else { return nil }
+        return UpcomingAudioInspection(analysis)
+    }
+
     /// Deliberate resume/sleep-policy edits may retry an unchanged boundary after
     /// real retirement. Ordinary ticks and failed deadlines keep their attempt
     /// fence, so a failed incoming source cannot create an automatic retry loop.
@@ -71,7 +77,7 @@ final class PlaybackTransitionCoordinator {
     /// audible-current installation. Compatibility callbacks are never speculated.
     func prepare(capture: PlaybackLookaheadCapture, using resolver: PlaybackSourceResolver,
                  currentCapture: @escaping @MainActor () -> PlaybackLookaheadCapture?) {
-        guard !Task.isCancelled, case .acquisition = resolver, currentCapture() == capture else { return }
+        guard !transferring, !Task.isCancelled, case .acquisition = resolver, currentCapture() == capture else { return }
         if let slot, slot.capture == capture, !slot.retiring { return }
         if slot != nil { retireIncoming() }
         guard slot == nil, promotion == nil, outgoing == nil, attempted != capture else { return }
@@ -134,38 +140,62 @@ final class PlaybackTransitionCoordinator {
         return result
     }
 
-    func canAdopt(_ prepared: Promotion) -> Bool {
-        promotion === prepared && !prepared.slot.retiring
+    /// At most one manual session can attach to this detached promotion.
+    /// Losing a second attachment attempt must not discard the winner.
+    func reserveManualPromotion(_ prepared: Promotion) -> UUID? {
+        guard canAdopt(prepared) else { return nil }
+        let reservation = UUID()
+        prepared.manualReservation = reservation
+        return reservation
+    }
+
+    func canAdopt(_ prepared: Promotion, reservation: UUID? = nil) -> Bool {
+        !transferring && promotion === prepared && prepared.manualReservation == reservation
+            && !prepared.slot.retiring
             && prepared.claim.acquisition.state == .consumed
             && prepared.lifetime.active?.receipt == prepared.claim.receipt
     }
 
-    /// Outgoing was synchronously retired by the Controller before transfer. The
-    /// incoming claim/borrower/asset/lifecycle are transferred whole, never claimed
-    /// again. No further speculation is admitted until the old current drains.
-    func adopt(_ prepared: Promotion, retiring old: PlaybackSourceLifecycle) -> Bool {
-        guard canAdopt(prepared), outgoing == nil, old !== prepared.lifetime,
-              old.active == nil || old.active?.acquisition.state == .retiring else { return false }
-        promotion = nil; state = .empty
-        if old.active == nil, old.retired == nil { return true }
+    /// The ordinary Controller already retired the old source. A manual pair
+    /// supplies the exact live claim to retire inside this transfer. Observation
+    /// callbacks can run synchronously. Reserve the slot through retirement and
+    /// publish the new state only after establishing the outgoing drain.
+    func adopt(_ prepared: Promotion, retiring old: PlaybackSourceLifecycle,
+               claim: PlaybackSourceClaim? = nil, reservation: UUID? = nil) -> Bool {
+        guard canAdopt(prepared, reservation: reservation), outgoing == nil,
+              old !== prepared.lifetime else { return false }
+        if let claim {
+            guard old.active?.receipt == claim.receipt, old.retired == nil,
+                  claim.acquisition.holdsManagedClaim(claim) else { return false }
+        } else if let active = old.active, active.acquisition.state != .retiring {
+            return false
+        }
+        transferring = true
+        defer { transferring = false }
+        promotion = nil
+        if let claim { old.retire(claim) }
+        if old.active == nil, old.retired == nil { state = .empty; return true }
         outgoing = old
         let context = old.contextID
         outgoingCleanup = Task { @MainActor [self, old] in
             do {
                 try await old.waitUntilAvailable(context: context)
-                if let failure = old.lastReleaseFailure { lastReleaseFailure = failure }
+                let failure = if let claim { claim.acquisition.releaseFailure } else { old.lastReleaseFailure }
+                if let failure { lastReleaseFailure = failure }
                 if outgoing === old { outgoing = nil }
             } catch {
-                lastReleaseFailure = old.lastReleaseFailure ?? error
+                let failure = if let claim { claim.acquisition.releaseFailure } else { old.lastReleaseFailure }
+                lastReleaseFailure = failure ?? error
                 state = .blocked
             }
             outgoingCleanup = nil
         }
+        state = .empty
         return true
     }
 
-    func discard(_ prepared: Promotion) {
-        guard promotion === prepared else { return }
+    func discard(_ prepared: Promotion, reservation: UUID? = nil) {
+        guard promotion === prepared, prepared.manualReservation == reservation else { return }
         promotion = nil; slot = prepared.slot
         retireIncoming()
     }

@@ -1,0 +1,876 @@
+// Linux-only extraction host. replay_controls.py fills the marker lines
+// from the Mac sources before compiling. Test doubles do not drive AppKit,
+// audio output, services, a user library or the native controller.
+
+@MainActor final class ReviewHost {
+    let personal: MacPersonalListening
+    let store: LibraryStore?
+    var accountID: String?
+    var deviceLibraryID: DeviceLibraryID?
+    var contextID = UUID()
+    var message: String?
+    var queueSaveTask: Task<Void, Never>?
+    var lastSavedQueue: QueueSnapshot?
+    var isDemo = false, restoringQueue = false
+    var personalPlaylistContext: PersonalPlaylistContext?
+    struct TestPlayer {
+        var model = PlaybackQueue()
+        var queue: [QueueEntry] { model.snapshot.entries }
+        var snapshot: QueueSnapshot { model.snapshot }
+        var isPersonalQueue: Bool { model.isPersonalQueue }
+        var queueRevisionID: UUID { model.revisionID }
+        mutating func restore(entries: QueueSnapshot, acquisitionResolver: Bool) { _ = model.restore(entries) }
+        func listeningSession(owner: ListeningCollectionOwner) throws -> ListeningSession {
+            try model.listeningSession(owner: owner, position: 0.02, repeatMode: .all)
+        }
+    }
+    var playback = TestPlayer()
+    func sourceResolver() -> Bool { true }
+    func apply(_ prior: QueueSnapshot) -> Bool { restoreOrdinaryQueue(prior, in: contextID) }
+    init(_ host: MacPersonalListening, _ store: LibraryStore) {
+        personal = host
+        self.store = store
+    }
+    static func safeMessage(for error: any Error) -> String { "Save failed" }
+    func notify() { saveQueue() }
+    // INSERT private func restoreOrdinaryQueue(
+
+    // INSERT private func saveQueue()
+
+}
+
+@MainActor final class ReviewWindow {
+    enum Route { case personalPlaylists(UUID, window: UUID) }
+    var route: Route?
+    let model: ReviewHost
+    init(_ model: ReviewHost) {
+        self.model = model
+        route = .personalPlaylists(model.personal.epoch, window: model.personal.window!)
+    }
+    func back() {
+        // INSERT Back
+
+    }
+}
+extension ReviewHost.TestPlayer {
+    mutating func append(entries: [QueueEntry], playNext: Bool) -> Bool {
+        model.append(entries: entries, next: playNext)
+    }
+}
+extension ReviewHost {
+    var signedIn: Bool { true }
+    var isRestoringAccount: Bool { false }
+    var isLoadingDeviceLibrary: Bool { false }
+    var isHomeProfileLocked: Bool { false }
+    var currentProfileID: String? { accountID }
+    var authorizationAccountID: String? { "parent" }
+    var deviceMusicProjection: DeviceMusicProjection? { nil }
+    var localPlaylists: [LocalPlaylist] { [] }
+    var libraryPresentationID: UUID { contextID }
+    var downloadedIDs: Set<MediaID> { [] }
+    var retainedOriginals: [MediaID: Track] { [:] }
+    var musicSearchScope: MacMusicSearchScope {
+        .init(
+            presentation: contextID, revision: contextID,
+            access: .server(person: "person", server: "fixture", library: "music", savedSession: contextID))
+    }
+    var transport: ReviewHost { self }
+    var musicIntentCommands: ReviewHost { self }
+    func report(_ text: String?) { message = text }
+    func admit() {}
+    func reportUnavailableAudio(for tracks: [Track]) {}
+    // INSERT var isUsingDeviceLibrary:
+    // INSERT var canUseSelectedLibrary:
+    // INSERT func hasRetainedOriginal(
+    // INSERT func canPlay(_ track:
+    // INSERT private func playlistSnapshot(
+    // INSERT func isSelectionCurrent(
+    // INSERT var canAppendToQueue:
+    // INSERT func canAppend(_ selection:
+    // INSERT func canQueue(_ selection:
+    // INSERT private func admitQueueAction(
+    // INSERT func append(_ selection:
+    // INSERT private func playableSelection(
+}
+@MainActor final class FilterHost {
+    let model: ReviewHost
+    let context: PersonalPlaylistContext
+    let window: UUID
+    var query = ""
+    var rows: [MacPersonalRow] = []
+    private var rendered: MacPersonalFilter?
+    private var lastFilter: MacPersonalFilter?
+    var sameKey: Bool { filter == lastFilter }
+    var waiting: Bool { rendered != filter }
+    init(_ model: ReviewHost, _ context: PersonalPlaylistContext, _ window: UUID) {
+        self.model = model
+        self.context = context
+        self.window = window
+    }
+    func search(_ text: String) async {
+        query = text
+        lastFilter = filter
+        await updateRows(filter)
+    }
+
+    var editor: Bool? = nil
+    var failed: MacPersonalFilter?
+    // INSERT View private var host:
+    // INSERT View private var lists:
+    // INSERT View private var visible:
+
+    // INSERT View private var filter:
+
+    // INSERT View private func updateRows(
+    // INSERT View private func accepts(
+}
+extension MacPersonalJourney {
+    @Test func P1_preserveDoesNotSuppressOrdinaryClearAfterSwitch() async throws {
+        let otherSong = Track(
+            id: .init(account: "other", server: "fixture", library: "music", key: "1"),
+            title: "Control", artist: "Synthetic", album: "Silence", parts: saved.track.parts)
+        let item = QueueEntry(track: otherSong, playbackPolicy: .downloadedOnly)
+        let ordinary = QueueSnapshot(entries: [item], currentID: nil)
+        for personal in [false, true] {
+            try await store.saveQueue(ordinary, account: "other")
+            let client = personal ? host : MacPersonalListening()
+            let app = ReviewHost(client, store)
+            if personal {
+                let page = try await create()
+                _ = try await activate(page)
+                #expect(save())
+                host.retire()
+                await lists.pendingSave?.value
+            }
+            app.accountID = "other"
+            app.restoringQueue = true
+            let prior = await store.queue(account: "other")
+            try #require(prior.entries.count == 1)
+            let restored = app.apply(prior)
+            try #require(restored)
+            app.notify()
+            app.restoringQueue = false
+            let removed = app.playback.model.remove([item.id])
+            try #require(removed)
+            try #require(app.playback.queue.isEmpty)
+            app.notify()
+            await app.queueSaveTask?.value
+            let persisted = await store.queue(account: "other")
+            let reopened = try LibraryStore(root: folder.root)
+            let relaunch = await reopened.queue(account: "other")
+            #expect(app.message == nil)
+            print(
+                "P1 personalBeforeSwitch=\(personal) visible=\(app.playback.queue.count) saved=\(persisted.entries.count) reopened=\(relaunch.entries.count)"
+            )
+            #expect(relaunch.entries.isEmpty)
+        }
+    }
+    @Test func P2_inactiveWindowBackMustNotCloseCurrentWindowDetail() async throws {
+        let app = ReviewHost(host, store)
+        let inactive = ReviewWindow(app)
+        let page = try await create()
+        let second = UUID()
+        await host.open(context, in: store, window: second)
+        await lists.show(page.summary, in: context)
+        let command = try #require(lists.command())
+        let ticket = MacPersonalEditorTicket(command: command, mode: .append, requiresUpgrade: false)
+        try #require(host.window == second && lists.selected != nil)
+        try #require(host.accepts(ticket.command, window: second, current: context))
+        inactive.back()
+        let activeDetail = lists.selected != nil
+        let activeTicket = host.accepts(ticket.command, window: second, current: context)
+        print("P2 inactiveClosed=\(inactive.route==nil) activeDetail=\(activeDetail) activeTicket=\(activeTicket)")
+        #expect(inactive.route == nil)
+        #expect(activeDetail && activeTicket)
+    }
+    @Test func P3_restoreNotOfferedForLockedSession() async throws {
+        let page = try await create()
+        _ = try await activate(page)
+        #expect(save())
+        host.retire()
+        let other = try next("another-section")
+        await host.open(other, in: store, window: window)
+        let access = try #require(lists.access(for: other))
+        let stored = try #require(try await store.listeningSession(owner: other.owner, in: access))
+        let locked = stored.rows.filter { $0.availability == .locked }
+        try #require(locked.count == 1 && locked[0].track == nil && locked[0].reference == nil)
+        let command = lists.resumeCommand()
+        var prepared = false
+        if let command, let request = host.request(command, window: window, current: other, stamp: stamp) {
+            prepared = await host.prepare(request, current: other, stamp: stamp, store: store) != nil
+        }
+        print(
+            "P3 locked=\(locked.count) resumeOffered=\(command != nil) prepared=\(prepared) originalQueueRows=\(queue.snapshot.entries.count)"
+        )
+        #expect(!prepared)
+        #expect(command == nil)
+    }
+}
+
+extension MacPersonalJourney {
+    @Test func P4_preservationAfterDeviceRestoreAndClear() async throws {
+        let app = ReviewHost(host, store)
+        let localID = try await store.deviceLibrary()
+        let item = QueueEntry(track: local.track)
+        try await store.saveLocalMusicQueue(.init(entries: [item], currentID: item.id), in: localID)
+        let page = try await create()
+        _ = try await activate(page)
+        #expect(save())
+        host.retire()
+        await lists.pendingSave?.value
+        app.deviceLibraryID = localID
+        app.restoringQueue = true
+        let prior = await store.localMusicQueue(in: localID)
+        let restored = app.apply(prior)
+        try #require(restored)
+        app.notify()
+        app.restoringQueue = false
+        let removed = app.playback.model.remove([item.id])
+        try #require(removed && app.playback.queue.isEmpty)
+        app.notify()
+        await app.queueSaveTask?.value
+        let reopened = try LibraryStore(root: folder.root)
+        let restoredCount = await reopened.localMusicQueue(in: localID).entries.count
+        print("P4 deviceAfterPersonal visible=0 reopened=\(restoredCount)")
+        #expect(restoredCount == 0)
+    }
+    @Test func P5_enabledQueueActionsCanDispatch() async throws {
+        let app = ReviewHost(host, store)
+        app.accountID = "person"
+        let page = try await create()
+        _ = try await activate(page)
+        let song = MacQueueSelection(tracks: [saved.track], policy: .automatic, presentation: app.contextID)
+        let ordinaryEnabled = app.canAppend(song)
+        let ordinaryNext = app.append(song, playNext: true)
+        try #require(ordinaryEnabled && ordinaryNext)
+        app.playback.model = queue
+        for empty in [false, true] {
+            if empty {
+                let removed = app.playback.model.remove(Set(app.playback.queue.map(\.id)))
+                try #require(removed && app.playback.model.isPersonalQueue)
+            }
+            let count = app.playback.queue.count
+            let enabled = app.canAppend(song)
+            let next = app.append(song, playNext: true)
+            let add = app.append(song)
+            print(
+                "P5 personal=\(app.playback.isPersonalQueue) count=\(count) enabled=\(enabled) next=\(next) add=\(add)")
+            #expect(!enabled || (next && add))
+            #expect(app.playback.queue.count == count)
+        }
+    }
+    @Test func C1_migrationConsentAndWrongLifetimeCannotCreate() async throws {
+        let command = try #require(lists.command())
+        let ticket = MacPersonalEditorTicket(command: command, mode: .create, requiresUpgrade: lists.needsUpgrade)
+        #expect(ticket.action(title: "Private", references: ordered, confirmed: false) == nil)
+        let direct = await lists.submit(
+            .create(title: "Private", references: ordered, allowUpgrade: false), using: command)
+        try #require(!direct)
+        let access = try #require(lists.access(for: context))
+        #expect(try await store.listeningListsNeedUpgrade(in: access))
+        let approved = try #require(ticket.action(title: "Private", references: ordered, confirmed: true))
+        host.retire()
+        let another = try next()
+        await host.open(another, in: store, window: window)
+        let replay = await lists.submit(approved, using: command)
+        #expect(!replay)
+        #expect(try await store.listeningListsNeedUpgrade(in: access))
+        #expect(lists.summaries.isEmpty && lists.needsUpgrade)
+    }
+    @Test func C2_queueRevisionAndScopeRetireConfirmation() async throws {
+        let page = try await create()
+        _ = try await activate(page)
+        try #require(save())
+        await lists.pendingSave?.value
+        let copy = try #require(host.copy(entries: queue.snapshot.entries, current: context, stamp: stamp))
+        let entries = queue.snapshot.entries
+        queue.move(entries[1].id, before: entries[0].id)
+        queue.undo()
+        #expect(queue.snapshot.entries == entries && stamp != copy.stamp)
+        do {
+            try await host.saveCopy(copy, title: "Wrong lifetime", entries: entries, current: context, stamp: stamp)
+            Issue.record("Reordered command accepted")
+        } catch ListeningCollectionError.stale {}
+        let current = try #require(host.copy(entries: entries, current: context, stamp: stamp))
+        host.retire()
+        let another = try next()
+        await host.open(another, in: store, window: window)
+        do {
+            try await host.saveCopy(current, title: "Wrong lifetime", entries: entries, current: another, stamp: stamp)
+            Issue.record("Reactivated command accepted")
+        } catch ListeningCollectionError.stale {}
+        #expect(lists.summaries.count == 1)
+    }
+}
+extension MacPersonalJourney {
+    @Test func P6_SearchDuringPlaybackPreflightShouldFinish() async throws {
+        let page = try await create()
+        let app = ReviewHost(host, store)
+        app.personalPlaylistContext = context
+        let view = FilterHost(app, context, window)
+        await view.search("")
+        try #require(!view.waiting && view.rows.count == 3)
+        let first = try #require(lists.command(for: page.rows[0].id))
+        // Enter the preflight before yielding to the Store. Polling can miss an
+        // entire short read when the executor runs on a single core.
+        let prepare = Task.immediate { @MainActor in await lists.prepare(first) }
+        try #require(lists.isWorking && lists.command() == nil)
+        await view.search("artist:Synthetic")
+        let result = await prepare.value
+        try #require(result != nil && lists.isReady)
+        let same = view.sameKey
+        let waiting = view.waiting
+        await view.search("artist:Synthetic")
+        print("P6 unchangedFilter=\(same) waitingAfterPrepare=\(waiting) resultsAfterForcedRetry=\(view.rows.count)")
+        #expect(!same || !waiting)
+        #expect(!view.waiting && view.rows.count == 1)
+    }
+    @Test func C3_switchRequiresCurrentPrincipalAndExactSession() async throws {
+        let page = try await create()
+        _ = try await activate(page)
+        let entry = try #require(queue.current)
+        let prior = try #require(host.active)
+        let saved = save()
+        try #require(saved)
+        host.retire()
+        for (authorization, person, profile, allowed) in [
+            ("other", "person", "person", true), ("parent", "other", "other", true),
+            ("parent", "person", "other", true), ("parent", "person", "person", false),
+        ] {
+            let inactive = host.context(
+                verified: principal, authorization: authorization, person: person, profile: profile, server: "fixture",
+                library: "music", presentation: UUID(), allowed: allowed)
+            #expect(inactive == nil)
+        }
+        let principal2 = try PlexListeningPrincipal(bootstrapAccountID: "parent", personID: "other")
+        let context2 = try #require(
+            host.context(
+                verified: principal2, authorization: "parent", person: "other", profile: "other", server: "fixture",
+                library: "music", presentation: UUID(), allowed: true))
+        await host.open(context2, in: store, window: window)
+        #expect(lists.summaries.isEmpty && lists.resumeCommand() == nil)
+        #expect(!host.admits(entry, binding: prior, current: context2, store: store))
+        host.retire()
+        let current = try next()
+        await host.open(current, in: store, window: window)
+        #expect(!host.admits(entry, binding: prior, current: current, store: store))
+        let command = try #require(lists.resumeCommand())
+        let restore = try #require(host.request(command, window: window, current: current, stamp: stamp))
+        let plan = try #require(await host.prepare(restore, current: current, stamp: stamp, store: store))
+        #expect(plan.request.restoresPaused && plan.session.currentID == entry.id)
+        #expect(plan.session.entries.map(\.id) == queue.snapshot.entries.map(\.id))
+    }
+}
+
+// INSERT struct MacMusicIntentCommandFence:
+
+/// No provider transport. Return only synthetic server and section identifiers.
+@MainActor final class CatalogueFeed {
+    var found: [PlexServer] = []
+    var available: [MusicLibrary] = []
+    var interrupt: (@MainActor () -> Void)?
+    func servers() async throws -> [PlexServer] {
+        interrupt?()
+        return found
+    }
+    func libraries(server: PlexServer) async throws -> [MusicLibrary] {
+        interrupt?()
+        return available
+    }
+}
+@MainActor final class FixtureChoiceDefaults {
+    var values: [String: Any] = [:]
+    func bool(forKey key: String) -> Bool { values[key] as? Bool ?? false }
+    func set(_ value: Any?, forKey key: String) { values[key] = value }
+}
+@MainActor final class PlaybackController {
+    var model = PlaybackQueue()
+    enum Phase { case idle, playing }
+    let phase = Phase.playing
+    var queueRevisionID: UUID { model.revisionID }
+    var currentEntryID: UUID? { model.snapshot.currentID }
+    var queue: [QueueEntry] { model.snapshot.entries }
+    var canUndoQueue: Bool { model.canUndo }
+    func clear() { model.clear() }
+    var registrations = 0
+    func restore(entries: QueueSnapshot, acquisitionResolver: Bool) {
+        if acquisitionResolver, model.restore(entries) { registrations += 1 }
+    }
+    var deliveries = 0
+    var playedSelections = 0
+    var currentTrack: Track? { model.current?.track }
+    var isPersonalQueue: Bool { model.isPersonalQueue }
+    var error: String?
+    func play(entries: [QueueEntry], startingAtIndex: Int, acquisitionResolver: Bool) async {
+        playedSelections += 1
+        guard acquisitionResolver, entries.indices.contains(startingAtIndex),
+              model.replace(entries: entries, startingAt: entries[startingAtIndex].id) else {
+            Issue.record("Invalid device intent delivery")
+            return
+        }
+    }
+    func previous() async { deliveries += 1 }
+    func next() async { deliveries += 1 }
+    func select(_ id: UUID) async { deliveries += 1 }
+    func remove(_ ids: Set<UUID>) async { deliveries += 1 }
+    func undoQueue() async { deliveries += 1 }
+}
+@MainActor final class ChoiceHost {
+    let personal = MacPersonalListening()
+    let privateListening = MacPrivateListening()
+    let plex = CatalogueFeed()
+    let libraryDefaults = FixtureChoiceDefaults()
+    let playback = PlaybackController()
+    let accountID: String? = "person"
+    let currentProfileID: String? = "person"
+    let authorizationAccountID: String? = "parent"
+    let store: LibraryStore?
+    let deviceCollection: MacDeviceCollectionModel
+    var deviceLibraryID: DeviceLibraryID?
+    var deviceMusicProjection: DeviceMusicProjection?
+    var deviceReceiverSourceOperation = UUID()
+    var deviceReceiverSourceOwner: UUID?
+    var queueSaveTask: Task<Void, Never>?
+    init(store: LibraryStore? = nil) {
+        self.store = store
+        deviceCollection = MacDeviceCollectionModel(store: store)
+    }
+    func retireDeviceReceiverSourceOwner() -> UUID {
+        deviceReceiverSourceOperation = UUID()
+        deviceReceiverSourceOwner = nil
+        return deviceReceiverSourceOperation
+    }
+    var contextID: UUID { libraryPresentationID }
+    var profileOperationID = UUID()
+    var operationID = UUID()
+    var libraryPresentationID = UUID()
+    var serverCalls = 0, dismissal = 0, departures = 0, releases = 0, filtered = 0
+    var tracks: [Track] = []
+    var playlists: [MusicPlaylist] = []
+    var servers: [PlexServer] = []
+    var libraries: [MusicLibrary] = []
+    var libraryServerID: String?
+    var selectedServerID: String?
+    var selectedLibraryID: String?
+    var isUsingDeviceLibrary = false, canUseSelectedLibrary = true, isHomeProfileLocked = false
+    var signedIn = true, isSigningIn = false, isBusy = false, isDisconnecting = false, showProfilePicker = false
+    var catalogIsComplete = true, restoringQueue = false
+    var lastSavedQueue: QueueSnapshot?
+    var transport: ChoiceHost { self }
+    var playbackTask: Task<Void, Never>?
+    var message: String?
+    var serviceError: String?
+    var connectionStage: MacConnectionStage = .connected
+    // INSERT private var musicIntentCommands = MacMusicIntentCommandFence()
+    @discardableResult
+    func reserveCommand() -> UUID { musicIntentCommands.admit() }
+    func stateTick() { playbackStateChanged() }
+    func synchronizeLyrics() {}
+    func scheduleCurrentAtmosphere() {}
+    var action: (@MainActor (UUID) async throws -> Void)?
+    func beginOperation(_ operation: @escaping @MainActor (UUID) async throws -> Void) {
+        operationID = UUID()
+        action = operation
+    }
+    func run() async throws {
+        guard let action else {
+            Issue.record("Missing guarded action")
+            return
+        }
+        self.action = nil
+        try await action(operationID)
+    }
+    func sourceResolver() -> Bool { true }
+    func saveQueue() { departures += 1 }
+    func retireRemotePlaylistContext() { dismissal += 1 }
+    func releaseLease() { releases += 1 }
+    func clearAtmosphere() {}
+    func resetOutputRoutingContext() {}
+    func report(_ text: String?) {}
+    func refresh() {}
+    func showConnectionStage(_ value: MacConnectionStage) { connectionStage = value }
+    func loadLibrary(server: PlexServer, library: MusicLibrary, attempt: UUID) async throws {
+        guard operationID == attempt, server.id == selectedServerID, library.id == selectedLibraryID else {
+            throw CancellationError()
+        }
+        serverCalls += 1
+    }
+    func discover() async throws { try await discoverAndLoad(attempt: operationID) }
+    func fetch(_ server: PlexServer) async throws { try await loadLibraries(server: server, attempt: operationID) }
+    // INSERT var catalogueVisit:
+    // INSERT private var needsCatalogueReview:
+    // INSERT private static func selectionKey(
+    // INSERT private func leaveCatalogue(
+    // INSERT func selectServer(
+    // INSERT func selectLibrary(
+    // INSERT private func checkOperation(
+    // INSERT private func discoverAndLoad(
+    // INSERT private func loadLibraries(
+    // INSERT var personalQueueStamp:
+    // INSERT private var queueCommand:
+    // INSERT private func performQueueCommand(
+    // INSERT private func playbackStateChanged()
+    // INSERT func previous()
+    // INSERT func next()
+    // INSERT func selectQueueEntry(
+    // INSERT func removeQueueEntries(
+    // INSERT func undoQueueEdit()
+    // INSERT func intentPlayTrack(
+    // INSERT func intentPlayAlbum(
+    // INSERT func playAvailableDeviceAlbum(
+    // INSERT func intentPlayDevicePlaylist(
+    // INSERT private enum MusicIntentSelection:
+    // INSERT private struct MusicIntentInput:
+    // INSERT private static func readMusicIntentInput(
+    // INSERT private func checkMusicIntentContext(
+    // INSERT private static func readMusicIntentSelection(
+    // INSERT private func performMusicIntent(
+}
+extension MacPersonalJourney {
+    @Test func P7_delayedServerResponsesAndEqualLibraryKeysRequireExplicitReselection() async throws {
+        let app = ChoiceHost()
+        let a = PlexServer(id: "A", name: "Fixture A", connections: [])
+        let b = PlexServer(id: "B", name: "Fixture B", connections: [])
+        let library = MusicLibrary(id: "7", title: "Music")
+        app.servers = [a]
+        app.libraries = [library]
+        app.libraryServerID = a.id
+        app.selectedServerID = a.id
+        app.selectedLibraryID = library.id
+        app.tracks = [saved.track]
+        app.playback.model.replace(tracks: [saved.track], startingAt: nil)
+        let visit = app.catalogueVisit
+        app.plex.found = [b]
+        app.plex.available = [library]
+        try await app.discover()
+        #expect(app.selectedServerID == nil && app.selectedLibraryID == nil)
+        #expect(app.catalogueVisit.presentation != visit.presentation)
+        #expect(app.libraries.isEmpty && app.tracks.isEmpty && app.playback.queue.isEmpty)
+        #expect(app.playback.registrations == 1)
+        #expect(app.serverCalls == 0 && app.departures == 1 && app.dismissal == 1 && app.releases == 1)
+        #expect(app.serviceError != nil && app.connectionStage == .failed)
+        try await app.discover()
+        #expect(app.serverCalls == 0 && app.selectedServerID == nil && app.serviceError == nil)
+        app.selectServer(b, expected: visit)
+        #expect(app.action == nil)
+        app.selectServer(b, expected: app.catalogueVisit)
+        try await app.run()
+        #expect(app.selectedServerID == "B" && app.selectedLibraryID == nil)
+        #expect(app.libraries == [library] && app.serverCalls == 0)
+        app.selectLibrary(library, expected: visit)
+        #expect(app.action == nil)
+        app.selectLibrary(library, expected: app.catalogueVisit)
+        try await app.run()
+        #expect(app.serverCalls == 1 && app.selectedLibraryID == "7")
+        let fresh = app.catalogueVisit
+        app.plex.available = [MusicLibrary(id: "8", title: "New Music")]
+        try await app.discover()
+        #expect(app.selectedLibraryID == nil && app.selectedServerID == "B" && app.serverCalls == 1)
+        #expect(app.catalogueVisit.presentation != fresh.presentation)
+        let original = app.servers
+        app.plex.found = [a]
+        app.plex.interrupt = { [weak app] in app?.operationID = UUID() }
+        do {
+            try await app.discover()
+            Issue.record("Stale discovery succeeded")
+        } catch { #expect(error is CancellationError) }
+        #expect(app.servers == original)
+        app.plex.interrupt = { [weak app] in app?.libraryPresentationID = UUID() }
+        let previous = app.libraries
+        app.plex.available = [library]
+        do {
+            try await app.fetch(b)
+            Issue.record("Stale libraries succeeded")
+        } catch { #expect(error is CancellationError) }
+        #expect(app.libraries == previous && app.serverCalls == 1)
+        app.plex.interrupt = nil
+    }
+    @Test func P8_lateNextPreviousAndSelectionControlsSurviveOrderABAWithoutDispatch() async throws {
+        let app = ChoiceHost()
+        let player = app.playback
+        player.model.replace(tracks: [saved.track, local.track], startingAt: nil)
+        let original = player.queue
+        func reverseTick() {
+            player.model.select(original[1].id)
+            player.model.select(original[0].id)
+        }
+        app.next()
+        reverseTick()
+        await app.playbackTask?.value
+        app.previous()
+        reverseTick()
+        await app.playbackTask?.value
+        app.selectQueueEntry(original[1].id)
+        reverseTick()
+        await app.playbackTask?.value
+        app.removeQueueEntries([original[0].id])
+        app.reserveCommand()
+        player.model.move(original[1].id, before: original[0].id)
+        app.undoQueueEdit()
+        player.model.undo()
+        await app.playbackTask?.value
+        await Task.yield()
+        #expect(player.deliveries == 0 && player.queue == original)
+        app.next()
+        await app.playbackTask?.value
+        app.previous()
+        await app.playbackTask?.value
+        #expect(player.deliveries == 2)
+    }
+}
+
+/// Only the Apple localization types are replaced. The catalogue, selection
+/// validation and delivered intent all come from the Mac target.
+typealias LocalizedStringResource = String
+protocol CustomLocalizedStringResourceConvertible {
+    var localizedStringResource: LocalizedStringResource { get }
+}
+// INSERT Catalog enum MacMusicIntentError:
+// INSERT Catalog struct MacMusicIntentCatalog:
+// INSERT Search private struct MacCommandSearchScope:
+
+/// A window with one already-admitted result. Keep the actual capture and
+/// Task in the same synchronous method, just as they run on a search click.
+@MainActor private struct DeviceSearchWindow {
+    @MainActor final class State {
+        var requestID: UUID?
+        var task: Task<Void, Never>?
+        var error: LocalizedStringResource?
+        var dismissed = false
+    }
+    private struct Result {
+        enum Kind {
+            case track(MacSongRow), album(MacMusicIntentCatalog.Album)
+            case playlist(MacMusicIntentCatalog.Playlist), command
+        }
+        let kind: Kind
+        let scope: MacCommandSearchScope
+    }
+    let model: ChoiceHost
+    let state = State()
+    private var actionRequestID: UUID? {
+        get { state.requestID }
+        nonmutating set { state.requestID = newValue }
+    }
+    private var actionTask: Task<Void, Never>? {
+        get { state.task }
+        nonmutating set { state.task = newValue }
+    }
+    private var actionError: LocalizedStringResource? {
+        get { state.error }
+        nonmutating set { state.error = newValue }
+    }
+    private func dismissWindow(id: String) { state.dismissed = true }
+    // INSERT Search private var scope:
+    // INSERT Search private func safeMessage(
+    func play(_ row: MacSongRow) {
+        let result = Result(kind: .track(row), scope: scope)
+        let confirmedAlbum: MacAlbumPlayback? = nil
+        // INSERT DeviceSearchAction
+    }
+}
+
+extension MacPersonalJourney {
+    private func deviceHost() async throws -> ChoiceHost {
+        let library = try await store.deviceLibrary()
+        let projection = try await DeviceMusicProjection.prepare(library: library, records: await store.localMusic(in: library))
+        let app = ChoiceHost(store: store)
+        app.deviceLibraryID = library
+        app.isUsingDeviceLibrary = true
+        app.deviceMusicProjection = projection
+        await app.deviceCollection.activate(library: library, projection: projection)
+        app.playback.model.replace(tracks: [local.track, local.track], startingAt: nil)
+        return app
+    }
+
+    private enum DuringPlay: CaseIterable {
+        case unchanged, repeatOne, advance, advanceAndReturn, nextFromAnotherWindow
+
+        @MainActor func apply(to app: ChoiceHost) {
+            let player = app.playback
+            let initial = player.queue
+            switch self {
+            case .unchanged: break
+            case .repeatOne: player.model.select(initial[0].id)
+            case .advance: player.model.select(initial[1].id)
+            case .advanceAndReturn:
+                player.model.select(initial[1].id)
+                player.model.select(initial[0].id)
+            case .nextFromAnotherWindow: app.next()
+            }
+        }
+
+        @MainActor func check(_ app: ChoiceHost, original: [QueueEntry]) async {
+            await app.playbackTask?.value
+            #expect(app.playback.playedSelections == (self == .unchanged ? 1 : 0))
+            #expect(app.playback.deliveries == (self == .nextFromAnotherWindow ? 1 : 0))
+            if self != .unchanged {
+                #expect(app.playback.queue == original)
+                #expect(app.playback.currentEntryID == original[self == .advance ? 1 : 0].id)
+            }
+        }
+    }
+
+    @Test func P9_devicePlayRechecksQueueRevisionAfterReadingTheRegistry() async throws {
+        let id = MacMusicIntentCatalog.mediaID(local.track.id)
+        for change in DuringPlay.allCases {
+            let app = try await deviceHost()
+            let original = app.playback.queue
+            let initial = app.personalQueueStamp
+            // Run through the first Store suspension. A second command and a
+            // natural repeat both need to invalidate this pending selection.
+            let intent = Task.immediate { @MainActor in
+                try await app.intentPlayTrack(id: id, expectedContextID: app.contextID)
+            }
+            try #require(app.personalQueueStamp.command != initial.command && app.playback.playedSelections == 0)
+            change.apply(to: app)
+            do {
+                try await intent.value
+                #expect(change == .unchanged)
+            } catch MacMusicIntentError.contextChanged {
+                #expect(change != .unchanged)
+            }
+            await change.check(app, original: original)
+        }
+    }
+
+    @Test func P10_searchClickMustNotOvertakeANewerQueueBeforeTheTaskStarts() async throws {
+        let row = try #require(MacSongRow.library([local.track]).first)
+        for change in DuringPlay.allCases {
+            let app = try await deviceHost()
+            let original = app.playback.queue
+            let window = DeviceSearchWindow(model: app)
+            window.play(row)
+            let action = try #require(window.state.task)
+            // No suspension between the click and this independent window action.
+            change.apply(to: app)
+            await action.value
+            await change.check(app, original: original)
+            #expect(window.state.dismissed == (change == .unchanged))
+            #expect((window.state.error == nil) == (change == .unchanged))
+            #expect(window.state.task == nil && window.state.requestID == nil)
+        }
+    }
+
+    private func removeOnlyManualDownload() async throws {
+        let account = retained.id.account
+        // Replace the generic fixture reason with the Mac's real manual reason.
+        try await store.retain(original: retained, retentionID: MacRetainedMusic.retentionID(for: retained.id))
+        try await store.removeRetention("manual", account: account, matching: retained)
+        let scope = MacMusicSearchScope(presentation: UUID(), revision: UUID(), access: .server(
+            person: account, server: retained.id.server, library: retained.id.library, savedSession: UUID()))
+        let before = try await MacRetainedMusic.read(in: store, account: account)
+        let selection = MacQueueSelection(tracks: [retained.track], policy: .downloadedOnly, presentation: scope.presentation)
+        let removal = try #require(MacDownloadRemoval(selection, scope: scope, retained: before))
+        try await removal.remove(in: store, current: scope, confirmation: removal.id)
+        let after = try await MacRetainedMusic.read(in: store, account: account)
+        try #require(before.files.count == 1 && after.files.isEmpty)
+    }
+
+    private func savedMixedQueue() async throws -> ListeningSessionSnapshot {
+        let access = try #require(lists.access(for: context))
+        let snapshot = try await store.listeningSession(owner: context.owner, in: access)
+        let stored = try #require(snapshot)
+        try #require(stored.rows.count == 3 && stored.rows.filter { $0.availability != .ready }.count == 1)
+        return stored
+    }
+
+    @Test func P11_returningToTheSameLibraryAfterDownloadRemovalRechecksResume() async throws {
+        let page = try await create()
+        _ = try await activate(page)
+        try #require(save())
+        await lists.pendingSave?.value
+        try #require(lists.resumeCommand() != nil)
+        queue.replace(tracks: [local.track], startingAt: nil)
+        let personal = save()
+        try #require(!personal && host.active == nil)
+        host.leave(window)
+        try await removeOnlyManualDownload()
+        let nextWindow = UUID()
+        await host.open(context, in: store, window: nextWindow, takeOwnership: false)
+        let stored = try await savedMixedQueue()
+        #expect(lists.isReady && lists.savedQueueUnavailable && lists.resumeCommand() == nil)
+        #expect(lists.resumeRevision == stored.revision && lists.browserID == nextWindow)
+        await host.open(context, in: store, window: nextWindow, refresh: true)
+        #expect(lists.savedQueueUnavailable && lists.resumeCommand() == nil)
+    }
+
+    @Test func P12_positionSaveDoesNotRecoverAnUnavailableFutureOccurrence() async throws {
+        let page = try await create()
+        _ = try await activate(page, at: 0)
+        try #require(save())
+        await lists.pendingSave?.value
+        try #require(lists.resumeCommand() != nil)
+        try await removeOnlyManualDownload()
+        // A second window may have removed this row while the shelf was
+        // visible. A rejected preflight must not leave a dead retry button.
+        if let stale = lists.resumeCommand() {
+            let selection = await lists.prepare(stale)
+            #expect(selection == nil)
+        }
+        #expect(lists.savedQueueUnavailable && lists.resumeCommand() == nil)
+        await host.open(context, in: store, window: window, refresh: true)
+        try #require(lists.savedQueueUnavailable && lists.resumeCommand() == nil)
+        let before = try await savedMixedQueue()
+        try #require(save(position: 0.04))
+        await lists.pendingSave?.value
+        let after = try await savedMixedQueue()
+        #expect(!lists.queueSaveFailed && after.revision != before.revision && after.position == 0.04)
+        #expect(lists.resumeRevision == after.revision && lists.savedQueueUnavailable && lists.resumeCommand() == nil)
+        // Removing the one unavailable occurrence, unlike changing position,
+        // restores the two distinct imported occurrences without a refresh.
+        let missing = queue.snapshot.entries[1].id
+        queue.remove(missing)
+        try #require(save(position: 0.04))
+        await lists.pendingSave?.value
+        let resume = try #require(lists.resumeCommand())
+        let selection = try #require(await lists.prepare(resume))
+        #expect(selection.session.entries.map(\.id) == queue.snapshot.entries.map(\.id))
+        #expect(!lists.savedQueueUnavailable && !lists.queueSaveFailed)
+    }
+
+    @Test func P13_onlyTheCurrentQueueCanFinishPersonalVerification() async throws {
+        enum Change: CaseIterable { case cancel, next, repeatOne, unchanged }
+        let page = try await create()
+        var priorCheck = UUID()
+        for change in Change.allCases {
+            let app = ChoiceHost(store: store)
+            app.playback.model.replace(tracks: [local.track, local.track], startingAt: nil)
+            let original = app.playback.queue
+            let shelf = app.personal
+            let current = try #require(shelf.context(verified: principal, authorization: "parent", person: "person",
+                profile: "person", server: "fixture", library: "music", presentation: app.libraryPresentationID, allowed: true))
+            await shelf.open(current, in: store, window: window)
+            await shelf.lists.show(page.summary, in: current)
+            let command = try #require(shelf.lists.command(for: page.rows[0].id))
+            let captured = try #require(shelf.request(command, window: window, current: current, stamp: app.personalQueueStamp))
+            let request = try #require(shelf.confirm(captured, current: current, stamp: app.personalQueueStamp,
+                                                   reserve: { app.reserveCommand() }))
+            let work = Task.immediate { @MainActor in
+                await shelf.prepare(request, current: current, stamp: app.personalQueueStamp, store: store)
+            }
+            let check = try #require(shelf.lists.verification)
+            // A stale sheet and a playback tick at the same revision must
+            // leave the current verification alone.
+            shelf.lists.cancelVerification(priorCheck)
+            app.stateTick()
+            try #require(check.id == shelf.lists.verification?.id && shelf.lists.isWorking)
+            priorCheck = check.id
+            switch change {
+            case .cancel: shelf.lists.cancelVerification(check.id)
+            case .next: app.next()
+            case .repeatOne:
+                app.playback.model.select(original[0].id)
+                app.stateTick()
+            case .unchanged: break
+            }
+            #expect(shelf.lists.isWorking == (change == .unchanged))
+            #expect((shelf.lists.verification != nil) == (change == .unchanged))
+            let result = await work.value
+            await app.playbackTask?.value
+            #expect((result != nil) == (change == .unchanged))
+            #expect(app.playback.deliveries == (change == .next ? 1 : 0))
+            #expect(app.playback.queue == original && !shelf.lists.isWorking && shelf.lists.verification == nil)
+        }
+    }
+}

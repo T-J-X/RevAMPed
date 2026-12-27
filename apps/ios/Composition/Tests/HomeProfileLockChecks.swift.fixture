@@ -59,7 +59,7 @@ private final class ResponseGate: Sendable {
     }
 }
 
-private actor HomeTransport: PlexTransport {
+private actor HomeTransport: SyntheticOriginalTransport {
     struct Fault: Sendable {
         var status: Int?
         var timeout = false

@@ -1,0 +1,172 @@
+// Apple frameworks are absent on Linux. The session and player only record
+// requests. The adapter's admission, activation and suspension decisions run
+// unchanged. The native MediaPlayer and notification bindings remain SDK gates.
+typealias PlaybackController = HarnessController
+
+@MainActor
+final class AVAudioSession {
+  enum Category { case playback }
+  enum Mode { case `default` }
+  enum Policy { case longFormAudio }
+  enum Failure: Error { case unavailable }
+  static let shared = AVAudioSession()
+  static func sharedInstance() -> AVAudioSession { shared }
+  var denyActivation = false
+  private(set) var attempts = 0
+  private(set) var categoryRequests = 0
+  func setCategory(_ category: Category, mode: Mode, policy: Policy) throws { categoryRequests += 1 }
+  func setActive(_ active: Bool) throws {
+    guard active else { return }
+    attempts += 1
+    if denyActivation { throw Failure.unavailable }
+  }
+}
+
+struct CMTime: Sendable {
+  let value: Int64
+  let timescale: Int32
+  var seconds: Double { Double(value) / Double(timescale) }
+  init(value: Int64, timescale: Int32) {
+    self.value = value
+    self.timescale = timescale
+  }
+  init(seconds: Double, preferredTimescale: Int32) {
+    // A Double-only spy hid requests rounded beyond the end of short items.
+    let ticks = Int64(exactly: (seconds * Double(preferredTimescale)).rounded())
+    self.init(value: ticks ?? -1, timescale: preferredTimescale)
+  }
+  static let zero = CMTime(value: 0, timescale: 1)
+}
+
+@MainActor
+final class OutputSpy {
+  final class Item {
+    enum Status { case ready, failed }
+    var status: Status = .ready
+  }
+  var atInitialSeek: (@MainActor () async -> Bool)?
+  var holdScrub = false
+  private var pendingScrub: (CMTime, @Sendable (Bool) -> Void)?
+  private(set) var currentItem: Item?
+  private(set) var position = 0.0
+  private(set) var playPositions: [Double] = []
+  private(set) var seeks: [Double] = []
+  private(set) var seekTargets: [CMTime] = []
+  private(set) var detachedSeeks = 0
+
+  func pause() {}
+  func play() { playPositions.append(position) }
+  func replaceCurrentItem(with item: Item?) {
+    currentItem = item
+    position = 0
+  }
+  private func record(_ time: CMTime) -> Bool {
+    guard currentItem != nil else {
+      detachedSeeks += 1
+      return false
+    }
+    position = time.seconds
+    seekTargets.append(time)
+    seeks.append(position)
+    return true
+  }
+  func seek(to time: CMTime, toleranceBefore: CMTime, toleranceAfter: CMTime,
+            completion: @escaping @Sendable (Bool) -> Void) {
+    if holdScrub {
+      pendingScrub = (time, completion)
+    } else {
+      completion(record(time))
+    }
+  }
+  func finishScrub(accepted: Bool) {
+    guard let (time, completion) = pendingScrub else { preconditionFailure("No held scrub") }
+    pendingScrub = nil
+    completion(accepted && record(time))
+  }
+  func seek(to time: CMTime, toleranceBefore: CMTime, toleranceAfter: CMTime) async -> Bool {
+    if let action = atInitialSeek {
+      atInitialSeek = nil
+      if !(await action()) { return false }
+    }
+    return record(time)
+  }
+}
+
+@MainActor
+final class SystemPlaybackAdapter {
+  // INSERT adapter
+  private(set) var observedSession: UUID?
+  private(set) var commandRegistration: UUID?
+  func stop() {
+    lifecycleGeneration = nil
+    observedSession = nil
+    commandRegistration = nil
+    configured = false
+    if let observerID { playback.removeStateObserver(observerID) }
+    observerID = nil
+    sessionActive = false
+  }
+  private func updateRoute() {}
+  private func installCommands(generation: UUID) { commandRegistration = generation }
+  private func observeSession(generation: UUID) { observedSession = generation }
+
+  // Enter at the same main-actor decision as the OS callback, after delivery.
+  var generation: UUID? { lifecycleGeneration }
+  func receive(_ command: SystemPlaybackUserCommand, from captured: UUID? = nil) async {
+    guard let lifetime = captured ?? commandRegistration else { return }
+    await perform(command, generation: lifetime)
+  }
+  func interrupt(reset: Bool = false, from captured: UUID? = nil) {
+    guard let lifetime = captured ?? observedSession else { return }
+    suspendPlayback(generation: lifetime, reset: reset)
+  }
+  func routeRemoved() {
+    guard let generation = observedSession else { return }
+    let removed = true
+    let deliver = { [weak self] in
+      // INSERT route
+    }
+    deliver()
+  }
+}
+
+extension AppModel {
+  enum IntegrationError: Error { case playbackUnavailable }
+  var audioSessionAdmission: (() -> Bool)? { nil }
+  func artworkData(for track: Track, pixels: Int) async -> Data? { nil }
+  func deliverResume() throws { try intentResume() }
+  var localMusicRecords: [LocalMusicRecord] { [] }
+}
+
+extension QueueFixture {
+  // No device save sheet in this replay.
+  private func retireDeviceSave() { deviceSaveRequest = nil }
+  // INSERT queueDisappear
+}
+
+// INSERT searchTypes
+
+/// SwiftUI state lives in a single host for one visit. Search, selection and
+/// disappearance use the same decisions as the Search tab.
+@MainActor
+final class SearchFixture {
+  // INSERT searchState
+  // INSERT searchMethods
+  // INSERT searchDisappear
+
+  init(model: AppModel) { self.model = model }
+  func find(_ text: String) async throws {
+    query = text
+    mountID = UUID()
+    let input = searchInput
+    let library = try QueueLifetime.unwrap(input.library)
+    let result = try await searchIndex.search(library, query: input.terms, scope: input.context.presentationID)
+    prepared = PreparedSearchResults(input: input, result: result)
+  }
+  func selectFirst() throws -> Task<Void, Never> {
+    let match = try QueueLifetime.unwrap(prepared)
+    let first = try QueueLifetime.unwrap(match.result.playableMatches.first)
+    playMatch(first.id, prepared: match, mount: mountID)
+    return try QueueLifetime.unwrap(playTask)
+  }
+}

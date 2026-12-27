@@ -1,6 +1,10 @@
 import AudioDSP
+#if canImport(AudioToolbox)
 import AudioToolbox
+#endif
+#if canImport(AVFoundation)
 import AVFoundation
+#endif
 import Foundation
 import Testing
 @testable import PlaybackKit
@@ -102,6 +106,23 @@ struct EqualizerTests {
         #expect(stride(from: 1, to: samples.count, by: 2).allSatisfy { samples[$0] == 0 })
     }
 
+    @Test func malformedBuffersAreRejectedBeforeAnySampleIsTouched() throws {
+        let state = try #require(REVEQCreate())
+        defer { REVEQRelease(state) }
+        var format = floatFormat(sampleRate: 48_000, channels: 1)
+        #expect(REVEQPrepare(state, &format))
+        let storage = UnsafeMutableRawPointer.allocate(byteCount: 32, alignment: 8)
+        storage.initializeMemory(as: UInt8.self, repeating: 123, count: 32)
+        defer { storage.deallocate() }
+        var misaligned = AudioBufferList(mNumberBuffers: 1, mBuffers: .init(mNumberChannels: 1,
+            mDataByteSize: 16, mData: storage.advanced(by: 1)))
+        #expect(!REVEQProcess(state, &misaligned, 4, false))
+        #expect(!REVEQProcess(state, nil, 4, false))
+        #expect(!REVEQProcess(nil, &misaligned, 4, false))
+        #expect(!REVEQPrepare(state, nil))
+        #expect((0..<32).allSatisfy { storage.load(fromByteOffset: $0, as: UInt8.self) == 123 })
+    }
+
     @Test func unsupportedIntegerPCMBypassesUntouched() throws {
         let state = try #require(REVEQCreate())
         defer { REVEQRelease(state) }
@@ -136,6 +157,7 @@ struct EqualizerTests {
         #expect(samples.allSatisfy { $0.isFinite })
     }
 
+    #if canImport(AVFoundation)
     @Test @MainActor func createsTrackMixTapWithoutClaimingObservedProcessing() throws {
         let tap = try EqualizerTap(settings: .bassBoost)
         let mix = tap.makeAudioMix()
@@ -145,6 +167,8 @@ struct EqualizerTests {
         #expect(tap.status.sampleRate == nil)
         #expect(!tap.status.isProcessing)
     }
+
+    #endif
 
     @Test func planarFloat64RetainsChannelMapping() throws {
         let state = try #require(REVEQCreate())
@@ -219,6 +243,7 @@ struct EqualizerTests {
         #expect(samples.contains { abs($0) > 1 })
     }
 
+    #if canImport(AVFoundation)
     @Test(.enabled(if: ProcessInfo.processInfo.environment["REVAMPED_RUN_PLAYER_TAP_TEST"] == "1"))
     @MainActor func mutedAVPlayerInvokesNativeTrackMixTap() async throws {
         // An explicitly requested host qualification; this does not capture physical output.
@@ -260,6 +285,8 @@ struct EqualizerTests {
         #expect(observed.sourceError == 0)
         print("Native EQ tap: sample rate \(observed.sampleRate ?? 0) Hz; \(observed.channelCount) channels; overload samples \(observed.overloadSampleCount); source status \(observed.sourceError).")
     }
+
+    #endif
 
     private func floatFormat(sampleRate: Double, channels: UInt32) -> AudioStreamBasicDescription {
         AudioStreamBasicDescription(mSampleRate: sampleRate, mFormatID: kAudioFormatLinearPCM,

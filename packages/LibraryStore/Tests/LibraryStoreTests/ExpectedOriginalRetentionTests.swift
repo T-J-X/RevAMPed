@@ -1,5 +1,4 @@
 import Foundation
-import os
 import RevAMPedDomain
 import Testing
 @testable import LibraryStore
@@ -11,7 +10,7 @@ private final class ExpectedOriginalWriter: Sendable {
         var accepted: [Data] = []
     }
 
-    let state = OSAllocatedUnfairLock(initialState: State())
+    let state = StoreStateLock(initialState: State())
 
     func write(_ data: Data, to url: URL) throws {
         let reject = state.withLock { value in

@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 import RevAMPedDomain
 import Synchronization
 import Testing
@@ -371,7 +374,7 @@ private final class ImportDelivery: Sendable {
     }
 }
 
-private actor ImportTransport: PlexTransport {
+private actor ImportTransport: SyntheticOriginalTransport {
     private(set) var paths: [String] = []
     func send(_ request: URLRequest, maximumBytes: Int) async throws -> HTTPResult {
         let url = try #require(request.url)

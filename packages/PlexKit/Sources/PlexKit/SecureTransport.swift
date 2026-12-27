@@ -1,16 +1,26 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 import RevAMPedDomain
 
 struct HTTPResult: Sendable {
     let data: Data
     let status: Int
     let headers: [String: String]
+    // Assigned only by the client after a PMS reply passes admission.
+    var serverGrant: UUID? = nil
 }
+
+/// Internal, deterministic, nonnetwork test transports only. No production
+/// transport conforms. An ordinary injected transport still fails closed.
+protocol SyntheticOriginalTransport: PlexTransport {}
 
 protocol PlexTransport: Sendable {
     func send(_ request: URLRequest, maximumBytes: Int) async throws -> HTTPResult
 }
 
+#if !canImport(FoundationNetworking)
 /// Never forwards requests or credentials to a redirect destination.
 final class NoRedirectDelegate: NSObject, URLSessionTaskDelegate {
     func urlSession(_ session: URLSession, task: URLSessionTask,
@@ -25,6 +35,7 @@ struct SecureTransport: PlexTransport {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.urlCache = nil
         configuration.httpCookieStorage = nil
+        configuration.urlCredentialStorage = nil
         configuration.httpShouldSetCookies = false
         configuration.timeoutIntervalForRequest = 20
         configuration.timeoutIntervalForResource = 45
@@ -42,6 +53,11 @@ struct SecureTransport: PlexTransport {
                   let finalURL = response.url,
                   SecureOrigin.matches(url, finalURL) else { throw MusicError.unsafeURL }
             guard !(300...399).contains(response.statusCode) else { throw MusicError.unsafeURL }
+            // Preserve a known denial even if its body is huge, malformed,
+            // interrupted or cancelled. No error body is needed to retire a grant.
+            if response.statusCode == 401 || response.statusCode == 498 || response.statusCode == 403 {
+                return HTTPResult(data: Data(), status: response.statusCode, headers: [:])
+            }
             guard response.expectedContentLength <= maximumBytes else { throw MusicError.invalidResponse }
             var data = Data()
             data.reserveCapacity(min(maximumBytes, max(0, Int(response.expectedContentLength))))
@@ -66,6 +82,8 @@ struct SecureTransport: PlexTransport {
         }
     }
 }
+
+#endif
 
 enum SecureOrigin {
     static func validate(_ url: URL) throws {

@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 import RevAMPedDomain
 
 /// Owns one Plex account, refresh lifecycle, and verified server endpoints.
@@ -7,6 +10,15 @@ public actor PlexClient {
     private static let accountBase = URL(string: "https://clients.plex.tv")!
     private static let homeBase = URL(string: "https://plex.tv")!
     private let transport: any PlexTransport
+
+    /// A sign-in, selected Home profile and playable part do not establish download
+    /// rights. No live eligibility service is configured. A future service must
+    /// verify both integration rights and current person/server permissions.
+    public nonisolated let canRequestOfflineOriginals: Bool
+
+    private nonisolated func requireOriginalEligibility() throws {
+        guard canRequestOfflineOriginals else { throw PlexError.downloadEligibilityUnverified }
+    }
     private let credentialStore: any CredentialStore
     private let now: @Sendable () -> Date
     private var credentials: DeviceCredentials?
@@ -18,6 +30,7 @@ public actor PlexClient {
     private var refreshID: UUID?
     private var discoveredServers: [String: PlexServer] = [:]
     private var endpoints: [String: ServerConnection] = [:]
+    private let serverGrants = PlexServerGrants()
     private var homeAuthorization: HomeAuthorization?
     private let homeEnrollmentIssuer = UUID()
     private var homeEnrollment: PlexVerifiedHomeEnrollment?
@@ -32,6 +45,8 @@ public actor PlexClient {
     private let downloadedOnlyFence = PlexDownloadedOnlyFence()
     private var downloadedOnly = false
     private var downloadedOnlySession: PlexDownloadedOnlySession?
+    private var downloadedLibrarySession: PlexDownloadedOnlyLibrarySession?
+    private var pendingLibraryUnlock: (epoch: UUID, source: ProtectedOfflineLibraryLocator, prepared: Bool)?
     private var protectedOfflineEnvelopes: [UUID: ProtectedOfflineEnvelope] = [:]
     private var homeDirectory: [String: PlexHomeMember] = [:]
     private var homeDirectoryAccountID: String?
@@ -58,9 +73,11 @@ public actor PlexClient {
     }
     private var playlistLease: PlaylistLeaseIdentity?
 
+    #if canImport(Security) && canImport(LocalAuthentication)
     /// Uses ephemeral URLSession networking and device-only Keychain storage.
     public init() {
         transport = SecureTransport()
+        canRequestOfflineOriginals = false
         credentialStore = KeychainCredentialStore()
         now = Date.init
         originalTransfer = nil
@@ -68,14 +85,34 @@ public actor PlexClient {
         protectedOfflineVault = .shared
     }
 
+    #endif
+
     init(transport: any PlexTransport, credentialStore: any CredentialStore, now: @escaping @Sendable () -> Date = Date.init,
          originalTransfer: PlexOriginalTransfer? = nil,
          beforeOriginalHash: (@Sendable () async throws -> Void)? = nil,
          offlineVault: ProtectedOfflineVault? = nil) {
         self.transport = transport; self.credentialStore = credentialStore; self.now = now
+        canRequestOfflineOriginals = transport is any SyntheticOriginalTransport
         self.originalTransfer = originalTransfer; self.beforeOriginalHash = beforeOriginalHash
         protectedOfflineVault = offlineVault
     }
+
+    #if DEBUG
+    /// Isolated entry point for the signed-out UI study. There is no Keychain,
+    /// protected vault, URL session or authorization fallback in this composition.
+    public static func disconnectedStudy() -> PlexClient {
+        PlexClient(transport: StudyIsolation(), credentialStore: StudyIsolation())
+    }
+
+    private struct StudyIsolation: CredentialStore, PlexTransport {
+        func read() throws -> Data? { nil }
+        func write(_ data: Data) throws { throw PlexError.credentialStorage }
+        func remove() throws {}
+        func send(_ request: URLRequest, maximumBytes: Int) async throws -> HTTPResult {
+            throw MusicError.authenticationRequired
+        }
+    }
+    #endif
 
     /// Returns at most 64 immutable, memory-only request-boundary observations.
     public func diagnosticReceipts() -> [PlexDiagnosticReceipt] { diagnosticJournal.receipts }
@@ -83,6 +120,16 @@ public actor PlexClient {
     /// Clears observations and prevents already suspended operations from repopulating them.
     /// This reset changes no credential, request, retry or authentication state.
     public func resetDiagnosticReceipts() { diagnosticJournal.reset() }
+
+    /// Settings shows one immutable sample. Reading never probes the network.
+    public func connectionChecks() -> PlexConnectionChecks { diagnosticJournal.snapshot }
+
+    /// A delayed tap may not clear new observations or a different session.
+    /// The caller can show the newly sampled view if the clear became stale.
+    public func clearConnectionChecks(_ reviewed: PlexConnectionChecks) -> PlexConnectionChecks {
+        if !Task.isCancelled, reviewed.id == diagnosticJournal.snapshotID { diagnosticJournal.reset() }
+        return diagnosticJournal.snapshot
+    }
 
     /// Returns locally retained account identity without requiring a network connection.
     public func restoredAccountID() throws -> String? {
@@ -237,6 +284,7 @@ public actor PlexClient {
                                          displayName: displayName, isProtected: member.isProtected)
         retireOriginalDownloadCompletion()
         receiverMediaLifetime.retire()
+        serverGrants.retireAll()
         homeAuthorization = HomeAuthorization(session: session, token: selectedToken)
         generation = UUID()
         homeEnrollment = PlexVerifiedHomeEnrollment(session: session, issuer: homeEnrollmentIssuer,
@@ -285,10 +333,21 @@ public actor PlexClient {
         wifiOnly: Bool = true, maximumBytes: Int64 = 2_147_483_648,
         progress: (@Sendable (Int64, Int64?) -> Void)? = nil) async throws -> PlexVerifiedOriginalDownload {
         try ensureOnlineAccess()
+        try requireOriginalEligibility()
+        // A fixture can never fall back to production URLSession transfer.
+        if transport is any SyntheticOriginalTransport, originalTransfer == nil {
+            throw PlexError.downloadEligibilityUnverified
+        }
         try validateVerifiedHomeEnrollment(enrollment)
         guard track.id.account == enrollment.profileID, track.parts.first == part else { throw PlexError.incompatibleResponse }
         guard maximumBytes > 0, part.size == nil || (part.size! > 0 && part.size! <= maximumBytes) else {
             throw PlexOriginalAcquisitionError.transferTooLarge
+        }
+        // A rejected grant may leave an outstanding receipt. Drain a live
+        // borrower first, then let an explicit new request reclaim the slot.
+        if let pending = originalCompletion, !pending.borrowed, !pending.receipt.grant.isCurrent {
+            originalPublicationFence.release(pending.receipt.id)
+            originalCompletion = nil
         }
         guard originalDownloadAdmission == nil, originalCompletion == nil else { throw PlexOriginalAcquisitionError.busy }
         let admission = UUID(); originalDownloadAdmission = admission
@@ -297,7 +356,9 @@ public actor PlexClient {
         let selected = try await originalMediaAuthorization(track: track, download: true, expectedDownloadPart: part)
         try originalPublicationFence.admit(epoch)
         try validateVerifiedHomeEnrollment(enrollment)
-        guard selected.partID == part.id, originalPublicationFence.contains(epoch) else { throw CancellationError() }
+        let grant = try serverGrants.observe(track.id.server)
+        guard selected.partID == part.id, selected.request.isCurrent,
+              originalPublicationFence.contains(epoch) else { throw CancellationError() }
         let serverCapture = try receiverMediaCapture(serverID: track.id.server)
         guard SecureOrigin.matches(serverCapture.connection.url, selected.request.url),
               selected.request.headers["X-Plex-Token"] == serverCapture.serverToken else { throw CancellationError() }
@@ -313,18 +374,22 @@ public actor PlexClient {
                     progress, fence: originalPublicationFence, epoch: epoch)
             }
             temporary = PlexOriginalTemporaryOwnership(url)
+            guard let response = response as? HTTPURLResponse,
+                  PlexOriginalAcquisition.matchesTarget(response.url, selected.request.url) else {
+                throw PlexOriginalAcquisitionError.transferFailed
+            }
+            let admitted = selected.request.observeResponse(status: response.statusCode)
             try originalPublicationFence.admit(epoch)
+            guard admitted else { throw CancellationError() }
+            if response.statusCode == 401 || response.statusCode == 498 { throw MusicError.authenticationRequired }
             try validateVerifiedHomeEnrollment(enrollment)
-            guard let currentServerCapture = try? receiverMediaCapture(serverID: track.id.server),
+            guard grant.isCurrent, let currentServerCapture = try? receiverMediaCapture(serverID: track.id.server),
                   serverCapture == currentServerCapture else { throw CancellationError() }
-            guard let response = response as? HTTPURLResponse else { throw PlexOriginalAcquisitionError.transferFailed }
             guard response.statusCode == 200 else {
-                if response.statusCode == 401 { throw MusicError.authenticationRequired }
                 if response.statusCode == 403 { throw MusicError.forbidden }
                 throw PlexOriginalAcquisitionError.transferFailed
             }
-            guard PlexOriginalAcquisition.matchesTarget(response.url, selected.request.url),
-                  response.value(forHTTPHeaderField: "Content-Range") == nil,
+            guard response.value(forHTTPHeaderField: "Content-Range") == nil,
                   response.value(forHTTPHeaderField: "Content-Encoding").map({ $0.lowercased() == "identity" }) ?? true else {
                 throw PlexOriginalAcquisitionError.transferFailed
             }
@@ -348,13 +413,14 @@ public actor PlexClient {
             guard selected.sourceSize != nil || part.size != nil || declaredLength != nil || response.expectedContentLength > 0 else { throw PlexOriginalAcquisitionError.sizeMismatch }
             try originalPublicationFence.admit(epoch)
             try validateVerifiedHomeEnrollment(enrollment)
-            guard let currentServerCapture = try? receiverMediaCapture(serverID: track.id.server),
+            guard grant.isCurrent, let currentServerCapture = try? receiverMediaCapture(serverID: track.id.server),
                   serverCapture == currentServerCapture else { throw CancellationError() }
             let principal = try PlexListeningPrincipal(bootstrapAccountID: enrollment.authorizationAccountID, personID: enrollment.profileID)
             let recording = try PlexListeningRecording(principal: principal, serverMachineID: track.id.server,
                 libraryID: track.id.library, recordingKey: track.id.key)
             let receipt = PlexVerifiedOriginalDownload(enrollment: enrollment, recording: recording,
-                partID: part.id, content: file.content, issuer: originalDownloadIssuer, fence: originalPublicationFence, epoch: epoch)
+                partID: part.id, content: file.content, issuer: originalDownloadIssuer,
+                fence: originalPublicationFence, grant: grant, epoch: epoch)
             try originalPublicationFence.publish(receipt.id, epoch: epoch)
             originalCompletion = .init(receipt: receipt, enrollment: enrollment, file: file)
             // The verified reference takes the same inode ownership; keep raw ownership
@@ -380,7 +446,9 @@ public actor PlexClient {
               let pending = originalCompletion, pending.receipt.id == download.id,
               pending.receipt.enrollmentID == download.enrollmentID, pending.receipt.recording == download.recording,
               pending.receipt.partID == download.partID, pending.receipt.content == download.content,
-              originalPublicationFence.contains(download.epoch) else { throw PlexOriginalAcquisitionError.invalidCompletion }
+              pending.receipt.grant.isCurrent, originalPublicationFence.contains(download.epoch) else {
+            throw PlexOriginalAcquisitionError.invalidCompletion
+        }
         try validateVerifiedHomeEnrollment(pending.enrollment)
     }
 
@@ -394,7 +462,8 @@ public actor PlexClient {
         defer {
             if originalCompletion?.receipt.id == download.id {
                 originalCompletion?.borrowed = false
-                if !isCurrentHomeEnrollment(pending.enrollment) || !originalPublicationFence.contains(download.epoch) {
+                if !pending.receipt.grant.isCurrent || !isCurrentHomeEnrollment(pending.enrollment)
+                    || !originalPublicationFence.contains(download.epoch) {
                     originalPublicationFence.release(download.id); originalCompletion = nil
                 }
             }
@@ -415,7 +484,10 @@ public actor PlexClient {
     }
 
     private func retireOriginalDownloadCompletion() {
-        downloadedOnlyFence.retire(); downloadedOnlySession = nil
+        downloadedOnlyFence.retire()
+        downloadedOnlySession = nil
+        downloadedLibrarySession = nil
+        pendingLibraryUnlock = nil
         originalPublicationFence.retire()
         if originalCompletion?.borrowed != true { originalCompletion = nil }
     }
@@ -545,6 +617,7 @@ public actor PlexClient {
         let user = try await accountRequest(path: "/api/v2/user", token: token, device: device)
         try check(epoch)
         guard pendingPIN == pin else { throw CancellationError() }
+        guard now() < pin.expiresAt else { pendingPIN = nil; throw PlexError.pinExpired }
         let accountID = try PlexWire.identifier(try PlexWire.decode(user.data).object?.text("id"))
         var updated = device
         updated.accountID = accountID; updated.accountToken = token
@@ -552,7 +625,8 @@ public actor PlexClient {
         updated.serverTokens = [:]
         retireOriginalDownloadCompletion()
         receiverMediaLifetime.retire()
-        try save(updated)
+        try commitSignIn(updated, replacing: device)
+        serverGrants.retireAll()
         pendingPIN = nil; endpoints = [:]; discoveredServers = [:]
         homeAuthorization = nil; homeEnrollment = nil; homeDirectory = [:]; homeDirectoryAccountID = nil
         homeSelectionGeneration = UUID()
@@ -578,17 +652,20 @@ public actor PlexClient {
         let token = try await accountToken()
         try check(epoch)
         guard let device = credentials else { throw MusicError.authenticationRequired }
+        var discoveryRevision = serverGrants.revision
         var result = try await accountRequest(path: "/api/v2/resources", query: Self.resourceQuery,
                                              token: token, device: device, allowExpired: true, diagnostic: diagnostic)
         try check(epoch)
         if result.status == 498 || result.status == 401 {
             let refreshed = try await accountToken(forceRefresh: true)
+            try check(epoch)
+            discoveryRevision = serverGrants.revision
             result = try await accountRequest(path: "/api/v2/resources", query: Self.resourceQuery,
                                              token: refreshed, device: device, diagnostic: diagnostic)
         }
         try check(epoch)
         do {
-            let resources = try acceptResources(result.data)
+            let resources = try acceptResources(result.data, discoveryRevision: discoveryRevision)
             recordDiagnostic(diagnostic, stage: .resources, origin: .plexAccount, status: result.status,
                              schema: .accepted, disposition: .accepted)
             return resources
@@ -623,7 +700,7 @@ public actor PlexClient {
         try check(epoch)
         let container = try PlexWire.container(PlexWire.decode(result.data))
         let rawItems = try container.requiredObjects("Metadata")
-        let page = try PlexWire.pagination(container: container, headers: result.headers, requestedStart: start, count: rawItems.count)
+        let page = try PlexWire.pagination(container: container, headers: result.headers, requestedStart: start, count: rawItems.count, requestedCount: count)
         let items = try rawItems.map { try PlexWire.track($0, account: account, server: server.id, library: library.id) }
         guard items.allSatisfy({ $0.id.library == library.id }), Set(items.map(\.id)).count == items.count else { throw MusicError.invalidResponse }
         return TrackPage(items: items, total: page.total, nextOffset: page.next)
@@ -688,7 +765,9 @@ public actor PlexClient {
             var request = URLRequest(url: authorization.url)
             request.allHTTPHeaderFields = authorization.headers
             try ensureOnlineAccess()
+            guard authorization.isCurrent else { throw PlaylistMutationError.sessionChanged }
             let result = try await transport.send(request, maximumBytes: 8 * 1_024 * 1_024)
+            guard authorization.observeResponse(status: result.status) else { throw PlaylistMutationError.sessionChanged }
             try checkPlaylistLease(lease)
             guard admission() else { throw PlaylistMutationError.sessionChanged }
             if attempt == 0 && (result.status == 401 || result.status == 498) {
@@ -708,10 +787,11 @@ public actor PlexClient {
                               responseAdmission: @Sendable () -> Bool) async -> PlexPlaylistWire.Dispatch {
         let diagnostic = makeDiagnosticOperation()
         let request: URLRequest
+        let authorization: AuthorizedRequest
         do {
             try checkPlaylistLease(lease)
             guard admission() else { throw PlaylistMutationError.sessionChanged }
-            let authorization = try await authorizedRequest(serverID: lease.server, path: command.path,
+            authorization = try await authorizedRequest(serverID: lease.server, path: command.path,
                                                              query: command.query, diagnostic: diagnostic)
             try checkPlaylistLease(lease)
             guard admission() else { throw PlaylistMutationError.sessionChanged }
@@ -724,7 +804,9 @@ public actor PlexClient {
         }
         do {
             try ensureOnlineAccess()
+            guard authorization.isCurrent else { return .notSent(.authorization) }
             let result = try await transport.send(request, maximumBytes: 512 * 1_024)
+            guard authorization.observeResponse(status: result.status) else { return .possiblyApplied }
             try checkPlaylistLease(lease)
             guard responseAdmission() else { return .possiblyApplied }
             return .response(result)
@@ -756,6 +838,7 @@ public actor PlexClient {
 
     private func originalMediaAuthorization(track: Track, download: Bool, diagnostic: DiagnosticOperation? = nil,
         expectedDownloadPart: MediaPart? = nil) async throws -> (request: AuthorizedRequest, partID: String, sourceSize: Int64?) {
+        if download { try requireOriginalEligibility() }
         let epoch = generation
         let diagnostic = diagnostic ?? makeDiagnosticOperation()
         guard try accountID() == track.id.account else { throw MusicError.authenticationRequired }
@@ -763,7 +846,8 @@ public actor PlexClient {
         let metadata = try await serverRequest(serverID: track.id.server, path: "/library/metadata/\(key)", diagnostic: diagnostic)
         try check(epoch)
         let container = try PlexWire.container(PlexWire.decode(metadata.data))
-        guard let item = try container.requiredObjects("Metadata").first,
+        let recordings = try container.requiredObjects("Metadata")
+        guard recordings.count == 1, let item = recordings.first,
               item.text("ratingKey") == track.id.key else { throw MusicError.unsupportedMedia }
         let itemSection = try Self.mediaSectionID(in: item)
         let containerSection = try Self.mediaSectionID(in: container)
@@ -771,25 +855,39 @@ public actor PlexClient {
               itemSection == nil || containerSection == nil || itemSection == containerSection else {
             throw PlexError.incompatibleResponse
         }
-        guard let version = item.objects("Media").first,
-              version.objects("Part").count == 1,
-              let part = version.objects("Part").first,
+        // Request index zero, including when there are other versions.
+        // Filtering malformed elements would silently renumber the selection.
+        guard item["type"] == nil || item.text("type") == "track",
+              item["key"] == nil || item.text("key") == "/library/metadata/\(key)",
+              let version = item["Media"]?.array?.first?.object,
+              let firstParts = version["Part"]?.array, firstParts.count == 1,
+              let part = firstParts.first?.object,
               let partID = part.text("id"), !partID.isEmpty,
               let path = part.text("key") else { throw MusicError.unsupportedMedia }
-        if let expected = track.parts.first, expected.id != partID || expected.path != path {
-            throw PlexError.incompatibleResponse
+        guard Self.permitsMedia(container, item, version, part) else { throw MusicError.unsupportedMedia }
+        guard Self.exactMediaNumbers(metadata.data, decision: false) else { throw PlexError.incompatibleResponse }
+        let versionID = try PlexWire.mediaVersionID(version)
+        if let expected = track.parts.first {
+            guard expected.id == partID, expected.path.utf8.elementsEqual(path.utf8),
+                  expected.mediaVersionID == nil || expected.mediaVersionID == versionID else {
+                throw PlexError.incompatibleResponse
+            }
         }
+        let freshSize = try Self.checkedMediaFacts([container, item, version, part], for: track.id,
+                                                   byteCount: track.parts.first?.size)
         if let expectedDownloadPart {
-            guard expectedDownloadPart.id == partID, expectedDownloadPart.path == path else { throw PlexError.incompatibleResponse }
-            if let size = part.number("size") {
-                guard size > 0, expectedDownloadPart.size == nil || expectedDownloadPart.size == Int64(size) else {
-                    throw PlexError.incompatibleResponse
-                }
+            guard expectedDownloadPart.id == partID, expectedDownloadPart.path.utf8.elementsEqual(path.utf8),
+                  expectedDownloadPart.mediaVersionID == nil || expectedDownloadPart.mediaVersionID == versionID,
+                  freshSize == nil || expectedDownloadPart.size == nil || expectedDownloadPart.size == freshSize else {
+                throw PlexError.incompatibleResponse
             }
         }
         let connection = try await verifiedConnection(serverID: track.id.server, diagnostic: diagnostic)
         let partURL = try SecureOrigin.resolve(path, on: connection.url)
         guard partURL.path.hasPrefix("/library/parts/"), partURL.query == nil else { throw MusicError.unsafeURL }
+        let prefix = "/library/parts/\(partID)/"
+        guard partID.utf8.allSatisfy({ (48...57).contains($0) }), path.hasPrefix(prefix),
+              path.utf8.count > prefix.utf8.count else { throw PlexError.incompatibleResponse }
         let sessionID = UUID().uuidString
         if !download {
             let connection = try await verifiedConnection(serverID: track.id.server, diagnostic: diagnostic)
@@ -801,30 +899,53 @@ public actor PlexClient {
                 URLQueryItem(name: "location", value: connection.isLocal ? "lan" : "wan"),
                 URLQueryItem(name: "transcodeSessionId", value: sessionID)
             ], headers: ["X-Plex-Client-Profile-Name": "Generic", "X-Plex-Session-Identifier": sessionID], diagnostic: diagnostic)
+            guard decision.serverGrant == metadata.serverGrant else { throw CancellationError() }
             let response = try PlexWire.container(PlexWire.decode(decision.data))
-            let media = response.objects("Metadata").first?.objects("Media") ?? []
-            let selectedPart = media.first?.objects("Part").first
-            guard let code = response.number("generalDecisionCode"), (1_000...1_999).contains(code),
-                  selectedPart?.text("decision") == "directplay",
-                  selectedPart?.text("id") == partID else { throw MusicError.unsupportedMedia }
+            // PMS may omit redundant fields. When present, the decision must
+            // refer to the exact recording, version, source path and byte count.
+            // A reused part ID alone cannot authorize a changed representation.
+            // PMS universal decision separates direct play (1000) from
+            // conversion only (1001). A part label cannot override a refusal.
+            guard Self.exactMediaNumbers(decision.data, decision: true),
+                  response.text("generalDecisionCode") == "1000",
+                  response["directPlayDecisionCode"] == nil || response.text("directPlayDecisionCode") == "1000",
+                  let rows = response["Metadata"]?.array, rows.count == 1, let row = rows.first?.object,
+                  row["type"] == nil || row.text("type") == "track",
+                  row["key"] == nil || row.text("key") == "/library/metadata/\(key)",
+                  let versions = row["Media"]?.array, versions.count == 1, let decisionMedia = versions.first?.object,
+                  let parts = decisionMedia["Part"]?.array, parts.count == 1, let chosen = parts.first?.object,
+                  Self.permitsMedia(response, row, decisionMedia, chosen),
+                  chosen.text("decision") == "directplay", chosen.text("id") == partID,
+                  chosen["key"] == nil || chosen.text("key")?.utf8.elementsEqual(path.utf8) == true else {
+                throw MusicError.unsupportedMedia
+            }
+            try Self.checkDecision([response, row, decisionMedia, chosen], for: track.id,
+                                   version: version, selected: decisionMedia,
+                                   byteCount: freshSize ?? track.parts.first?.size)
         }
+        let purpose: AuthorizedRequest.Purpose = !download ? .read :
+            (transport is any SyntheticOriginalTransport ? .syntheticOriginal : .originalDownload)
         let request = try await authorizedRequest(serverID: track.id.server, path: path,
             query: download ? [URLQueryItem(name: "download", value: "1")] : [],
-            headers: ["X-Plex-Session-Identifier": sessionID, "Accept": "*/*"], diagnostic: diagnostic)
+            headers: ["X-Plex-Session-Identifier": sessionID, "Accept": "*/*"], purpose: purpose, diagnostic: diagnostic)
         try check(epoch)
-        return (request, partID, part.number("size").flatMap { $0 > 0 ? Int64($0) : nil })
+        guard let issued = metadata.serverGrant, request.isCurrent,
+              issued == serverGrants.id(for: track.id.server) else { throw CancellationError() }
+        return (request, partID, freshSize)
     }
 
     /// Issues a sender-side Original authorization after the existing fresh media checks.
     /// This does not authorize redistribution or offline receiver use.
     public func receiverMediaAuthorization(track: Track, purpose: ReceiverMediaRequestPurpose) async throws -> ReceiverMediaAuthorization {
         try Task.checkCancellation()
+        if purpose == .downloadOriginal { try requireOriginalEligibility() }
         let accountEpoch = generation
         let diagnostic = makeDiagnosticOperation()
         guard try accountID() == track.id.account else { throw MusicError.authenticationRequired }
         do {
             _ = try await accountToken()
-            if effectiveServerTokens[track.id.server] == nil || discoveredServers[track.id.server] == nil {
+            if effectiveServerTokens[track.id.server] == nil || discoveredServers[track.id.server] == nil ||
+                serverGrants.id(for: track.id.server) == nil {
                 _ = try await servers(diagnostic: diagnostic)
             }
             _ = try await verifiedConnection(serverID: track.id.server, diagnostic: diagnostic)
@@ -870,8 +991,7 @@ public actor PlexClient {
         let result: HTTPResult
         do {
             result = try await ReceiverMediaDispatch.send(request, maximumBytes: maximumBytes, transport: transport,
-                lifetime: receiverMediaLifetime, epoch: authorization.epoch)
-            try checkReceiverMedia(authorization)
+                lifetime: receiverMediaLifetime, epoch: authorization.epoch, grant: authorization.request)
         } catch {
             // Check the original lifetime before reporting an error from an old server/person.
             try checkReceiverMedia(authorization)
@@ -881,8 +1001,13 @@ public actor PlexClient {
             if let error = error as? PlexError { throw error }
             throw MusicError.serverUnavailable
         }
+        try receiverMediaLifetime.admit(authorization.epoch)
+        if result.status == 401 || result.status == 498 {
+            receiverMediaLifetime.retire()
+            throw PlexError.serverAccessRejected
+        }
+        try checkReceiverMedia(authorization)
         do {
-            if result.status == 401 || result.status == 498 { throw PlexError.serverAccessRejected }
             try Self.validateStatus(result.status)
             guard [200, 206].contains(result.status), result.data.count <= maximumBytes else { throw MusicError.invalidResponse }
             guard result.headers["content-encoding"].map({ $0.lowercased() == "identity" }) ?? true else { throw PlexError.incompatibleResponse }
@@ -896,7 +1021,8 @@ public actor PlexClient {
 
     private func receiverMediaCapture(serverID: String) throws -> ReceiverMediaCapture {
         let effectiveAccountID = try accountID()
-        guard let device = credentials, let bootstrapAccountID = device.accountID,
+        guard serverGrants.id(for: serverID) != nil,
+              let device = credentials, let bootstrapAccountID = device.accountID,
               let bootstrapToken = device.accountToken, let serverToken = effectiveServerTokens[serverID],
               let connection = endpoints[serverID],
               discoveredServers[serverID]?.connections.contains(connection) == true else { throw MusicError.forbidden }
@@ -909,13 +1035,105 @@ public actor PlexClient {
     private func checkReceiverMedia(_ authorization: ReceiverMediaAuthorization) throws {
         try ensureOnlineAccess()
         try Task.checkCancellation()
-        guard authorization.lifetime === receiverMediaLifetime else { throw CancellationError() }
+        guard authorization.lifetime === receiverMediaLifetime, authorization.request.isCurrent else { throw CancellationError() }
         try receiverMediaLifetime.admit(authorization.epoch)
         guard authorization.capture == (try receiverMediaCapture(serverID: authorization.mediaID.server)),
               authorization.capture.effectiveAccountID == authorization.mediaID.account else { throw CancellationError() }
     }
 
-    // Absent hoisted attributes differ from present malformed values; never repair an ID.
+    /// JSONDecoder can round near-integer decimals to an Int64. Inspect
+    /// Foundation's numeric types for this single selection before trusting
+    /// the corresponding decoded values. Album positions and the legacy
+    /// section-number spelling are independent of this admission.
+    private static func exactMediaNumbers(_ data: Data, decision: Bool) -> Bool {
+        typealias Object = [String: Any]
+        func first(_ node: Object, _ name: String) -> Object? {
+            (node[name] as? [Any])?.first as? Object
+        }
+        func exact(_ raw: Any?) -> Bool {
+            guard let raw else { return true }
+            if raw is String { return true }
+            guard let number = raw as? NSNumber else { return false }
+            switch String(cString: number.objCType) {
+            case "s", "i", "l", "q", "S", "I", "L", "Q": return true
+            default: return false
+            }
+        }
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? Object,
+              let container = root["MediaContainer"] as? Object, let row = first(container, "Metadata"),
+              let version = first(row, "Media"), let part = first(version, "Part") else { return false }
+        if decision, !exact(container["generalDecisionCode"]) || !exact(container["directPlayDecisionCode"]) {
+            return false
+        }
+        for node in [container, row, version, part] {
+            guard exact(node["size"]), exact(node["ratingKey"]),
+                  exact(node["mediaIndex"]), exact(node["partIndex"]) else { return false }
+        }
+        return exact(version["id"]) && exact(part["id"])
+    }
+
+    /// The server may omit redundant information. A conflicting declaration
+    /// anywhere in this single-version answer invalidates the decision.
+    private static func checkDecision(_ nodes: [WireObject], for id: MediaID, version: WireObject,
+                                      selected: WireObject, byteCount: Int64?) throws {
+        if let value = selected["id"] {
+            guard let selectedID = value.string, !selectedID.isEmpty,
+                  version.text("id") == selectedID else {
+                throw MusicError.unsupportedMedia
+            }
+        }
+        do {
+            _ = try checkedMediaFacts(nodes, for: id, byteCount: byteCount)
+        } catch {
+            throw MusicError.unsupportedMedia
+        }
+    }
+
+    /// Check only the chosen version and part. A track's index and parentIndex
+    /// describe its place on the album, independently of this zero-based choice.
+    /// Return only the byte count actually declared by this response.
+    private static func checkedMediaFacts(_ nodes: [WireObject], for id: MediaID, byteCount: Int64?) throws -> Int64? {
+        var declaredSize: Int64?
+        for (index, node) in nodes.enumerated() {
+            guard node["machineIdentifier"] == nil || node.text("machineIdentifier") == id.server,
+                  node["librarySectionID"] == nil || node.text("librarySectionID") == id.library,
+                  node["ratingKey"] == nil || node.text("ratingKey") == id.key,
+                  node["mediaIndex"] == nil || node.text("mediaIndex") == "0",
+                  node["partIndex"] == nil || node.text("partIndex") == "0",
+                  node["decision"] == nil || node.text("decision") == "directplay" else {
+                throw PlexError.incompatibleResponse
+            }
+            guard let raw = node["size"] else { continue }
+            // MediaContainer.size counts rows. Descendant sizes refer to bytes.
+            if index == 0 {
+                guard raw.string == "1" else { throw PlexError.incompatibleResponse }
+                continue
+            }
+            guard let text = raw.string, let value = Int64(text), value > 0, String(value) == text,
+                  byteCount == nil || byteCount == value, declaredSize == nil || declaredSize == value else {
+                throw PlexError.incompatibleResponse
+            }
+            declaredSize = value
+        }
+        return declaredSize
+    }
+
+    /// Some servers omit redundant accessibility facts. An explicit denial
+    /// or malformed fact at any level overrides an otherwise matching ID.
+    private static func permitsMedia(_ rows: WireObject...) -> Bool {
+        for row in rows {
+            for key in ["accessible", "exists"] {
+                guard let flag = row[key] else { continue }
+                switch flag {
+                case .bool(true), .integer(1), .string("true"), .string("1"): continue
+                default: return false
+                }
+            }
+        }
+        return true
+    }
+
+    // Absent hoisted attributes differ from present malformed values. Never repair an ID.
     private static func mediaSectionID(in object: WireObject) throws -> String? {
         guard let raw = object["librarySectionID"] else { return nil }
         guard let value = raw.string, !value.isEmpty, value.utf8.prefix(513).count <= 512,
@@ -947,6 +1165,7 @@ public actor PlexClient {
         // Explicit sign-out may read the bootstrap identity directly, without restoring
         // an effective person or discovering anything online. Cold grants are independent.
         var offlineAccount = credentials?.accountID ?? downloadedOnlySession?.principal.bootstrapAccountID
+            ?? downloadedLibrarySession?.source.principal.bootstrapAccountID
         var offlineFailure: (any Error)?
         retireOriginalDownloadCompletion()
         receiverMediaLifetime.retire()
@@ -957,6 +1176,7 @@ public actor PlexClient {
                 }
             } catch { offlineFailure = PlexError.credentialStorage }
         }
+        serverGrants.retireAll()
         generation = UUID(); pendingPIN = nil; signInGeneration = UUID()
         diagnosticJournal.reset()
         refreshTask?.cancel(); refreshTask = nil; refreshID = nil
@@ -982,6 +1202,39 @@ public actor PlexClient {
             do { credentials = try JSONDecoder().decode(DeviceCredentials.self, from: data) }
             catch { throw PlexError.credentialStorage }
         }
+        didRestore = true
+    }
+
+    /// Cancellation can arrive during a synchronous Keychain write. Keep the
+    /// prior identity in memory until the write finishes. Only the exact value
+    /// from this operation is eligible for compensating restoration.
+    private func commitSignIn(_ next: DeviceCredentials, replacing previous: DeviceCredentials) throws {
+        try Task.checkCancellation()
+        let bytes = try JSONEncoder().encode(next)
+        do {
+            try credentialStore.write(bytes)
+            try Task.checkCancellation()
+        } catch {
+            pendingPIN = nil
+            signInGeneration = UUID()
+            do {
+                if try credentialStore.read() == bytes {
+                    let prior = try JSONEncoder().encode(previous)
+                    try credentialStore.write(prior)
+                    guard try credentialStore.read() == prior else { throw PlexError.credentialStorage }
+                }
+            } catch {
+                // A storage failure is not an assertion that cancellation
+                // durably removed the just-written account.
+                credentials = nil
+                didRestore = true
+                lockHomeContext()
+                throw PlexError.credentialStorage
+            }
+            if error is CancellationError { throw CancellationError() }
+            throw PlexError.credentialStorage
+        }
+        credentials = next
         didRestore = true
     }
 
@@ -1042,6 +1295,7 @@ public actor PlexClient {
         // Resource credentials are re-discovered after account rotation, never replaced with an account token.
         updated.serverTokens = [:]
         receiverMediaLifetime.retire()
+        serverGrants.retireAll()
         try save(updated)
         return token
     }
@@ -1073,8 +1327,7 @@ public actor PlexClient {
         return result
     }
 
-    private func acceptResources(_ data: Data) throws -> [PlexServer] {
-        receiverMediaLifetime.retire()
+    private func acceptResources(_ data: Data, discoveryRevision: UUID) throws -> [PlexServer] {
         guard let raw = try PlexWire.decode(data).array else { throw MusicError.invalidResponse }
         var resources: [PlexServer] = []
         guard var device = credentials else { throw MusicError.authenticationRequired }
@@ -1098,12 +1351,25 @@ public actor PlexClient {
             resources.append(PlexServer(id: id, name: item.text("name") ?? "Plex server", connections: connections))
         }
         guard Set(resources.map(\.id)).count == resources.count else { throw MusicError.invalidResponse }
+        let priorTokens = effectiveServerTokens
+        let unchanged = Set(resources.compactMap { server -> String? in
+            let id = server.id
+            guard let prior = priorTokens[id], let next = tokens[id],
+                  prior.utf8.elementsEqual(next.utf8),
+                  discoveredServers[id]?.connections == server.connections else { return nil }
+            return id
+        })
+        guard try serverGrants.replace(servers: Set(tokens.keys), preserving: unchanged, expected: discoveryRevision) else {
+            return resources.compactMap { discoveredServers[$0.id] }
+        }
+        receiverMediaLifetime.retire()
         if var selected = homeAuthorization {
             selected.serverTokens = tokens
             homeAuthorization = selected
         } else {
             device.serverTokens = tokens
-            try save(device)
+            do { try save(device) }
+            catch { serverGrants.retireAll(); throw error }
         }
         discoveredServers = Dictionary(uniqueKeysWithValues: resources.map { ($0.id, $0) })
         endpoints = endpoints.filter { id, connection in discoveredServers[id]?.connections.contains(connection) == true }
@@ -1166,17 +1432,23 @@ public actor PlexClient {
     }
 
     private func authorizedRequest(serverID: String, path: String, query: [URLQueryItem] = [], headers: [String: String] = [:],
-                                   diagnostic: DiagnosticOperation? = nil) async throws -> AuthorizedRequest {
+                                   purpose: AuthorizedRequest.Purpose = .read, diagnostic: DiagnosticOperation? = nil) async throws -> AuthorizedRequest {
         try ensureOnlineAccess()
         let epoch = generation
         let diagnostic = diagnostic ?? makeDiagnosticOperation()
         _ = try await accountToken()
-        if effectiveServerTokens[serverID] == nil { _ = try await servers(diagnostic: diagnostic) }
+        if effectiveServerTokens[serverID] == nil || serverGrants.id(for: serverID) == nil {
+            _ = try await servers(diagnostic: diagnostic)
+            try check(epoch)
+            guard serverGrants.id(for: serverID) != nil else { throw MusicError.forbidden }
+        }
         let connection = try await verifiedConnection(serverID: serverID, diagnostic: diagnostic)
         try check(epoch)
         guard let device = credentials, let token = effectiveServerTokens[serverID] else { throw MusicError.forbidden }
         let url = try SecureOrigin.endpoint(connection.url, path: path, query: query)
-        return AuthorizedRequest(url: url, headers: Self.headers(clientID: device.clientID, token: token).merging(headers) { _, new in new })
+        return try serverGrants.request(server: serverID, url: url,
+            headers: Self.headers(clientID: device.clientID, token: token).merging(headers) { _, new in new },
+            purpose: purpose)
     }
 
     private func serverRequest(serverID: String, path: String, query: [URLQueryItem] = [], headers: [String: String] = [:],
@@ -1189,7 +1461,8 @@ public actor PlexClient {
             var request = URLRequest(url: authorization.url)
             request.allHTTPHeaderFields = authorization.headers
             let receiverEpoch = receiverMediaLifetime.snapshot()
-            let result: HTTPResult
+            guard let grant = serverGrants.id(for: serverID), authorization.isCurrent else { throw CancellationError() }
+            var result: HTTPResult
             do { try ensureOnlineAccess(); result = try await transport.send(request, maximumBytes: 8 * 1_024 * 1_024) }
             catch {
                 try check(epoch)
@@ -1199,8 +1472,13 @@ public actor PlexClient {
                                  disposition: Self.diagnosticTransportDisposition(error))
                 throw error
             }
+            // Even a cancelled reader can observe a rejection. Retire only its
+            // exact grant before checking cancellation or attempting discovery.
+            let admitted = authorization.observeResponse(status: result.status)
             try check(epoch)
             try receiverMediaLifetime.admit(receiverEpoch)
+            guard admitted else { throw CancellationError() }
+            result.serverGrant = grant
             recordDiagnostic(diagnostic, stage: .serverRead, origin: .plexServer, status: result.status,
                              disposition: (200...299).contains(result.status) ? .accepted : .httpRejected)
             if attempt == 0 && (result.status == 401 || result.status == 498) {
@@ -1230,7 +1508,7 @@ public actor PlexClient {
             try check(epoch)
             let container = try PlexWire.container(PlexWire.decode(result.data))
             let pageRows = try container.requiredObjects(element)
-            let page = try PlexWire.pagination(container: container, headers: result.headers, requestedStart: offset, count: pageRows.count)
+            let page = try PlexWire.pagination(container: container, headers: result.headers, requestedStart: offset, count: pageRows.count, requestedCount: 250)
             if let expectedTotal, page.total != expectedTotal { throw PlexError.paginationChanged }
             expectedTotal = page.total
             rows.append(contentsOf: pageRows)
@@ -1280,6 +1558,7 @@ public actor PlexClient {
     private func lockHomeContext() {
         retireOriginalDownloadCompletion()
         receiverMediaLifetime.retire()
+        serverGrants.retireAll()
         generation = UUID(); homeSelectionGeneration = UUID()
         homeAuthorization = nil; homeEnrollment = nil; endpoints = [:]; discoveredServers = [:]
         refreshTask?.cancel(); refreshTask = nil; refreshID = nil
@@ -1357,5 +1636,142 @@ public actor PlexClient {
         if let date = formatter.date(from: value) { return date }
         formatter.formatOptions = [.withInternetDateTime]
         return formatter.date(from: value)
+    }
+}
+
+// MARK: - Protected LibraryStore broker
+extension PlexClient {
+    /// The SPI is an internal trust boundary between the existing Store and
+    /// this issuer. Native views never construct claims, retention or grants.
+    @_spi(ProtectedOfflineStore) public func protectedLibraryInventory(
+        _ source: ProtectedOfflineLibraryLocator, download: PlexVerifiedOriginalDownload
+    ) throws -> ProtectedOfflineLibraryInventory {
+        try ensureOnlineAccess()
+        try validateVerifiedOriginalDownload(download)
+        guard let vault = protectedOfflineVault, source.principal == download.recording.principal,
+              source.serverMachineID == download.recording.serverMachineID,
+              source.libraryID == download.recording.libraryID else { throw ProtectedOfflineError.invalidBinding }
+        return try vault.libraryInventory(source, online: true)
+    }
+
+    @_spi(ProtectedOfflineStore) public func prepareProtectedLibrary(
+        enrollment: PlexVerifiedHomeEnrollment, download: PlexVerifiedOriginalDownload,
+        artifact: ProtectedOfflineStoredArtifact, capture: ProtectedOfflineLibraryCapture,
+        inventory: ProtectedOfflineLibraryInventory, grants: [UUID: ProtectedOfflineEnvelope],
+        prior: Data?, artwork: [ProtectedOfflineArtworkCandidate]
+    ) async throws -> ProtectedOfflineLibrarySealOperation {
+        try ensureOnlineAccess()
+        try validateVerifiedHomeEnrollment(enrollment)
+        try validateVerifiedOriginalDownload(download)
+        guard let vault = protectedOfflineVault, enrollment.id == download.enrollmentID else {
+            throw ProtectedOfflineError.invalidBinding
+        }
+        let proposal = try await vault.prepareLibrary(issuer: downloadedOnlyIssuer, completion: download,
+            artifact: artifact, capture: capture, inventory: inventory, grants: grants, prior: prior, artwork: artwork)
+        try ensureOnlineAccess()
+        try validateVerifiedHomeEnrollment(enrollment)
+        try validateVerifiedOriginalDownload(download)
+        return proposal
+    }
+
+    @_spi(ProtectedOfflineStore) public func activateProtectedLibrary(
+        _ proposal: ProtectedOfflineLibrarySealOperation, download: PlexVerifiedOriginalDownload
+    ) throws {
+        try ensureOnlineAccess()
+        try validateVerifiedOriginalDownload(download)
+        guard let vault = protectedOfflineVault, proposal.issuer == downloadedOnlyIssuer,
+              proposal.completionID == download.id, proposal.enrollmentID == download.enrollmentID else {
+            throw ProtectedOfflineError.invalidBinding
+        }
+        try download.withCurrentEnrollment {
+            try vault.activateLibrary(proposal)
+            try vault.confirmLibrary(proposal)
+        }
+    }
+
+    /// Never retry an ambiguous positive activation. Reconcile the exact issuer's
+    /// already-owned operation even if the original enrollment has since retired.
+    @_spi(ProtectedOfflineStore) public func reconcileProtectedLibrary(
+        _ proposal: ProtectedOfflineLibrarySealOperation, prior: Data?
+    ) throws -> ProtectedOfflineLibraryReconciliation {
+        guard let vault = protectedOfflineVault, proposal.issuer == downloadedOnlyIssuer else {
+            throw ProtectedOfflineError.invalidBinding
+        }
+        let result = vault.reconcileLibrary(proposal, priorData: prior)
+        if result.disposition == .unresolved { lockProtectedOfflineAccess() }
+        return result
+    }
+
+    /// Installs the offline HTTP fence before looking up any untrusted files.
+    @_spi(ProtectedOfflineStore) public func beginProtectedLibraryUnlock(
+        _ source: ProtectedOfflineLibraryLocator
+    ) throws -> (epoch: UUID, inventory: ProtectedOfflineLibraryInventory) {
+        lockProtectedOfflineAccess()
+        try Task.checkCancellation()
+        guard let vault = protectedOfflineVault else { throw ProtectedOfflineError.unavailable }
+        let inventory = try vault.libraryInventory(source, online: false)
+        let epoch = downloadedOnlyFence.snapshot()
+        pendingLibraryUnlock = (epoch, source, false)
+        return (epoch, inventory)
+    }
+
+    @_spi(ProtectedOfflineStore) public func prepareProtectedLibraryUnlock(
+        _ source: ProtectedOfflineLibraryLocator, epoch: UUID, storeOwnerID: UUID,
+        projection: Data, grants: [UUID: ProtectedOfflineEnvelope]
+    ) async throws -> ProtectedOfflineLibraryUnlockCandidate {
+        try Task.checkCancellation()
+        guard let vault = protectedOfflineVault, downloadedOnly, pendingLibraryUnlock?.epoch == epoch,
+              pendingLibraryUnlock?.source == source, pendingLibraryUnlock?.prepared == false,
+              downloadedOnlyFence.snapshot() == epoch else {
+            throw ProtectedOfflineError.sessionRetired
+        }
+        // Consume before suspending. Even a failed presence check requires a fresh user action.
+        pendingLibraryUnlock = nil
+        let access = try await vault.unlockLibrary(source, projection: projection, grants: grants)
+        try Task.checkCancellation()
+        guard downloadedOnly, downloadedOnlyFence.snapshot() == epoch else {
+            throw ProtectedOfflineError.sessionRetired
+        }
+        pendingLibraryUnlock = (epoch, source, true)
+        return .init(issuer: downloadedOnlyIssuer, epoch: epoch, storeOwnerID: storeOwnerID, access: access)
+    }
+
+    @_spi(ProtectedOfflineStore) public func publishProtectedLibrary<Result: Sendable>(
+        _ candidate: ProtectedOfflineLibraryUnlockCandidate,
+        memberIDs: Set<UUID>, artworkIDs: Set<UUID>,
+        publish: @Sendable (PlexDownloadedOnlyLibrarySession, ProtectedOfflineLibrarySnapshot, UInt64) throws -> Result
+    ) throws -> Result {
+        try Task.checkCancellation()
+        guard let vault = protectedOfflineVault, downloadedOnly, candidate.issuer == downloadedOnlyIssuer,
+              downloadedLibrarySession == nil, downloadedOnlySession == nil,
+              pendingLibraryUnlock?.epoch == candidate.epoch, pendingLibraryUnlock?.prepared == true,
+              pendingLibraryUnlock?.source == candidate.snapshot.source else { throw ProtectedOfflineError.sessionRetired }
+        pendingLibraryUnlock = nil
+        let session = PlexDownloadedOnlyLibrarySession(issuer: downloadedOnlyIssuer, fence: downloadedOnlyFence,
+            epoch: candidate.epoch, storeOwnerID: candidate.storeOwnerID, vault: vault, access: candidate.access)
+        let result = try session.publishVerifiedLibrary(members: memberIDs, artwork: artworkIDs) { snapshot, revision in
+            try publish(session, snapshot, revision)
+        }
+        downloadedLibrarySession = session
+        return result
+    }
+
+    /// Aborts only the exact pending attempt. A delayed failure must never
+    /// lock a subsequently selected person or an explicitly resumed connection.
+    @_spi(ProtectedOfflineStore) public func abandonProtectedLibraryUnlock(_ epoch: UUID) {
+        guard downloadedOnly, downloadedOnlyFence.snapshot() == epoch else { return }
+        lockProtectedOfflineAccess()
+    }
+
+    public func currentDownloadedOnlyLibrarySession() -> PlexDownloadedOnlyLibrarySession? {
+        guard let session = downloadedLibrarySession,
+              (try? validateDownloadedOnlyLibrarySession(session)) != nil else { return nil }
+        return session
+    }
+
+    public func validateDownloadedOnlyLibrarySession(_ session: PlexDownloadedOnlyLibrarySession) throws {
+        guard downloadedOnly, session.issuer == downloadedOnlyIssuer, session.fence === downloadedOnlyFence,
+              downloadedLibrarySession?.id == session.id else { throw ProtectedOfflineError.sessionRetired }
+        try session.withAnyCurrentAccess { }
     }
 }
