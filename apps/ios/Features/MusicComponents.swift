@@ -73,6 +73,50 @@ private struct LoadedArtwork {
     let image: UIImage
 }
 
+/// Compact annotations are shared by native rows, playlists and the player.
+/// Selecting Audio Details always opens the full inspection view.
+struct SongLabelSettings: DynamicProperty {
+    @AppStorage(MusicLabelPreferences.explicitKey) var showExplicit = true
+    @AppStorage(MusicLabelPreferences.qualityKey) var showQuality = false
+    @AppStorage(MusicLabelPreferences.codecKey) var showCodec = false
+    @Environment(\.locale) private var locale
+
+    @MainActor
+    func line(for track: Track, model: AppModel? = nil, inspected: AudioQuality? = nil,
+              onPlayer: Bool = false) -> SongLabelLine {
+        let preferences = MusicLabelPreferences(showExplicit: showExplicit, showQuality: showQuality, showCodec: showCodec)
+        let saved = showCodec || showQuality ? model?.savedQuality(for: track) : nil
+        let quality = inspected ?? saved ?? (model == nil ? track.parts.first?.quality : model?.sourceQuality(for: track))
+        let labels = preferences.labels(advisory: track.advisory, source: quality, locale: locale)
+        let origin: String
+        if inspected != nil || model?.isUsingDeviceLibrary == true { origin = String(localized: "File") }
+        else if saved != nil { origin = String(localized: "Saved file") }
+        else { origin = String(localized: "Source") }
+        return SongLabelLine(labels: labels, origin: origin, onPlayer: onPlayer)
+    }
+}
+
+struct SongLabelLine: View {
+    let labels: MusicLabels
+    let origin: String
+    var onPlayer = false
+    var spoken: String {
+        [labels.explicit ? String(localized: "Explicit") : nil,
+         labels.sourceText.map { "\(origin) · \($0)" }].compactMap { $0 }.joined(separator: ", ")
+    }
+    func spoken(after prefix: String) -> String { spoken.isEmpty ? prefix : "\(prefix), \(spoken)" }
+
+    var body: some View {
+        if labels.explicit || labels.sourceText != nil {
+            Text(verbatim: spoken)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(onPlayer ? Color.primary : Prism.secondaryText)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("music.inlineLabels")
+        }
+    }
+}
+
 struct TrackRow: View {
     let model: AppModel
     let track: Track
@@ -80,14 +124,16 @@ struct TrackRow: View {
     var playbackPolicy: QueueEntryPlaybackPolicy = .automatic
     let play: () -> Void
     @State private var recovery: TrackRecoveryRequest?
+    var labels = SongLabelSettings()
 
     var body: some View {
         let context = model.libraryPresentationID
-        let canPlay = model.canPlay(track)
+        let canPlay = model.canStart(track, policy: playbackPolicy)
+        let facts = labels.line(for: track, model: model)
         HStack(spacing: 12) {
             Button {
                 guard context == model.libraryPresentationID else { return }
-                if model.canPlay(track) { play() }
+                if model.canStart(track, policy: playbackPolicy) { play() }
                 else { recovery = TrackRecoveryRequest(model: model, track: track) }
             } label: {
                 HStack(spacing: 12) {
@@ -99,8 +145,8 @@ struct TrackRow: View {
                             Text("Unavailable · Open Library to recover")
                                 .font(.caption).foregroundStyle(Prism.secondaryText)
                                 .fixedSize(horizontal: false, vertical: true)
-                        } else if model.isUsingDeviceLibrary, let codec = model.sourceQuality(for: track)?.codec {
-                            Text("Source: \(codec)").font(.caption).foregroundStyle(Prism.secondaryText)
+                        } else {
+                            facts
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -108,7 +154,7 @@ struct TrackRow: View {
                         Image(systemName: "internaldrive")
                             .foregroundStyle(Prism.secondaryText)
                             .accessibilityLabel("Original on this device")
-                    } else if !model.isUsingDeviceLibrary && isDownloaded && canPlay {
+                    } else if !model.isUsingDeviceLibrary && isDownloaded && canPlay && model.hasSavedOriginal(track) {
                         Image(systemName: "checkmark.circle.fill")
                             .foregroundStyle(Prism.secondaryText)
                             .accessibilityLabel("Downloaded")
@@ -118,6 +164,7 @@ struct TrackRow: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(canPlay ? Text("Play \(track.title), \(track.artist)") : Text("\(track.title), \(track.artist), unavailable"))
+            .accessibilityValue(Text(verbatim: canPlay ? facts.spoken : ""))
             .accessibilityHint(canPlay ? Text("Play this track") : Text("Show recovery options in Library"))
             TrackFavouriteControl(model: model, track: track, context: model.favouritesContext)
             TrackActions(model: model, track: track, isDownloaded: isDownloaded, playbackPolicy: playbackPolicy)
@@ -133,6 +180,7 @@ struct TrackRow: View {
 /// Confirmed membership belongs to the model; the Bool command admits a request only.
 @MainActor
 struct TrackFavouriteControl: View {
+    @Environment(MusicWindow.self) private var musicWindow
     let model: AppModel
     let track: Track
     let context: AppModel.FavouritesContext?
@@ -201,7 +249,7 @@ struct TrackFavouriteControl: View {
             Button("Open Library") {
                 guard request.trackID == track.id, request.presentationID == model.libraryPresentationID,
                       isCurrentMount(request.mountID, context: request.context) else { return }
-                model.requestedDestination = "library"
+                musicWindow.show(.library)
                 dismiss()
             }
             Button("OK", role: .cancel) {}
@@ -320,11 +368,14 @@ private struct FavouriteControlFeedback {
 }
 
 struct TrackActions: View {
+    @Environment(MusicWindow.self) private var musicWindow
     let model: AppModel
     let track: Track
     let isDownloaded: Bool
     var playbackPolicy: QueueEntryPlaybackPolicy = .automatic
+    var onOpenLibrary: (() -> Void)? = nil
     @State private var downloadOperationID: UUID?
+    @State private var mix: SongMixRequest?
     @State private var removal: TrackActionRequest?
     @State private var playlistAddition: LocalPlaylistAdditionRequest?
     @State private var devicePlaylistAddition: DevicePlaylistAdditionRequest?
@@ -342,6 +393,7 @@ struct TrackActions: View {
             if model.isUsingDeviceLibrary {
                 if model.canPlay(track) {
                     playAction(context: context)
+                    songMixAction(context: context, mount: openingMountID)
                     if let queueRequest, let openingMountID {
                         DeviceQueueActions(model: model, request: queueRequest, playbackPolicy: playbackPolicy, isCurrentMount: {
                             queueMenuVisible && queueMenuMountID == openingMountID && !hasActionPresentation
@@ -371,18 +423,22 @@ struct TrackActions: View {
                 }
                 Button("Open Library", systemImage: "music.note.house") {
                     guard context == model.libraryPresentationID else { return }
-                    model.requestedDestination = "library"
+                    musicWindow.show(.library)
+                    onOpenLibrary?()
                 }
-            } else if model.canPlay(track) {
+            } else if model.canStart(track, policy: playbackPolicy) {
                 playAction(context: context)
-                Button("Play next", systemImage: "text.line.first.and.arrowtriangle.forward") {
-                    append(playNext: true, context: context, mountID: openingMountID)
+                songMixAction(context: context, mount: openingMountID)
+                if !model.isPersonalQueue {
+                    Button("Play next", systemImage: "text.line.first.and.arrowtriangle.forward") {
+                        append(playNext: true, context: context, mountID: openingMountID)
+                    }
+                    .accessibilityIdentifier("track.queue.playnext")
+                    Button("Add to queue", systemImage: "text.badge.plus") {
+                        append(playNext: false, context: context, mountID: openingMountID)
+                    }
+                    .accessibilityIdentifier("track.queue.append")
                 }
-                .accessibilityIdentifier("track.queue.playnext")
-                Button("Add to queue", systemImage: "text.badge.plus") {
-                    append(playNext: false, context: context, mountID: openingMountID)
-                }
-                .accessibilityIdentifier("track.queue.append")
                 Button("Add to playlist", systemImage: "text.badge.plus") {
                     guard context == model.libraryPresentationID, !model.isUsingDeviceLibrary,
                           model.canPlay(track), let account = model.collection.account,
@@ -391,13 +447,13 @@ struct TrackActions: View {
                 }
                 .disabled(model.collection.account == nil || track.id.account != model.collection.account
                           || model.requiresProfileSelection)
-                if isDownloaded {
+                if isDownloaded, let artifact = model.removableArtifact(for: track) {
                     Button("Remove download", systemImage: "trash", role: .destructive) {
                         guard context == model.libraryPresentationID, !model.isUsingDeviceLibrary,
-                              model.canPlay(track) else { return }
-                        removal = TrackActionRequest(track: track, presentationID: context)
+                              model.canPlay(track), model.removableArtifact(for: track) == artifact else { return }
+                        removal = TrackActionRequest(track: track, presentationID: context, artifactID: artifact)
                     }
-                } else {
+                } else if !model.hasSavedOriginal(track), model.canRequestOfflineOriginals {
                     Button("Download original", systemImage: "arrow.down.circle") {
                         guard context == model.libraryPresentationID, !model.isUsingDeviceLibrary,
                               model.canPlay(track), downloadOperationID == nil, model.transferSummary == nil else { return }
@@ -441,6 +497,9 @@ struct TrackActions: View {
         } message: {
             Text("No tracks were added. Reopen Actions to use the current available music.")
         }
+        .sheet(item: $mix) { request in
+            SongMixView(model: model, request: request).id(request.id)
+        }
         .sheet(item: $playlistAddition) { request in
             AddTracksToLocalPlaylistView(model: model.collection, request: request)
                 .id(request.id)
@@ -456,25 +515,31 @@ struct TrackActions: View {
                 Task {
                     guard !Task.isCancelled, request.presentationID == model.libraryPresentationID,
                           !model.isUsingDeviceLibrary, model.canPlay(request.track) else { return }
-                    await model.removeDownload(request.track)
+                    await model.removeDownload(request.track, artifactID: request.artifactID)
                 }
             }
         } message: { request in
-            Text("This removes the local copy of \(request.track.title). The original stays on Plex.")
+            Text("Remove the download of \(request.track.title)? A saved playlist may still keep a copy. The original stays on Plex.")
         }
-        .modifier(TrackRecoveryAlert(model: model, request: $recovery))
+        .modifier(TrackRecoveryAlert(model: model, request: $recovery, onOpenLibrary: onOpenLibrary))
         .onChange(of: model.deviceCollection.librarySessionID) { _, _ in devicePlaylistAddition = nil }
         .onChange(of: model.libraryPresentationID) { _, _ in resetActions() }
         .onChange(of: track.id) { _, _ in resetActions() }
     }
 
+    private func songMixAction(context: UUID, mount: UUID?) -> some View {
+        Button("Make a Song Mix", systemImage: "music.note.list") {
+            guard scenePhase == .active, queueMenuVisible, let mount, mount == queueMenuMountID,
+                  !hasActionPresentation, context == model.libraryPresentationID, model.canPlay(track) else { return }
+            mix = SongMixRequest(track: track, contextID: context,
+                retainedOnly: !model.isUsingDeviceLibrary && playbackPolicy == .downloadedOnly)
+        }
+        .accessibilityIdentifier("track.songMix")
+    }
+
     private func playAction(context: UUID) -> some View {
         Button("Play now", systemImage: "play.fill") {
-            guard context == model.libraryPresentationID, model.canPlay(track) else { return }
-            Task {
-                guard !Task.isCancelled, context == model.libraryPresentationID, model.canPlay(track) else { return }
-                await model.play([track], playbackPolicy: playbackPolicy)
-            }
+            model.requestPlayback([track], expectedContextID: context, playbackPolicy: playbackPolicy)
         }
     }
 
@@ -495,6 +560,7 @@ struct TrackActions: View {
     }
 
     private func resetActions() {
+        mix = nil
         downloadOperationID = nil
         removal = nil
         playlistAddition = nil
@@ -505,7 +571,7 @@ struct TrackActions: View {
     }
 
     private var hasActionPresentation: Bool {
-        removal != nil || playlistAddition != nil || devicePlaylistAddition != nil || recovery != nil || queueActionRejected
+        mix != nil || removal != nil || playlistAddition != nil || devicePlaylistAddition != nil || recovery != nil || queueActionRejected
     }
 
     private func renewQueueMenuMount() {
@@ -617,6 +683,7 @@ struct DeviceQueueActions: View {
 private struct TrackActionRequest {
     let track: Track
     let presentationID: UUID
+    let artifactID: UUID
 }
 
 private struct TrackSourceFacts: View {
@@ -654,14 +721,17 @@ private struct TrackRecoveryRequest {
 }
 
 private struct TrackRecoveryAlert: ViewModifier {
+    @Environment(MusicWindow.self) private var musicWindow
     let model: AppModel
     @Binding var request: TrackRecoveryRequest?
+    var onOpenLibrary: (() -> Void)? = nil
 
     func body(content: Content) -> some View {
         content.alert("Music unavailable", item: $request) { recovery in
             Button("Open Library") {
                 guard recovery.presentationID == model.libraryPresentationID else { return }
-                model.requestedDestination = "library"
+                musicWindow.show(.library)
+                onOpenLibrary?()
             }
             Button("Cancel", role: .cancel) {}
         } message: { recovery in
@@ -716,14 +786,6 @@ enum MusicCollectionIndex {
         }.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
     }
 
-    @concurrent static func matching(_ tracks: [Track], query: String) async -> [Track] {
-        guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return tracks }
-        return tracks.filter {
-            $0.title.localizedStandardContains(query)
-                || $0.artist.localizedStandardContains(query)
-                || $0.album.localizedStandardContains(query)
-        }
-    }
 }
 
 struct CollectionTile: View {

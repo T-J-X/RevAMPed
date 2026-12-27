@@ -2,19 +2,19 @@
 
 This file is a platform index, not a second copy of the skills. Both applications consume the repository's pinned project-local skill set at [`.agents/skills/`](../../.agents/skills/) and [`.agents/skills.lock.json`](../../.agents/skills.lock.json).
 
-For production polish, begin with [the current handover](../../docs/PRODUCTION_POLISH_HANDOVER.md), [active queue](../../docs/POLISH_WORK_QUEUE.md), and [shared polish skill routing](../../skills.md#production-polish-routing--2026-09-30). Follow the assigned role, exact file leases and GPT-6.1 Sol / Ultra / Fast preference. Load native design/glass/motion, performance and the relevant domain skills together; qualification follows actual task flows rather than source presence.
+Follow the [active queue](../../docs/POLISH_WORK_QUEUE.md) for assignments and the [shared contract](../../AGENTS.md) for current model and workflow guidance. Preserve [the production polish handover](../../docs/PRODUCTION_POLISH_HANDOVER.md) and [shared polish skill routing](../../skills.md#production-polish-routing--2026-09-30) as historical context.
 
-Run the bootstrap from the repository root and use [root skills.md](../../skills.md) for installation, provenance, and download policy:
+Verify the shared bundle from the repository root. See [root skills.md](../../skills.md) for provenance.
 
 ```sh
-python3 scripts/bootstrap_skills.py --check
+python3 -B scripts/bootstrap_skills.py --check-project
 ```
 
-If verification reports missing skills, follow the root bootstrap instructions to install/download the pinned required set, then verify again. Preserve supporting references, scripts, attribution, and licenses. Do not create divergent per-app copies or silently install unrelated catalog skills.
+This offline check covers the five project-authored skills. The curated import intentionally omits 26 third-party trees. Treat their entries below as historical reference topics. Do not install them automatically. Verify APIs against official documentation and the active SDK. Check the [toolchain baseline](../../docs/TOOLCHAIN_BASELINE.md) before claiming native tools or test results.
 
-## Mandatory domain skills
+## Project skills and original domain references
 
-Read each `SKILL.md` when its domain is first used and read its required references before implementation. Shared project skills are maintained centrally; update them only with an agreed owner.
+Read each available project skill and its references before implementing changes in that domain. Coordinate edits with its owner.
 
 | Skill | Apply to |
 |---|---|
@@ -48,6 +48,7 @@ Read each `SKILL.md` when its domain is first used and read its required referen
 | `xcode-mcp-research` | Research through Xcode MCP only when available; fall back to CLI/SDK evidence otherwise. |
 | `screenshot` | Actual desktop/window screenshots when verification needs them and more specific capture is unavailable. |
 | `frontend-design` | Optional aesthetic direction and composition guidance adapted to native Mac conventions, not web UI code. |
+| [`revamped-player-experience`](../../.agents/skills/revamped-player-experience/SKILL.md) | Player, utilities, music import and native task review. |
 | [`revamped-native-typography`](../../.agents/skills/revamped-native-typography/SKILL.md) | Font family/width/weight and readable hierarchy, deliberate Mac sizes, compact window/task reachability and native localized render comparison. |
 | `imagegen` | Original raster fixture/brand/illustration assets when useful; never fabricated evidence of a running app. |
 | `github` | Only when an authorized task requires GitHub PR/issues/CI operations. |

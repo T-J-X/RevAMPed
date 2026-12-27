@@ -1,5 +1,26 @@
 # Toolchain baseline
 
+## Current cloud checks · 27 December 2026
+
+Use the [active board](POLISH_WORK_QUEUE.md) and [reproduction guide](cloud/README.md). Verify the selected host on each resume. Preserve the original record below as a dated observation.
+
+| Capability | Observed in private Linux cloud |
+| --- | --- |
+| Apple portable code | x86_64 Linux, Swift 6.4.4 in the existing toolchain, Swift Clang 21, GCC 14.2, Python 3.12.14, plutil, Git 2.56.1, gh 2.46.0 and FFmpeg/ffprobe 7.1.5. Root [resolution](../Package.resolved) pins swift-crypto 4.5.2 and swift-asn1 1.8.1. Use an authorized SwiftPM cache and forced resolution. |
+| Apple native | No xcodebuild, xcrun, simctl, Apple SDK, Xcode MCP, Instruments or attached Apple hardware. Parsing, sanitizers and synthetic replays are available. |
+| Windows | Cached .NET SDK 10.0.405 and x64 Windows reference packs outside the default PATH. [Cross-build](cloud/WINDOWS_REVIEW.md) and headless tests work. No Windows Desktop Runtime, DPAPI or physical player. |
+| Android | JDK 21, cached [pinned inputs](../apps/android/tools/cloud.lock) and JNI toolchain. [Two launch studies](cloud/ANDROID_REVIEW.md) use Robolectric API 35. No installed target device, system Gradle or sdkmanager on PATH. |
+| Connectors | Existing GitHub repository read access, private Drive recovery and Library handoff. Use current public provider documentation for capability review. No authorized live Plex connection. A design helper or browser does not provide a native SDK. |
+| Skills and workers | [Five authored skills](../skills.md) checked offline. The curated repository contains no active `.codex` role pack. Use actual host capacity, observed here as the lead plus three concurrent workers, and rotate independent tasks. |
+
+Run `swift --version`, `clang --version`, `gcc --version`, `python3 --version` and `python3 -B scripts/bootstrap_skills.py --check-project` before a portable wave. Keep the full historical failure counts in private evidence. Missing packages or permission to a provider must not trigger an unreviewed install, sign-in or paid fallback.
+
+### Native acceptance on a suitable authorized cloud host
+
+Check `xcodebuild -version`, `xcodebuild -showsdks` and `xcrun simctl list devices available` first. Set `REVAMPED_SIMULATOR_ID` explicitly to the selected installed runtime's device. Never rely on a prior machine's default. Run `scripts/build-ios.sh build` and `scripts/build-ios.sh test` on the provisional scheme and `scripts/build_macos.sh Provisional27` for the ARM Mac. Check that the UI tests actually executed. Keep distribution signing, 27.2 qualification, audio hardware, Lock Screen, VoiceOver and CarPlay entitlement and vehicle tests separate. See [acceptance](ACCEPTANCE.md).
+
+## Historical Mac host · September 2026
+
 Observed locally on **2026-09-27**. This is environment evidence, not a claim that app code has been compiled or tested.
 
 | Item | Observed value |

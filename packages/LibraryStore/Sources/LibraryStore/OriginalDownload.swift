@@ -1,5 +1,10 @@
+#if canImport(AVFoundation)
 import AVFoundation
+#endif
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 import PlexKit
 import RevAMPedDomain
 
@@ -56,7 +61,7 @@ extension LibraryStore {
         guard maximumBytes > 0, minimumFreeBytes >= 0,
               part.size == nil || (part.size! > 0 && part.size! <= maximumBytes) else { throw LibraryStoreError.transferTooLarge }
         try checkDownloadCollection(track: track, retentionID: retentionID)
-        let capacity = try root.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage
+        let capacity = try ManagedOriginalEnvironment.capacity(at: root)
         let reservation = part.size ?? maximumBytes
         guard let capacity, capacity >= minimumFreeBytes, reservation <= capacity - minimumFreeBytes else {
             throw LibraryStoreError.insufficientSpace
@@ -120,7 +125,9 @@ extension LibraryStore {
         minimumFreeBytes: Int64 = 2_147_483_648,
         progress: (@Sendable (Int64, Int64?) -> Void)? = nil
     ) async throws -> OfflineTrack {
-        try await downloadOriginal(track: track, part: part, request: request, retentionID: retentionID,
+        try Self.checkDownloadCancellation()
+        try PlexOriginalAcquisition.validateTransferRequest(request)
+        return try await downloadOriginal(track: track, part: part, request: request, retentionID: retentionID,
             wifiOnly: wifiOnly, maximumBytes: maximumBytes, minimumFreeBytes: minimumFreeBytes,
             progress: progress, transfer: Self.transferOriginal, metadataInspector: Self.inspectManagedOriginalMetadata)
     }
@@ -137,27 +144,32 @@ extension LibraryStore {
         try Self.validateMetadata(track)
         guard track.parts.contains(part), !retentionID.isEmpty else { throw LibraryStoreError.invalidScope }
         guard !activeDownloads.contains(track.id) else { throw LibraryStoreError.downloadInProgress }
+        guard request.isCurrent else { throw MusicError.cancelled }
         guard request.url.scheme?.lowercased() == "https", request.url.host != nil,
               request.url.user == nil, request.url.password == nil, request.url.fragment == nil,
               request.url.path == URLComponents(string: part.path)?.path else { throw MusicError.unsafeURL }
         guard maximumBytes > 0, minimumFreeBytes >= 0,
               part.size == nil || (part.size! > 0 && part.size! <= maximumBytes) else { throw LibraryStoreError.transferTooLarge }
         if let index = manifest.artifacts.firstIndex(where: {
-            $0.item.id == track.id && !$0.retentionIDs.isEmpty && $0.sourcePartID == part.id && $0.sourceSize == part.size && $0.sourcePath == part.path
+            guard $0.item.id == track.id, !$0.retentionIDs.isEmpty,
+                  let stored = $0.selectedOriginal?.parts.first else { return false }
+            return stored.id.utf8.elementsEqual(part.id.utf8) && stored.path.utf8.elementsEqual(part.path.utf8)
+                && stored.size == part.size && stored.mediaVersionID == part.mediaVersionID
         }), (try? verifiedURL(manifest.artifacts[index])) != nil {
             try checkDownloadCollection(track: track, retentionID: retentionID)
             var next = manifest
             retireAbandonedDownloadJobs(in: &next, trackID: track.id)
             next.artifacts[index].retentionIDs.insert(retentionID)
-            let item = next.artifacts[index].item
+            guard let item = next.artifacts[index].selectedItem else { throw LibraryStoreError.invalidManifest }
             next.jobs.append(DownloadJob(id: UUID(), track: track, retentionID: retentionID, state: .ready,
                 bytesReceived: 0, expectedBytes: part.size, createdAt: .now,
                 completedArtifactID: item.artifactID, completionKind: .reused))
             try Self.checkDownloadCancellation()
+            guard request.isCurrent else { throw MusicError.cancelled }
             try commit(next)
             return item
         }
-        let capacity = try root.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage
+        let capacity = try ManagedOriginalEnvironment.capacity(at: root)
         let reservation = part.size ?? maximumBytes
         guard let capacity, capacity >= minimumFreeBytes, reservation <= capacity - minimumFreeBytes else {
             throw LibraryStoreError.insufficientSpace
@@ -177,12 +189,15 @@ extension LibraryStore {
             let (temporary, response) = try await transfer(request, wifiOnly, maximumBytes, progress)
             temporaryFile = temporary
             defer { try? FileManager.default.removeItem(at: temporary) }
+            guard let response = response as? HTTPURLResponse, Self.sameOriginalRequestTarget(response.url, request.url) else {
+                throw LibraryStoreError.transferFailed
+            }
+            guard request.observeResponse(status: response.statusCode) else { throw MusicError.cancelled }
             try Self.checkDownloadCancellation()
-            guard let response = response as? HTTPURLResponse else { throw LibraryStoreError.transferFailed }
-            guard response.statusCode == 200, Self.sameOriginalRequestTarget(response.url, request.url),
+            guard response.statusCode == 200,
                   response.value(forHTTPHeaderField: "Content-Range") == nil,
                   response.value(forHTTPHeaderField: "Content-Encoding").map({ $0.lowercased() == "identity" }) ?? true else {
-                if response.statusCode == 401 { throw MusicError.authenticationRequired }
+                if response.statusCode == 401 || response.statusCode == 498 { throw MusicError.authenticationRequired }
                 if response.statusCode == 403 { throw MusicError.forbidden }
                 throw LibraryStoreError.transferFailed
             }
@@ -194,7 +209,7 @@ extension LibraryStore {
             try Self.checkDownloadCancellation()
             try updateJob(job.id, state: .verifying, bytes: count, expected: job)
             return try await importOriginalFile(temporary, track: track, part: part, retentionID: retentionID,
-                completionJobID: job.id, metadataInspector: metadataInspector)
+                completionJobID: job.id, requestIsCurrent: { request.isCurrent }, metadataInspector: metadataInspector)
         } catch {
             if let temporaryFile { try? FileManager.default.removeItem(at: temporaryFile) }
             let cancelled = (error as? LibraryStoreError) != .transferTooLarge && Self.isDownloadCancellation(error)
@@ -267,6 +282,7 @@ extension LibraryStore {
                             beforeCoordinatedCopy: (@Sendable () async throws -> Void)? = nil,
                             completionJobID: UUID? = nil,
                             expectedRetentionGeneration: Int? = nil,
+                            requestIsCurrent: @Sendable () -> Bool = { true },
                             expectedContent: VerifiedOriginalContentID? = nil,
                             verifiedCompletion: PlexVerifiedOriginalDownload? = nil,
                             validateProtectedEnrollment: (@Sendable () async throws -> Void)? = nil,
@@ -276,7 +292,9 @@ extension LibraryStore {
         let retentionKey = Self.scopeKey([track.id.account, retentionID])
         let retentionGeneration = expectedRetentionGeneration ?? retentionGenerations[retentionKey, default: 0]
         guard retentionGenerations[retentionKey, default: 0] == retentionGeneration else { throw MusicError.cancelled }
-        guard source.isFileURL, track.parts.contains(part), !retentionID.isEmpty else { throw LibraryStoreError.invalidScope }
+        guard source.isFileURL, !retentionID.isEmpty, let selected = track.selectingOriginal(part) else {
+            throw LibraryStoreError.invalidScope
+        }
         let values = try source.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey, .isSymbolicLinkKey])
         guard values.isRegularFile == true, values.isSymbolicLink != true else { throw LibraryStoreError.corruptFile }
         let bytes = Int64(values.fileSize ?? 0)
@@ -309,7 +327,11 @@ extension LibraryStore {
             try await validateProtectedEnrollment?()
             // Metadata loading suspends the actor. Do not publish an original whose
             // size, path, source SHA or contents changed during that inspection.
+            let scope = PlexLibraryScope(account: track.id.account, server: track.id.server, library: track.id.library)
+            let possible = track.parts.count == 1 && !part.id.isEmpty && !part.path.isEmpty
+                ? await inspectExistingOriginal(for: copied, in: .plex(scope), control: control) : nil
             try await copied.validate(control: control)
+            let shared = currentExistingOriginal(possible)
             // No further suspension follows the final copied-byte scan. The synchronous
             // completion fence rechecks current enrollment through the actual commit.
             try Self.checkDownloadCancellation()
@@ -317,7 +339,7 @@ extension LibraryStore {
             try checkDownloadCollection(track: track, retentionID: retentionID)
             let hash = copied.sha256
             let verifiedDate = copied.modificationDate
-            let item = OfflineTrack(artifactID: id, track: track, bytes: copied.bytes, quality: .original, storedAudioQuality: storedQuality, addedAt: .now)
+            let item = OfflineTrack(artifactID: id, track: selected, bytes: copied.bytes, quality: .original, storedAudioQuality: storedQuality, addedAt: .now)
             // Actor reentrancy during AVFoundation inspection is safe: merge against current state.
             let previous = manifest.artifacts.filter { $0.item.id == track.id && !$0.retentionIDs.isEmpty }
             var retention = previous.reduce(into: Set([retentionID])) { $0.formUnion($1.retentionIDs) }
@@ -326,8 +348,9 @@ extension LibraryStore {
             }
             var next = manifest
             for index in next.artifacts.indices where next.artifacts[index].item.id == track.id { next.artifacts[index].retentionIDs = [] }
-            next.artifacts.append(.init(item: item, filename: filename, sha256: hash, sourcePartID: part.id,
-                                       sourceSize: part.size, sourcePath: part.path, verifiedModificationDate: verifiedDate, retentionIDs: retention))
+            next.artifacts.append(.init(item: item, filename: shared?.filename ?? filename, sharedAssetID: shared?.fileID,
+                                       sha256: hash, sourcePartID: part.id, sourceSize: part.size, sourcePath: part.path,
+                                       verifiedModificationDate: shared == nil ? verifiedDate : nil, retentionIDs: retention))
             if let completionJobID {
                 guard let index = next.jobs.firstIndex(where: { $0.id == completionJobID }),
                       next.jobs[index].track == track, next.jobs[index].retentionID == retentionID,
@@ -340,8 +363,10 @@ extension LibraryStore {
                 next.jobs[index].completionKind = .downloaded
             }
             try Self.checkDownloadCancellation()
+            guard requestIsCurrent() else { throw MusicError.cancelled }
             if let verifiedCompletion { try verifiedCompletion.withCurrentEnrollment { try commit(next) } }
             else { try commit(next) }
+            if shared != nil { discardManagedOriginal(copied) }
             try? collectUnretained()
             return item
         } catch {
@@ -356,6 +381,7 @@ extension LibraryStore {
     }
 
     @concurrent static func inspectManagedOriginalMetadata(_ url: URL) async throws -> AudioQuality {
+        #if canImport(AVFoundation)
         let asset = AVURLAsset(url: url)
         let audioTracks = try await asset.loadTracks(withMediaType: .audio)
         guard try await asset.load(.isPlayable), let audioTrack = audioTracks.first else { throw LibraryStoreError.unplayable }
@@ -371,6 +397,9 @@ extension LibraryStore {
             quality.bitDepth = stream.mBitsPerChannel > 0 ? Int(stream.mBitsPerChannel) : nil
         }
         return quality
+        #else
+        return try await PortableWaveInspector().inspect(url, control: ManagedOriginalControl()).sourceFormat
+        #endif
     }
 
     func updateJob(_ id: UUID, state: DownloadState, bytes: Int64? = nil, message: String? = nil,

@@ -1,9 +1,21 @@
+#if canImport(AudioToolbox)
 import AudioToolbox
+#endif
+#if canImport(AVFoundation)
 import AVFoundation
+#endif
+#if canImport(CoreMedia)
 import CoreMedia
+#endif
+#if canImport(CryptoKit)
 import CryptoKit
+#else
+import Crypto
+#endif
 import Foundation
+#if canImport(ImageIO)
 import ImageIO
+#endif
 import RevAMPedDomain
 
 struct LocalMusicInspectionResult: Sendable {
@@ -20,6 +32,7 @@ protocol LocalMusicInspecting: Sendable {
     func embedded(_ url: URL, control: ManagedOriginalControl) async throws -> (artwork: Data?, lyrics: String?)
 }
 
+#if canImport(AVFoundation)
 /// AVFoundation objects stay on this worker. No output device or playback driver is created.
 struct NativeLocalMusicInspector: LocalMusicInspecting {
     @concurrent func inspect(_ url: URL, control: ManagedOriginalControl) async throws -> LocalMusicInspectionResult {
@@ -139,6 +152,10 @@ struct NativeLocalMusicInspector: LocalMusicInspecting {
             case .iTunesMetadataTrackNumber, .id3MetadataTrackNumber: metadata.trackNumber = metadata.trackNumber ?? Self.number(text)
             case .iTunesMetadataDiscNumber, .id3MetadataPartOfASet: metadata.discNumber = metadata.discNumber ?? Self.number(text)
             case .iTunesMetadataReleaseDate, .id3MetadataYear: metadata.year = metadata.year ?? Int(text.prefix(4))
+            case .iTunesMetadataContentRating:
+                if let advisory = ContentAdvisory(declaredText: text), metadata.advisory != .explicit {
+                    metadata.advisory = advisory
+                }
             case .iTunesMetadataUserGenre, .id3MetadataContentType: if !metadata.genres.contains(text) { metadata.genres.append(text) }
             default: break
             }
@@ -173,3 +190,4 @@ struct NativeLocalMusicInspector: LocalMusicInspecting {
         String(bytes: [UInt8((value >> 24) & 255), UInt8((value >> 16) & 255), UInt8((value >> 8) & 255), UInt8(value & 255)], encoding: .ascii)?.trimmingCharacters(in: .whitespaces)
     }
 }
+#endif

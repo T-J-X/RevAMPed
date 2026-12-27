@@ -58,7 +58,7 @@ struct MacNextTrackIntent: AppIntent {
         }
         // All validation precedes the occurrence-fenced command; no prompting
         // or restartPerform operation follows a queue change.
-        try await model.intentNext(expectedCurrentEntryID: currentEntryID)
+        try await model.intentNext(expectedCurrentEntryID: currentEntryID, stamp: model.personalQueueStamp)
         return .result(dialog: "Next track requested in RevAMPed.")
     }
 }

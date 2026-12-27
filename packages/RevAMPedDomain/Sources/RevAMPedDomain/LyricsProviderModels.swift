@@ -1,4 +1,8 @@
+#if os(Linux)
+import Crypto
+#else
 import CryptoKit
+#endif
 import Foundation
 
 /// Musical metadata explicitly supplied by the authorized recording authority, never display fallbacks.

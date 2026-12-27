@@ -1,5 +1,9 @@
 import Foundation
+#if canImport(CryptoKit)
 import CryptoKit
+#else
+import Crypto
+#endif
 import LibraryStore
 import PlaybackKit
 import RevAMPedDomain
@@ -199,30 +203,39 @@ struct BridgeChecks {
             authorizationAccountID: nil, deviceLibraryID: library, devicePlaylistSessionID: UUID(),
             collectionSessionID: UUID(), systemPlaybackSessionID: UUID())
         var fence = MusicIntentCommandFence()
-        let named = fence.admit(.namedTrack("song"), context: context, snapshot: queue, isShuffled: false, eligible: true)!
+        let revision = UUID()
+        let named = fence.admit(.namedTrack("song"), context: context, snapshot: queue, queueRevisionID: revision, isShuffled: false, eligible: true)!
         try check(named.queueEntries == entries && named.currentID == entries[0].id && named.context == context,
                   "claim captures occurrence identities and actual source lifetimes")
-        let denied = fence.admit(.select(UUID()), context: context, snapshot: queue, isShuffled: false, eligible: false)
+        try check(named.matchesQueue(revision: revision, entries: entries, currentID: entries[0].id, isShuffled: false),
+                  "unchanged queue revision permits the original command")
+        try check(!named.matchesQueue(revision: UUID(), entries: entries, currentID: entries[0].id, isShuffled: false),
+                  "next then previous cannot revive a stale command")
+        try check(!named.matchesQueue(revision: revision, entries: entries, currentID: entries[1].id, isShuffled: false)
+                  && !named.matchesQueue(revision: revision, entries: entries, currentID: entries[0].id, isShuffled: true)
+                  && !named.matchesQueue(revision: revision, entries: entries.reversed(), currentID: entries[0].id, isShuffled: false),
+                  "selected occurrence, shuffle and duplicate-song order must still match")
+        let denied = fence.admit(.select(UUID()), context: context, snapshot: queue, queueRevisionID: revision, isShuffled: false, eligible: false)
         try check(denied == nil && fence.isCurrent(named), "denied action retains valid pending claim")
         for rejected in [MusicUserCommand.seek(.nan), .seek(.infinity), .remove([]), .play(trackIDs: [], startingAtIndex: 0)] {
-            guard fence.admit(rejected, context: context, snapshot: queue, isShuffled: false, eligible: false) == nil,
+            guard fence.admit(rejected, context: context, snapshot: queue, queueRevisionID: revision, isShuffled: false, eligible: false) == nil,
                   fence.isCurrent(named) else { throw CheckFailure(message: "Denied command retired current claim") }
         }
         try check(true, "denied nonfinite empty and unknown actions retain claim; model eligibility is outside CPU scope")
         try check(!fence.didDispatch(named), "equal queue state does not prove child dispatch")
-        let sameValue = fence.admit(.shuffle(false), context: context, snapshot: queue, isShuffled: false, eligible: true)!
+        let sameValue = fence.admit(.shuffle(false), context: context, snapshot: queue, queueRevisionID: revision, isShuffled: false, eligible: true)!
         try check(sameValue.id != named.id && !fence.isCurrent(named), "accepted same-value command retires older named work")
-        let back = fence.admit(.namedTrack("song"), context: context, snapshot: queue, isShuffled: false, eligible: true)!
+        let back = fence.admit(.namedTrack("song"), context: context, snapshot: queue, queueRevisionID: revision, isShuffled: false, eligible: true)!
         try check(back.id != named.id && !fence.recordDispatch(named), "ABA command and matching snapshot do not revive old claim")
         try check(!fence.retire(ifCurrent: named) && fence.isCurrent(back), "old cancellation cannot retire newer claim")
         try check(fence.recordDispatch(back) && fence.didDispatch(back), "only positive dispatch receipt marks current child dispatched")
-        let idempotent = fence.admit(.resume, context: context, snapshot: queue, isShuffled: false, eligible: true)!
+        let idempotent = fence.admit(.resume, context: context, snapshot: queue, queueRevisionID: revision, isShuffled: false, eligible: true)!
         try check(!fence.didDispatch(back) && fence.isCurrent(idempotent), "accepted idempotent resume retires older receipt")
         let original = idempotent
         let gate = SuspensionGate()
         let suspended = Task { @MainActor in await gate.suspend(); return original }
         await gate.waitForArrival()
-        let newer = fence.admit(.pause, context: context, snapshot: queue, isShuffled: false, eligible: true)!
+        let newer = fence.admit(.pause, context: context, snapshot: queue, queueRevisionID: revision, isShuffled: false, eligible: true)!
         gate.resume()
         let resumed = await suspended.value
         try check(resumed == original && !fence.recordDispatch(resumed) && fence.isCurrent(newer),
@@ -479,7 +492,8 @@ struct BridgeChecks {
             offlineTracks: { state.offline }, playlists: { [] },
             playTrack: { state.commands.append($0) }, playPlaylist: { _ in },
             pause: { state.commands.append("pause") }, resume: { state.commands.append("resume") },
-            next: { state.commands.append("next") }, openDownloads: { state.commands.append("downloads") }
+            next: { state.commands.append("next") }, openDownloads: { state.commands.append("downloads") },
+            playDownloadedTrack: { state.commands.append("downloaded-only:" + $0) }
         ))
         do {
             try await bridge.resume()
@@ -493,6 +507,7 @@ struct BridgeChecks {
         } catch IntegrationError.contentUnavailable {}
         state.offline = state.currentTracks
         try await bridge.playTrack(id: state.currentTracks[0].id, offlineOnly: true)
+        precondition(state.commands.last == "downloaded-only:" + state.currentTracks[0].id)
         state.queue = true
         try await bridge.pause()
         try await bridge.resume()

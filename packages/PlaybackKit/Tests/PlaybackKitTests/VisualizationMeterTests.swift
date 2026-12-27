@@ -1,6 +1,10 @@
 import AudioDSP
+#if canImport(AudioToolbox)
 import AudioToolbox
+#endif
+#if canImport(AVFoundation)
 import AVFoundation
+#endif
 import Foundation
 import Testing
 @testable import PlaybackKit
@@ -160,6 +164,7 @@ struct VisualizationMeterTests {
         #expect(levels.peak == 1e300)
     }
 
+    #if canImport(AVFoundation)
     @Test @MainActor func publicTapStartsDisabledWithEmptyLevels() throws {
         let tap = try EqualizerTap()
         #expect(tap.visualizationLevels == .unavailable)
@@ -214,6 +219,8 @@ struct VisualizationMeterTests {
         #expect(tap.visualizationLevels == .unavailable)
         print("Native PCM meter: RMS \(levels.rms); sample peak \(levels.peak); \(levels.sampleRate ?? 0) Hz; \(levels.channelCount) channels. Player muted; this is pre-output PCM.")
     }
+
+    #endif
 
     private func prepare(_ state: OpaquePointer, sampleRate: Double = 48_000, channels: UInt32 = 1) throws {
         var format = AudioStreamBasicDescription(mSampleRate: sampleRate, mFormatID: kAudioFormatLinearPCM,

@@ -179,17 +179,26 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     action = parser.add_mutually_exclusive_group()
     action.add_argument("--check", action="store_true", help="Offline integrity check only; make no changes")
+    action.add_argument("--check-project", action="store_true",
+                        help="Check the five project-authored skill trees offline without restoring mirrors")
     action.add_argument("--refresh-lock", action="store_true", help="Explicitly update only authored skill hashes")
     args = parser.parse_args()
     try:
         manifest = load_lock()
-        if args.refresh_lock:
+        entries = manifest["skills"]
+        if args.check_project:
+            entries = [entry for entry in entries if entry["source_type"] == "project-authored"]
+            if {entry["directory"] for entry in entries} != PROJECT_SKILLS:
+                raise ValueError("Project skill list and provenance must match the authored set")
+            if any((SKILLS / entry["directory"]).is_symlink() for entry in entries):
+                raise ValueError("Project skills must be local directories")
+        elif args.refresh_lock:
             refresh_project_lock(manifest)
         elif not args.check:
             for entry in manifest["skills"]:
                 if not (SKILLS / entry["directory"]).exists():
                     restore(entry)
-        problems = [problem for entry in manifest["skills"] for problem in inspect_skill(entry)]
+        problems = [problem for entry in entries for problem in inspect_skill(entry)]
         registered = {entry["directory"] for entry in manifest["skills"]}
         if SKILLS.exists():
             problems.extend(f"Unregistered skill: {path.name} (review provenance before locking it)"
@@ -199,7 +208,10 @@ def main() -> int:
             print("\n".join(problems), file=sys.stderr)
             print("Existing/edited skill trees were not overwritten.", file=sys.stderr)
             return 1
-        print(f"OK: {len(manifest['skills'])} skill trees match the lock (offline verification).")
+        if args.check_project:
+            print(f"OK: {len(entries)} project-authored skill trees match the lock (offline verification).")
+        else:
+            print(f"OK: {len(manifest['skills'])} skill trees match the lock (offline verification).")
         return 0
     except (OSError, ValueError, KeyError, zipfile.BadZipFile) as error:
         print(f"Skill bootstrap failed: {error}", file=sys.stderr)

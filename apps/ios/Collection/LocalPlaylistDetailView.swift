@@ -6,7 +6,7 @@ import RevAMPedDomain
 struct LocalPlaylistDetailView: View {
     let model: LocalCollectionModel
     let playlistID: UUID
-    let play: @MainActor ([Track], Int) async -> Void
+    let play: @MainActor ([Track], Int) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var selection: Set<String> = []
     @State private var editMode = EditMode.inactive
@@ -30,7 +30,7 @@ struct LocalPlaylistDetailView: View {
                         PlaylistOccurrenceRow(entry: entry, position: model.playlistPositions[playlistID]?[entry.id] ?? 0, isEditing: editMode.isEditing) {
                             guard let current = model.playlist(playlistID),
                                   let index = current.entries.firstIndex(where: { $0.id == entry.id }) else { return }
-                            Task { await play(current.entries.map(\.track), index) }
+                            play(current.entries.map(\.track), index)
                         }
                         .tag(entry.id)
                         .contextMenu {
@@ -140,7 +140,7 @@ struct LocalPlaylistDetailView: View {
 
 private struct LocalPlaylistHeader: View {
     let playlist: LocalPlaylist
-    let play: @MainActor ([Track], Int) async -> Void
+    let play: @MainActor ([Track], Int) -> Void
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             CollectionGlyph(symbol: "music.note.list", color: Prism.orchid)
@@ -149,7 +149,7 @@ private struct LocalPlaylistHeader: View {
                 .font(.subheadline).foregroundStyle(.secondary)
             Text("Not synced to Plex").font(.caption).foregroundStyle(.secondary)
             Button("Play playlist", systemImage: "play.fill") {
-                Task { await play(playlist.entries.map(\.track), 0) }
+                play(playlist.entries.map(\.track), 0)
             }
             .buttonStyle(.glassProminent).controlSize(.large).tint(Prism.orchid)
             .disabled(playlist.entries.isEmpty)
@@ -159,6 +159,7 @@ private struct LocalPlaylistHeader: View {
 }
 
 private struct PlaylistOccurrenceRow: View {
+    var labels = SongLabelSettings()
     let entry: PlaylistEntry
     let position: Int
     let isEditing: Bool
@@ -179,7 +180,8 @@ private struct PlaylistOccurrenceRow: View {
                     .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Play track \(position + 1): \(entry.track.title), \(entry.track.artist)")
+                .accessibilityLabel("Play track \(position + 1), \(entry.track.title), \(entry.track.artist)")
+                .accessibilityValue(Text(verbatim: labels.line(for: entry.track).spoken))
             }
         }
     }

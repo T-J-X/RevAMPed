@@ -3,122 +3,177 @@ import DesignSystem
 import RevAMPedDomain
 import UniformTypeIdentifiers
 
-struct LibraryDestination: View {
+/// All five destinations stay available before a library is chosen or while it is locked.
+struct MusicStartView: View {
+    @Environment(MusicWindow.self) private var musicWindow
     let model: AppModel
+    let destination: MusicDestination
+    let openServices: () -> Void
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.horizontalSizeClass) private var sizeClass
 
     var body: some View {
-        if model.isUsingDeviceLibrary || model.isLoadingDeviceLibrary {
-            DeviceLibraryDestination(model: model)
-        } else if model.accountID == nil {
-            LibraryStartView(model: model)
-        } else if model.selectedLibrary == nil {
-            SourceSelectionView(model: model)
-                .toolbar { DeviceLibrarySourceAction(model: model) }
-        } else {
-            CollectionBrowser(model: model, tracks: model.tracks, offline: false)
-                .toolbar { DeviceLibrarySourceAction(model: model) }
-        }
-    }
-}
-
-private struct LibraryStartView: View {
-    let model: AppModel
-
-    var body: some View {
+        let context = model.libraryPresentationID
+        let wide = sizeClass == .regular && !dynamicTypeSize.isAccessibilitySize
+        let layout = wide
+            ? AnyLayout(HStackLayout(alignment: .center, spacing: 32))
+            : AnyLayout(VStackLayout(alignment: .leading, spacing: 24))
         ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
-                Image(systemName: "music.note.house")
-                    .font(.system(size: 64, weight: .semibold))
-                    .foregroundStyle(Prism.azure)
-                    .padding(.top, 24)
-                    .accessibilityHidden(true)
-                Text("Bring your music.")
-                    .font(.system(.largeTitle, design: .rounded, weight: .bold))
-                    .accessibilityAddTraits(.isHeader)
-                Text("Choose files to build a library on this device, or connect to your Plex collection.")
-                    .font(.title3).foregroundStyle(Prism.secondaryText)
-                    .fixedSize(horizontal: false, vertical: true)
-                if model.isUsingDeviceLibrary {
-                    Label("On this device · selected", systemImage: "checkmark.circle.fill")
-                        .font(.headline).foregroundStyle(Prism.azure)
-                } else {
-                    Button("On this device", systemImage: "iphone") {
-                        Task { await model.selectDeviceLibrary() }
+            layout {
+                StarterSleeve(destination: destination)
+                    .frame(maxWidth: wide ? 210 : 260, alignment: .leading)
+                VStack(alignment: .leading, spacing: 16) {
+                    Text(headline)
+                        .font(.title.bold())
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityAddTraits(.isHeader)
+                        .accessibilityIdentifier("music.start.\(destination.rawValue)")
+                    Text(message)
+                        .foregroundStyle(Prism.secondaryText)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let error = model.musicImportError {
+                        StatusMessage(title: error)
                     }
-                    .buttonStyle(.glassProminent).controlSize(.large)
-                    .disabled(model.isLoadingDeviceLibrary)
-                    .accessibilityIdentifier("library.device.select")
+                    if model.isLoading && model.accountID != nil {
+                        ProgressView("Looking for your music…")
+                    }
+                    GlassEffectContainer(spacing: 8) {
+                        VStack(alignment: .leading, spacing: 12) {
+                            if model.isUsingDeviceLibrary {
+                                Button("Open Library", systemImage: "square.stack") {
+                                    musicWindow.show(.library)
+                                }
+                                .buttonStyle(.glassProminent)
+                                .accessibilityIdentifier("offline.device.library")
+                            } else if !model.offlineTracks.isEmpty && model.canUseSelectedLibrary {
+                                Button("Open Downloads", systemImage: "arrow.down.circle") {
+                                    musicWindow.show(.downloads)
+                                }
+                                .buttonStyle(.glassProminent)
+                            } else {
+                                Button("Open device library", systemImage: "internaldrive") {
+                                    let onOpen = musicWindow.afterDeviceSelection()
+                                    Task {
+                                        guard context == model.libraryPresentationID else { return }
+                                        await model.selectDeviceLibrary(onOpen: onOpen)
+                                    }
+                                }
+                                .buttonStyle(.glassProminent)
+                                .accessibilityIdentifier("library.device.select")
+                                Text("In Library, choose Add Music to import songs from Files.")
+                                    .font(.footnote)
+                                    .foregroundStyle(Prism.secondaryText)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            OpenServicesButton(action: openServices)
+                        }
+                        .controlSize(.large)
+                    }
                 }
-                Text("Imported originals are copied into RevAMPed. Your source files stay unchanged.")
-                    .font(.footnote).foregroundStyle(Prism.secondaryText)
-                    .fixedSize(horizontal: false, vertical: true)
-                NavigationLink {
-                    ConnectView(model: model)
-                } label: {
-                    Label("Connect with Plex", systemImage: "server.rack")
-                }
-                .buttonStyle(.glass).controlSize(.large)
-                if let error = model.error { StatusMessage(title: error) }
-                if let error = model.musicImportError { StatusMessage(title: error) }
+                .frame(maxWidth: 460, alignment: .leading)
             }
-            .frame(maxWidth: 560, alignment: .leading)
+            .frame(maxWidth: 720, alignment: .leading)
             .padding(24)
             .frame(maxWidth: .infinity)
         }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("library.sources")
     }
-}
 
-private struct DeviceLibrarySourceAction: ToolbarContent {
-    let model: AppModel
+    private var headline: LocalizedStringKey {
+        let returning = model.requiresProfileSelection || model.authorizationAccountID != nil || model.accountID != nil
+        return switch destination {
+        case .listen: returning ? "Continue listening" : "Welcome to RevAMPed"
+        case .library: returning ? "Open your library" : "Build your library"
+        case .playlists: returning ? "Open your playlists" : "Make your first playlist"
+        case .downloads: "Listen offline"
+        case .search: "Find your music"
+        }
+    }
 
-    var body: some ToolbarContent {
-        if !model.isDesignStudy {
-            ToolbarItem(placement: .topBarLeading) {
-                Button("On this device", systemImage: "iphone") {
-                    Task { await model.selectDeviceLibrary() }
-                }
-                .disabled(model.isLoadingDeviceLibrary)
-                .accessibilityIdentifier("library.device.select")
-            }
+    private var message: LocalizedStringKey {
+        if model.isUsingDeviceLibrary {
+            return "Imported songs already play offline in Library. Music saved from a connected service appears here separately."
+        }
+        if model.requiresProfileSelection || model.authorizationAccountID != nil || model.isConnecting || model.accountID != nil {
+            return "Continue in Connected Services to open your library. You can also listen to music on this device."
+        }
+        switch destination {
+        case .listen: return "Start with music from Files or bring in a library from a connected service."
+        case .library: return "Choose music from Files to keep a copy here. Your original files stay where they are."
+        case .playlists: return "Start with a library, then pick songs and arrange them in the order you like."
+        case .downloads: return "Add music from Files to listen offline. Your imports stay in Library."
+        case .search: return "Choose a library to search your songs, albums and artists."
         }
     }
 }
 
-private struct DeviceLibraryDestination: View {
+struct OpenServicesButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button("Connected Services", systemImage: "gearshape", action: action)
+            .buttonStyle(.glass)
+            .controlSize(.large)
+            .accessibilityHint("Opens Connected Services in Settings.")
+            .accessibilityIdentifier("music.start.services")
+    }
+}
+
+/// A compact Prism sleeve, never a fabricated artist, album or listening event.
+private struct StarterSleeve: View {
+    let destination: MusicDestination
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    var body: some View {
+        let edge: CGFloat = dynamicTypeSize.isAccessibilitySize ? 72 : 104
+        ZStack(alignment: .leading) {
+            if contrast != .increased && !reduceTransparency {
+                PrismRibbon()
+                    .frame(height: edge * 0.75)
+                    .padding(.horizontal, 16)
+            }
+            ZStack {
+                if destination == .listen {
+                    AppIconPreview(resourceName: PrismAppIconChoice.prismPulse.previewResourceName, bundle: .main)
+                } else {
+                    PrismArtworkField()
+                    Image(systemName: destination.symbol)
+                        .font(.system(size: edge * 0.38, weight: .semibold))
+                        .foregroundStyle(.white)
+                }
+            }
+            .frame(width: edge, height: edge)
+            .clipShape(.rect(cornerRadius: edge * 0.19))
+            .rotationEffect(.degrees(-5))
+            .padding(8)
+        }
+        .accessibilityHidden(true)
+        .allowsHitTesting(false)
+    }
+}
+
+struct LibraryDestination: View {
+    @Environment(MusicWindow.self) private var musicWindow
     let model: AppModel
 
     var body: some View {
-        if model.isLoadingDeviceLibrary {
-            ProgressView("Opening your device library…")
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .accessibilityIdentifier("library.device.loading")
-        } else if model.canUseSelectedLibrary {
-            CollectionBrowser(model: model, tracks: model.tracks, offline: false)
-                .toolbar {
-                    ToolbarItem(placement: .topBarLeading) {
-                        NavigationLink {
-                            LibraryStartView(model: model)
-                        } label: {
-                            Label("Library sources", systemImage: "square.stack")
-                        }
-                        .accessibilityIdentifier("library.device.sources")
-                    }
-                }
-        } else {
+        if model.isUsingDeviceLibrary && !model.canUseSelectedLibrary {
             ContentUnavailableView {
                 Label("Device library unavailable", systemImage: "externaldrive.badge.exclamationmark")
             } description: {
                 Text(model.musicImportError ?? model.error ?? "Choose this device library again to check its saved originals.")
             } actions: {
                 Button("Open device library", systemImage: "arrow.clockwise") {
-                    Task { await model.selectDeviceLibrary() }
+                    let onOpen = musicWindow.afterDeviceSelection()
+                    Task { await model.selectDeviceLibrary(onOpen: onOpen) }
                 }
                 .buttonStyle(.glass).controlSize(.large)
             }
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("library.device.unavailable")
+        } else {
+            CollectionBrowser(model: model, tracks: model.tracks, offline: false)
         }
     }
 }
@@ -127,12 +182,13 @@ struct CollectionBrowser: View {
     let model: AppModel
     let tracks: [Track]
     let offline: Bool
+    var openServices: (() -> Void)? = nil
     @State private var category = CollectionCategory.albums
     @State private var query = ""
     @State private var listLayout = false
     @State private var sorts: [CollectionCategory: LibraryBrowserSort] = [:]
     @State private var snapshot: LibraryBrowserSnapshot?
-    @State private var downloadedIDs: Set<MediaID> = []
+    @State private var searchIndex = MusicSearchIndex()
     @State private var showsImportActivity = false
     @State private var trackFilter = LibraryTrackFilter.all
     @State private var preparedFavourites: LibraryFavouritesProjectionCache?
@@ -164,7 +220,9 @@ struct CollectionBrowser: View {
                 } else {
                     LibrarySourceHeader(title: model.selectedLibrary?.title, server: model.selectedServer?.name, count: tracks.count)
                 }
-                if let error = model.error { StatusMessage(title: error) }
+                if let error = model.error ?? (offline ? nil : model.musicRefreshMessage), !tracks.isEmpty {
+                    StatusMessage(title: error)
+                }
                 Picker("Browse by", selection: $category) {
                     ForEach(CollectionCategory.allCases) { category in Text(category.rawValue).tag(category) }
                 }
@@ -193,7 +251,7 @@ struct CollectionBrowser: View {
                         ProgressView("Preparing favourites…")
                     }
                 } else if tracks.isEmpty {
-                    LibraryBrowserEmptyState(model: model, offline: offline)
+                    LibraryBrowserEmptyState(model: model, offline: offline, openServices: openServices)
                 } else if let snapshot, snapshot.input == input {
                     if favouritesOnly && snapshot.tracks.isEmpty && !canConfirmEmpty {
                         Text("Refresh to check favourites in this music.")
@@ -216,7 +274,7 @@ struct CollectionBrowser: View {
                                     .fixedSize(horizontal: false, vertical: true)
                             }
                         } else if category == .tracks {
-                            CollectionTrackList(model: model, tracks: snapshot.tracks, downloadedIDs: downloadedIDs, offline: offline)
+                            CollectionTrackList(model: model, tracks: snapshot.tracks, downloadedIDs: snapshot.downloadedIDs, offline: offline)
                         } else {
                             CollectionGrid(model: model, collections: snapshot.collections, listLayout: listLayout || dynamicTypeSize.isAccessibilitySize, offline: offline, category: category)
                         }
@@ -270,25 +328,30 @@ struct CollectionBrowser: View {
             preparedFavourites = LibraryFavouritesProjectionCache(input: projectionInput, projection: projection)
         }
         .task(id: input) {
-            let prepared = await LibraryBrowserIndex.prepare(input)
-            guard !Task.isCancelled, input == browserInput() else { return }
+            guard let prepared = await LibraryBrowserIndex.prepare(input, index: searchIndex),
+                  !Task.isCancelled, input == browserInput() else { return }
             snapshot = prepared
         }
         .task(id: read) {
             guard read.isActive, let context = read.context, admitsFavouritesRead(context, mountID: read.mountID), !Task.isCancelled else { return }
             await model.refreshFavourites(context: context)
         }
-        .task(id: model.offlineTracks) {
-            downloadedIDs = Set(model.offlineTracks.map(\.id))
+        .onChange(of: model.libraryPresentationID) { _, _ in
+            snapshot = nil
+            showsImportActivity = false
+            searchIndex = MusicSearchIndex()
         }
         .sheet(isPresented: $showsImportActivity) {
             if let library = model.deviceLibraryID {
                 DeviceImportActivityView(model: model, library: library, presentationID: model.libraryPresentationID)
             }
         }
-        .onChange(of: model.libraryPresentationID) { _, _ in showsImportActivity = false }
         .onAppear { favouritesMounted = true; renewFavouritesMount() }
-        .onDisappear { favouritesMounted = false; favouritesMountID = nil }
+        .onDisappear {
+            favouritesMounted = false
+            favouritesMountID = nil
+            searchIndex = MusicSearchIndex()
+        }
         .onChange(of: context) { _, _ in renewFavouritesMount() }
         .onChange(of: scenePhase) { _, _ in renewFavouritesMount() }
         .onChange(of: showsImportActivity) { _, _ in renewFavouritesMount() }
@@ -302,7 +365,10 @@ struct CollectionBrowser: View {
     private func browserInput() -> LibraryBrowserInput {
         let favourites = favouritesProjectionInput()
         let projection = preparedFavourites?.input == favourites ? preparedFavourites?.projection : nil
-        return LibraryBrowserInput(tracks: tracks, category: category, query: query.trimmingCharacters(in: .whitespacesAndNewlines),
+        return LibraryBrowserInput(tracks: tracks, scope: model.libraryPresentationID, account: model.accountID,
+                                   downloads: model.offlineTracks, library: model.deviceLibraryID,
+                                   records: model.isUsingDeviceLibrary ? model.localMusicRecords : [],
+                                   category: category, query: query.trimmingCharacters(in: .whitespacesAndNewlines),
                                    sort: sorts[category] ?? .nameAscending, filter: category == .tracks ? trackFilter : .all,
                                    favouritesContext: favourites.context, favouritesRevision: favourites.revision,
                                    favouritesProjection: projection)
@@ -492,6 +558,10 @@ private struct DeviceMusicImportAction: View {
             switch result {
             case .success(let urls):
                 guard !urls.isEmpty else { return }
+                guard urls.count <= LocalMusicImportPolicy.fileLimit else {
+                    acquisitionError = String(localized: "Choose up to \(LocalMusicImportPolicy.fileLimit) files at a time. Nothing was imported.")
+                    return
+                }
                 Task {
                     guard !Task.isCancelled,
                           openingSelection.accepts(library: model.deviceLibraryID, presentationID: model.libraryPresentationID, canImport: model.canImportMusic) else { return }
@@ -625,6 +695,7 @@ private struct DeviceImportOutcomeRow: View {
 }
 
 private struct DeviceMusicTrackRow: View {
+    var labels = SongLabelSettings()
     let model: AppModel
     let track: Track
     let record: LocalMusicRecord
@@ -652,9 +723,7 @@ private struct DeviceMusicTrackRow: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Text(track.artist).font(.subheadline).foregroundStyle(Prism.secondaryText)
-                if let codec = model.sourceQuality(for: track)?.codec {
-                    Text("Source: \(codec)").font(.caption).foregroundStyle(Prism.secondaryText)
-                }
+                if record.isPlayable { labels.line(for: track, inspected: record.sourceFormat) }
                 if record.titleOrigin == .filename {
                     Text("Title from filename").font(.caption).foregroundStyle(Prism.secondaryText)
                 }
@@ -708,8 +777,10 @@ private struct LibraryBrowserResultsHeader: View {
 }
 
 private struct LibraryBrowserEmptyState: View {
+    @Environment(MusicWindow.self) private var musicWindow
     let model: AppModel
     let offline: Bool
+    let openServices: (() -> Void)?
 
     var body: some View {
         if !offline && model.isUsingDeviceLibrary {
@@ -721,19 +792,29 @@ private struct LibraryBrowserEmptyState: View {
             ContentUnavailableView {
                 Label("Music that goes with you", systemImage: "arrow.down.circle")
             } description: {
-                Text("Download a song from its actions menu. Browse albums, artists and tracks here without a connection.")
+                if model.canRequestOfflineOriginals {
+                    Text("Download a song from its actions menu. Browse albums, artists and tracks here without a connection.")
+                } else if model.isDesignStudy {
+                    Text("This study uses sample tracks. Offline copies are unavailable.")
+                } else {
+                    Text("New Plex downloads are unavailable. Choose On this device in Connected Services, then use Add Music in Library.")
+                }
             } actions: {
-                Button("Browse library", systemImage: "square.stack") { model.requestedDestination = "library" }
-                    .buttonStyle(.glassProminent)
-                    .controlSize(.large)
+                if let openServices, !model.canRequestOfflineOriginals, !model.isDesignStudy {
+                    OpenServicesButton(action: openServices)
+                } else {
+                    Button("Browse library", systemImage: "square.stack") { musicWindow.show(.library) }
+                        .buttonStyle(.glassProminent)
+                        .controlSize(.large)
+                }
             }
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("offline.empty")
-        } else if model.error != nil {
+        } else if model.error != nil || model.musicRefreshMessage != nil {
             ContentUnavailableView("Music couldn’t be loaded", systemImage: "wifi.exclamationmark", description: Text("Try refreshing the selected library. Your downloaded music is available in Downloads."))
                 .accessibilityIdentifier("library.error.empty")
         } else {
-            ContentUnavailableView("Your library is empty", systemImage: "music.note", description: Text("Refresh to check for music, or choose another music library in Account and settings."))
+            ContentUnavailableView("Your library is empty", systemImage: "music.note", description: Text("Refresh to check for music, or choose another library in Settings → Connected Services."))
                 .accessibilityIdentifier("library.empty")
         }
     }
@@ -745,10 +826,14 @@ private struct LibraryBrowserRecovery: View {
 
     var body: some View {
         if !offline && !model.isUsingDeviceLibrary {
+            let context = model.libraryPresentationID
             VStack(alignment: .leading, spacing: 12) {
                 if model.hasMoreTracks {
                     Button {
-                        Task { await model.loadMore() }
+                        Task {
+                            guard context == model.libraryPresentationID else { return }
+                            await model.loadMore()
+                        }
                     } label: {
                         Label(model.isLoading ? "Loading more music…" : "Load more music", systemImage: "arrow.down")
                             .frame(maxWidth: .infinity, minHeight: 44)
@@ -757,8 +842,14 @@ private struct LibraryBrowserRecovery: View {
                     .disabled(model.isLoading)
                     .accessibilityIdentifier("library.loadmore")
                 }
-                if model.error != nil || (!model.isLoading && model.tracks.isEmpty) {
-                    Button("Refresh library", systemImage: "arrow.clockwise") { Task { await model.refresh() } }
+                if model.error != nil || model.musicRefreshMessage != nil || (!model.isLoading && model.tracks.isEmpty) {
+                    Button("Refresh library", systemImage: "arrow.clockwise") {
+                        Task {
+                            guard context == model.libraryPresentationID else { return }
+                            await model.refresh()
+                        }
+                    }
+                        .accessibilityIdentifier("library.retry")
                         .buttonStyle(.glass)
                         .controlSize(.large)
                         .disabled(model.isLoading)
@@ -865,6 +956,11 @@ private enum LibraryBrowserSort: String, CaseIterable, Identifiable, Sendable {
 
 private struct LibraryBrowserInput: Equatable, Sendable {
     let tracks: [Track]
+    let scope: UUID
+    let account: String?
+    let downloads: [Track]
+    let library: DeviceLibraryID?
+    let records: [LocalMusicRecord]
     let category: CollectionCategory
     let query: String
     let sort: LibraryBrowserSort
@@ -878,21 +974,39 @@ private struct LibraryBrowserSnapshot: Sendable {
     let input: LibraryBrowserInput
     let tracks: [Track]
     let collections: [TrackCollection]
+    let downloadedIDs: Set<MediaID>
 }
 
 private enum LibraryBrowserIndex {
-    @concurrent static func prepare(_ input: LibraryBrowserInput) async -> LibraryBrowserSnapshot {
+    @concurrent static func prepare(_ input: LibraryBrowserInput, index: MusicSearchIndex) async -> LibraryBrowserSnapshot? {
         let candidates = input.filter == .favourites
             ? input.tracks.filter { input.favouritesProjection?.memberTrackIDs.contains($0.id) == true }
             : input.tracks
-        let matches = await MusicCollectionIndex.matching(candidates, query: input.query)
+        let query = MusicSearchQuery(input.query)
+        var inspected: [MediaID: AudioQuality] = [:]
+        var displayTitles = Set<MediaID>()
+        if !query.isEmpty, let library = input.library {
+            for record in input.records where record.id.libraryID == library {
+                if Task.isCancelled { return nil }
+                inspected[record.id.mediaID] = record.sourceFormat
+                if record.metadata.title == nil { displayTitles.insert(record.id.mediaID) }
+            }
+        }
+        guard let matches = try? await index.matching(candidates, query: query, scope: input.scope, inspected: inspected,
+                                                     excludingDisplayTitles: displayTitles),
+              !Task.isCancelled else { return nil }
+        let saved = input.account.map {
+            MusicSearchLibrary.downloadedIDs(in: matches, retained: input.downloads, account: $0)
+        } ?? []
         let groups = await MusicCollectionIndex.collections(input.tracks, category: input.category)
+        guard !Task.isCancelled else { return nil }
         let matchingIDs = Set(matches.map(\.id))
         let collections = groups.compactMap { group -> TrackCollection? in
             guard input.query.isEmpty || group.tracks.contains(where: { matchingIDs.contains($0.id) }) else { return nil }
             return TrackCollection(id: group.id, title: group.title, subtitle: group.subtitle, tracks: ordered(group.tracks, category: input.category))
         }
-        return LibraryBrowserSnapshot(input: input, tracks: input.sort.sortedTracks(matches), collections: input.sort.sortedCollections(collections))
+        return LibraryBrowserSnapshot(input: input, tracks: input.sort.sortedTracks(matches),
+                                      collections: input.sort.sortedCollections(collections), downloadedIDs: saved)
     }
 
     nonisolated static func ordered(_ tracks: [Track], category: CollectionCategory) -> [Track] {
@@ -1009,7 +1123,7 @@ private struct CollectionListRow: View {
     }
 }
 
-private enum CollectionPlaylistAdditionRequest: Identifiable {
+enum CollectionPlaylistAdditionRequest: Identifiable {
     case plex(LocalPlaylistAdditionRequest)
     case device(DevicePlaylistAdditionRequest)
 
@@ -1111,7 +1225,11 @@ private enum CollectionDetailIndex {
         }
         let originalIDs = Set(input.collection.tracks.map(\.id))
         let currentIDs = Set(tracks.map(\.id))
-        return CollectionDetailSnapshot(input: input, tracks: LibraryBrowserIndex.ordered(tracks, category: input.category), downloadedIDs: Set(input.downloads.filter { $0.id.account == input.account }.map(\.id)), removedCount: originalIDs.subtracting(currentIDs).count)
+        let saved = input.account.map {
+            MusicSearchLibrary.downloadedIDs(in: tracks, retained: input.downloads, account: $0)
+        } ?? []
+        return CollectionDetailSnapshot(input: input, tracks: LibraryBrowserIndex.ordered(tracks, category: input.category),
+                                        downloadedIDs: saved, removedCount: originalIDs.subtracting(currentIDs).count)
     }
 }
 
@@ -1177,6 +1295,7 @@ private struct CollectionDetailActions: View {
 
     var body: some View {
         let isDevice = !offline && model.isUsingDeviceLibrary
+        let session = model.libraryPresentationID
         let playableTracks = isDevice ? tracks.filter(model.canPlay) : tracks
         let canAddPlex = model.collection.account == model.accountID
             && model.collection.account != nil
@@ -1196,10 +1315,8 @@ private struct CollectionDetailActions: View {
             GlassEffectContainer(spacing: 12) {
                 layout {
                     Button {
-                        Task {
-                            await model.play(isDevice ? tracks.filter(model.canPlay) : tracks,
-                                             playbackPolicy: offline ? .downloadedOnly : .automatic)
-                        }
+                        model.requestPlayback(playableTracks, expectedContextID: session,
+                                              playbackPolicy: offline ? .downloadedOnly : .automatic)
                     } label: {
                         Label(offline ? "Play downloaded tracks" : isDevice ? "Play available tracks" : "Play loaded tracks", systemImage: "play.fill")
                             .frame(maxWidth: .infinity, minHeight: 44)
@@ -1367,17 +1484,17 @@ private struct CollectionTrackList: View {
     let offline: Bool
 
     var body: some View {
+        let session = model.libraryPresentationID
         LazyVStack(alignment: .leading, spacing: 12) {
             ForEach(tracks) { track in
                 if model.isUsingDeviceLibrary {
                     if let record = model.localRecord(for: track) {
                         DeviceMusicTrackRow(model: model, track: track, record: record,
                                             playbackPolicy: offline ? .downloadedOnly : .automatic) {
-                            guard model.canPlay(track) else { return }
-                            Task {
-                                await model.play(tracks.filter(model.canPlay), startingAt: track,
-                                                 playbackPolicy: offline ? .downloadedOnly : .automatic)
-                            }
+                            let available = tracks.filter(model.canPlay)
+                            guard let index = available.firstIndex(of: track) else { return }
+                            model.requestPlayback(available, startingAtIndex: index, expectedContextID: session,
+                                                  playbackPolicy: offline ? .downloadedOnly : .automatic)
                         }
                     } else {
                         Text("This recording is unavailable in the selected device library.")
@@ -1387,10 +1504,9 @@ private struct CollectionTrackList: View {
                 } else {
                     TrackRow(model: model, track: track, isDownloaded: downloadedIDs.contains(track.id),
                              playbackPolicy: offline ? .downloadedOnly : .automatic) {
-                        Task {
-                            await model.play(tracks, startingAt: track,
-                                             playbackPolicy: offline ? .downloadedOnly : .automatic)
-                        }
+                        guard let index = tracks.firstIndex(of: track) else { return }
+                        model.requestPlayback(tracks, startingAtIndex: index, expectedContextID: session,
+                                              playbackPolicy: offline ? .downloadedOnly : .automatic)
                     }
                 }
             }

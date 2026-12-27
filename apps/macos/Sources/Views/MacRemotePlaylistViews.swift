@@ -15,7 +15,16 @@ struct MacRemotePlaylistDetail: View {
     let context: MacRemotePlaylistContext
     @State private var selection: Set<UUID> = []
     @State private var query = ""
-    @State private var rows: [PlaylistMutationOccurrence] = []
+    @State private var filtered = MacOrderedSearch<PlaylistMutationOccurrence>()
+    private var rows: [PlaylistMutationOccurrence] { filtered.rows }
+    private var tableSelection: Binding<Set<UUID>> {
+        let visible = Set(rows.map(\.id))
+        return Binding(get: { selection.intersection(visible) }, set: { proposed in
+            guard !filtered.isSearching else { return }
+            selection = MacDevicePlaylistSelection.preservingHidden(
+                proposed.intersection(visible), previous: selection, visible: visible)
+        })
+    }
     @State private var mounted = false
     @State private var operationID = UUID()
     @State private var operation: Task<Void, Never>?
@@ -82,7 +91,7 @@ struct MacRemotePlaylistDetail: View {
             guard !isCurrent else { return }
             retire()
         }
-        .onDisappear { retire() }
+        .onDisappear { filtered.retire(); retire() }
         .sheet(item: $sheet) { request in
             switch request.kind {
             case .rename(let edit, let title):
@@ -153,11 +162,11 @@ struct MacRemotePlaylistDetail: View {
                               !legacy.entries.isEmpty, legacy.entries.allSatisfy({ model.canPlay($0.track) }) else { rejectChanged(); return }
                         model.play(legacy.entries.map(\.track))
                     }
-                    .buttonStyle(.glassProminent).tint(MacPalette.azure)
+                    .buttonStyle(.glassProminent).tint(MacPalette.action)
                     .disabled(legacy.entries.isEmpty || !legacy.entries.allSatisfy { model.canPlay($0.track) })
                 } else {
                     Button("Play", systemImage: "play.fill") { play(displayedEntries.map(\.id), revision: displayedRevision) }
-                        .buttonStyle(.glassProminent).tint(MacPalette.azure)
+                        .buttonStyle(.glassProminent).tint(MacPalette.action)
                         .disabled(!canPlay(displayedEntries.map(\.id), revision: displayedRevision))
                     Button("Add Music…", systemImage: "plus") {
                         guard canEdit, let revision = displayedRevision,
@@ -167,7 +176,7 @@ struct MacRemotePlaylistDetail: View {
                     .buttonStyle(.glass).disabled(!canEdit)
                     .accessibilityIdentifier("remote-playlist-add-music")
                 }
-                if case .playlist(let key) = scope.target,
+                if model.canRequestOfflineOriginals, case .playlist(let key) = scope.target,
                    let downloadedContext = model.captureDownloadedPlaylistContext(),
                    let playlist = model.playlists.first(where: {
                        $0.id.key == key && $0.id.account == scope.account && $0.id.server == scope.server
@@ -192,11 +201,19 @@ struct MacRemotePlaylistDetail: View {
 
     private func actionBar(_ displayed: MacRemotePlaylistPresentation) -> some View {
         let displayedSelection = selection
+        let hidden = displayedSelection.subtracting(Set(rows.map(\.id))).count
         let anchors = entries.enumerated().filter { !displayedSelection.contains($0.element.id) }
         return HStack(spacing: 12) {
             TextField("Search this playlist", text: $query).textFieldStyle(.roundedBorder)
                 .frame(maxWidth: 250)
-            Text("\(selection.count) selected").font(.caption).foregroundStyle(.secondary)
+            if hidden > 0 && !filtered.isSearching {
+                Button("Show \(hidden) hidden selections") { query = "" }
+                    .buttonStyle(.link).font(.caption)
+                    .help("Review all selected songs before removing them.")
+                    .accessibilityIdentifier("remote-playlist-reveal-hidden")
+            } else {
+                Text("\(selection.count) selected").font(.caption).foregroundStyle(.secondary)
+            }
             Spacer(minLength: 8)
             Menu("Playlist Actions", systemImage: "ellipsis") {
                 if let document = displayed.document {
@@ -206,8 +223,10 @@ struct MacRemotePlaylistDetail: View {
                         sheet = .init(kind: .rename(edit, document.projection.title))
                     }.disabled(!canEdit)
                     Button("Remove Selected Songs", systemImage: "minus.circle") {
+                        guard !filtered.isSearching, displayedSelection == selection,
+                              displayedSelection.isSubset(of: Set(rows.map(\.id))) else { rejectChanged(); return }
                         remove(displayedSelection, edit: edit)
-                    }.disabled(!canEdit || selection.isEmpty)
+                    }.disabled(!canEdit || selection.isEmpty || filtered.isSearching || hidden > 0)
                     Menu("Move Selected Songs") {
                         Button("To Beginning") { move(displayedSelection, after: nil, edit: edit) }
                         ForEach(anchors, id: \.element.id) { anchor in
@@ -263,7 +282,7 @@ struct MacRemotePlaylistDetail: View {
     private var occurrenceTable: some View {
         let revision = presentation?.document?.revision
         let displayedScope = presentation?.scope ?? scope
-        return Table(rows, selection: $selection) {
+        return Table(rows, selection: tableSelection) {
             TableColumn("Song") { entry in
                 HStack(spacing: 10) {
                     MacTrackArtwork(model: model, track: entry.track, size: 32).accessibilityHidden(true)
@@ -280,14 +299,14 @@ struct MacRemotePlaylistDetail: View {
             TableColumn("Time") { entry in
                 Text(entry.track.duration.map { duration in
                     duration.isFinite && duration > 0 ? MacTime.string(duration) : "—"
-                } ?? "—").monospacedDigit().foregroundStyle(.secondary)
-            }.width(60)
+                } ?? "—").font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+            }.width(min: 64, ideal: 82)
         }
         .contextMenu(forSelectionType: UUID.self) { ids in
             Button("Play Selected", systemImage: "play.fill") { play(Array(ids), revision: revision) }
                 .disabled(!canPlay(Array(ids), revision: revision))
             Button("Add Selected to Queue", systemImage: "text.badge.plus") { enqueue(Array(ids), revision: revision) }
-                .disabled(!canPlay(Array(ids), revision: revision))
+                .disabled(!model.canAppendToQueue || !canPlay(Array(ids), revision: revision))
             if let revision {
                 let edit = MacRemotePlaylistEdit(scope: displayedScope, context: context, revision: revision)
                 Button("Remove Selected Songs", systemImage: "minus.circle") { remove(ids, edit: edit) }
@@ -296,7 +315,9 @@ struct MacRemotePlaylistDetail: View {
         } primaryAction: { ids in play(Array(ids), revision: revision) }
         .overlay {
             if rows.isEmpty {
-                if presentation?.readState == .loading { ProgressView("Reading playlist…") }
+                if filtered.isSearching { ProgressView("Searching…") }
+                else if MusicSearchQuery(query).isTooLong { MacMusicSearchLimit { query = "" } }
+                else if presentation?.readState == .loading { ProgressView("Reading playlist…") }
                 else if entries.isEmpty, canEdit {
                     VStack(spacing: 8) {
                         Label("Start with music you love", systemImage: "music.note.list").font(.headline)
@@ -309,8 +330,7 @@ struct MacRemotePlaylistDetail: View {
     }
 
     private func updateRows() {
-        let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        rows = entries.filter { search.isEmpty || [$0.track.title, $0.track.artist, $0.track.album].contains { $0.localizedStandardContains(search) } }
+        filtered.update(entries, term: query, accepts: { row, query in query.matches(row.track) })
         selection.formIntersection(Set(entries.map(\.id)))
     }
     private func accepts(_ edit: MacRemotePlaylistEdit) -> Bool {
@@ -454,14 +474,14 @@ private struct MacRemoteReadOnlyPlaylistTable: View {
                 TableColumn("Time") { row in
                     Text(row.entry.track.duration.map { duration in
                         duration.isFinite && duration > 0 ? MacTime.string(duration) : "—"
-                    } ?? "—").monospacedDigit()
-                }.width(60)
+                    } ?? "—").font(.callout.monospacedDigit())
+                }.width(min: 64, ideal: 82)
             }
             .contextMenu(forSelectionType: String.self) { ids in
                 Button("Play Selected", systemImage: "play.fill") { perform(ids, queue: false) }
                     .disabled(admittedTracks(ids) == nil)
                 Button("Add Selected to Queue", systemImage: "text.badge.plus") { perform(ids, queue: true) }
-                    .disabled(admittedTracks(ids) == nil)
+                    .disabled(!model.canAppendToQueue || admittedTracks(ids) == nil)
             } primaryAction: { ids in perform(ids, queue: false) }
             .accessibilityIdentifier("remote-read-only-occurrences")
         }
@@ -776,8 +796,10 @@ private struct MacRemotePlaylistMusicPicker: View {
     @State private var query = ""
     @State private var songIDs: Set<MediaID> = []
     @State private var albumIDs: Set<MediaID> = []
-    @State private var visibleSongs: [Track] = []
-    @State private var visibleAlbums: [MacAlbum] = []
+    @State private var filtered = MacOrderedSearch<Track>()
+    @State private var filteredAlbums = MacOrderedSearch<MacAlbum>()
+    private var visibleSongs: [Track] { filtered.rows }
+    private var visibleAlbums: [MacAlbum] { filteredAlbums.rows }
     @State private var albums: [MacAlbum] = []
     @State private var skipExisting = false
     @State private var mounted = false
@@ -830,13 +852,14 @@ private struct MacRemotePlaylistMusicPicker: View {
         .onChange(of: model.tracks) { _, _ in updateCatalog() }
         .onChange(of: query) { _, _ in updateVisible() }
         .onChange(of: model.remotePlaylistContext?.id) { _, _ in if !model.matchesRemotePlaylistContext(context) { mounted = false; operation?.cancel(); dismiss() } }
-        .onDisappear { mounted = false; operation?.cancel() }
+        .onDisappear { filtered.retire(); filteredAlbums.retire(); mounted = false; operation?.cancel() }
     }
     private func updateCatalog() { albums = MacAlbum.grouped(model.tracks); updateVisible() }
     private func updateVisible() {
-        let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        visibleSongs = model.tracks.filter { search.isEmpty || [$0.title, $0.artist, $0.album].contains { $0.localizedStandardContains(search) } }
-        visibleAlbums = albums.filter { search.isEmpty || $0.title.localizedStandardContains(search) || $0.artist.localizedStandardContains(search) }
+        filtered.update(model.tracks, term: query, accepts: { track, query in query.matches(track) })
+        filteredAlbums.update(albums, term: query, accepts: { album, query in
+            album.tracks.contains { query.matches($0) }
+        })
     }
     private func append() {
         guard mounted, !saving, let tracks = chosen, !tracks.isEmpty,

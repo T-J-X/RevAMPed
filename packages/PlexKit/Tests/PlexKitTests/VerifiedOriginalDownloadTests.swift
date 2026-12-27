@@ -1,5 +1,12 @@
+#if canImport(CryptoKit)
 import CryptoKit
+#else
+import Crypto
+#endif
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 import RevAMPedDomain
 import Synchronization
 import Testing
@@ -61,7 +68,7 @@ private final class VerifiedOriginalCredentials: CredentialStore {
     func remove() throws { value.withLock { $0 = nil } }
 }
 
-private actor VerifiedOriginalTransport: PlexTransport {
+private actor VerifiedOriginalTransport: SyntheticOriginalTransport {
     private(set) var count = 0
     var metadataSize: Int? = 64
     var wrongPart = false
@@ -351,6 +358,58 @@ struct VerifiedOriginalDownloadTests {
             #expect(!FileManager.default.fileExists(atPath: temporary.path))
         }
         try await f.client.validateVerifiedHomeEnrollment(ticket)
+    }
+
+    @Test(arguments: [401, 498])
+    func rediscoveredSameCredentialCannotCompleteAnObsoleteHash(status: Int) async throws {
+        let gate = VerifiedOriginalGate()
+        let f = try VerifiedOriginalFixture(beforeHash: { await gate.hold() }); defer { f.remove() }
+        let ticket = try await f.select()
+        let task = Task { try await f.download(ticket) }
+        try await withVerifiedOriginalHold(task, gate: gate) {
+            let request = try #require(f.acquisition.state.withLock { $0.request })
+            #expect(request.observeResponse(status: status))
+            _ = try await f.client.servers()
+            #expect(!request.isCurrent)
+            await gate.open()
+            await #expect(throws: CancellationError.self) { try await task.value }
+            let temporary = try #require(f.acquisition.state.withLock { $0.url })
+            #expect(!FileManager.default.fileExists(atPath: temporary.path))
+        }
+        try await f.client.validateVerifiedHomeEnrollment(ticket)
+        let fresh = try await f.download(ticket)
+        #expect(try await f.client.releaseVerifiedOriginalDownload(fresh))
+    }
+
+    @Test(arguments: ["401", "498", "token", "origin", "access", "equivalent", "403"])
+    func issuedOriginalRequiresTheSameServerGrantAtEachPublication(event: String) async throws {
+        let f = try VerifiedOriginalFixture(); defer { f.remove() }
+        let ticket = try await f.select()
+        let receipt = try await f.download(ticket)
+        let request = try #require(f.acquisition.state.withLock { $0.request })
+        if let status = Int(event) { #expect(request.observeResponse(status: status)) }
+        else if event != "equivalent" { await f.transport.rotate(event) }
+        _ = try await f.client.servers()
+        let allowed = event == "equivalent" || event == "403"
+        #expect(request.isCurrent == allowed)
+        if allowed {
+            try await f.client.validateVerifiedOriginalDownload(receipt)
+            #expect(try receipt.withCurrentEnrollment { true })
+        } else {
+            await #expect(throws: PlexOriginalAcquisitionError.invalidCompletion) {
+                try await f.client.validateVerifiedOriginalDownload(receipt)
+            }
+            #expect(throws: CancellationError.self) { try receipt.withCurrentEnrollment { true } }
+            await #expect(throws: PlexOriginalAcquisitionError.invalidCompletion) {
+                try await f.client.withVerifiedOriginalDownload(receipt) { _, _ in
+                    Issue.record("A retired grant must not lend a file to a new importer.")
+                }
+            }
+        }
+        try await f.client.validateVerifiedHomeEnrollment(ticket)
+        #expect(try await f.client.releaseVerifiedOriginalDownload(receipt))
+        let temporary = try #require(f.acquisition.state.withLock { $0.url })
+        #expect(!FileManager.default.fileExists(atPath: temporary.path))
     }
 
     @Test func throwingPublicationClosureReleasesRetirementFence() async throws {

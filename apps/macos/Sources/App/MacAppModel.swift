@@ -12,7 +12,7 @@ import Synchronization
 /// Orders admitted model commands without relying on a queue's final values.
 /// Dispatch is recorded only by the named request's guarded child task.
 struct MacMusicIntentCommandFence: Sendable {
-    private var current = UUID()
+    private(set) var current = UUID()
     private var dispatched: UUID?
 
     @discardableResult
@@ -158,7 +158,7 @@ enum MacDownloadedPlaylistError: Error, Equatable, LocalizedError {
         case .unavailable: "Choose your Plex music library before saving a playlist."
         case .contextChanged: "The selected music library changed. Saved originals remain with their account."
         case .busy: "Let the current download finish, or cancel it before starting another."
-        case .removed: "This saved copy was removed. Download a new copy from the playlist to save it again."
+        case .removed: "This saved copy was removed."
         case .invalidSelection: "The saved playlist or selected songs are no longer available. Refresh its saved copy."
         }
     }
@@ -203,11 +203,18 @@ final class MacAppModel {
     /// Optional acquisition injection retains the genuine Store transaction; production delegates below.
     typealias OriginalDownloadOperation = @Sendable (LibraryStore, Track, MediaPart, AuthorizedRequest, String,
         (@Sendable (Int64, Int64?) -> Void)?) async throws -> OfflineTrack
-    private(set) var tracks: [Track] = []
+    private var searchCatalogRevision = UUID()
+    private(set) var tracks: [Track] = [] {
+        didSet { searchCatalogRevision = UUID() }
+    }
     private(set) var playlists: [MusicPlaylist] = []
     private(set) var localPlaylists: [LocalPlaylist] = []
-    private(set) var downloadedIDs: Set<MediaID> = []
-    private(set) var downloadedTracks: [Track] = []
+    private var retainedMusic = MacRetainedMusic.empty {
+        didSet { searchCatalogRevision = UUID() }
+    }
+    var downloadedIDs: Set<MediaID> { retainedMusic.ids }
+    var downloadedTracks: [Track] { retainedMusic.tracks }
+    var retainedOriginals: [MediaID: Track] { retainedMusic.editions }
     private(set) var downloadedPlaylistSnapshots: [DownloadedPlaylistSnapshot] = []
     private(set) var downloadedPlaylistPresentationContext: MacDownloadedPlaylistContext?
     private(set) var downloadedPlaylistRevision = UUID()
@@ -216,30 +223,55 @@ final class MacAppModel {
     private(set) var downloadedPlaylistOperation: MacDownloadedPlaylistOperationState?
     private(set) var isTransferringDownloads = false
     private(set) var isDemo = false {
-        willSet { if isDemo != newValue { retireDeviceReceiverSourceOwner(); retireRemotePlaylistContext() } }
+        willSet { if isDemo != newValue { retireDeviceReceiverSourceOwner(); retirePersonalListening(); retireRemotePlaylistContext() } }
         didSet { if oldValue != isDemo { retireDeviceReceiverSourceOwner() } }
     }
     private(set) var isBusy = false
     var message: String?
     private(set) var signedIn = false {
-        willSet { if signedIn != newValue { retireRemotePlaylistContext() } }
+        willSet { if signedIn != newValue { retirePersonalListening(); retireRemotePlaylistContext() } }
     }
     private(set) var servers: [PlexServer] = []
     private(set) var libraries: [MusicLibrary] = []
+    private var libraryServerID: String?
+    var catalogueVisit: MacCatalogueVisit {
+        .init(presentation: contextID, operation: operationID, profile: profileOperationID, server: selectedServerID)
+    }
+    private var needsCatalogueReview: Bool {
+        guard let accountID else { return false }
+        return libraryDefaults.bool(forKey: Self.selectionKey("reviewLibrary", account: accountID))
+    }
     private(set) var selectedServerID: String? {
-        willSet { if selectedServerID != newValue { retireRemotePlaylistContext() } }
-        didSet { if oldValue != selectedServerID { retireSystemAirPlaySource(); retireLyrics() } }
+        willSet { if selectedServerID != newValue { retirePersonalListening(); retireRemotePlaylistContext() } }
+        didSet {
+            if oldValue != selectedServerID {
+                libraryServerID = nil
+                libraries = []
+                retireSystemAirPlaySource()
+                retireLyrics()
+            }
+        }
     }
     private(set) var selectedLibraryID: String? {
-        willSet { if selectedLibraryID != newValue { retireRemotePlaylistContext() } }
+        willSet { if selectedLibraryID != newValue { retirePersonalListening(); retireRemotePlaylistContext() } }
         didSet { if oldValue != selectedLibraryID { retireSystemAirPlaySource(); retireLyrics() } }
     }
     private(set) var catalogIsComplete = false
     private(set) var isRemovingDownloads = false
     private(set) var isRestoringAccount = false {
-        willSet { if isRestoringAccount != newValue { retireDeviceReceiverSourceOwner(); retireRemotePlaylistContext() } }
+        willSet { if isRestoringAccount != newValue { retireDeviceReceiverSourceOwner(); retirePersonalListening(); retireRemotePlaylistContext() } }
         didSet { if oldValue != isRestoringAccount { retireDeviceReceiverSourceOwner() } }
     }
+    var settingsCategory = MacSettingsCategory.appearance {
+        willSet { if newValue != settingsCategory { retireMusicStorageReview() } }
+    }
+    private var storagePane = UUID()
+    @ObservationIgnored private var storageWork: Task<OriginalStorageResult, any Error>?
+    private(set) var serviceError: String?
+    private(set) var isDisconnecting = false {
+        willSet { if isDisconnecting != newValue { retirePersonalListening() } }
+    }
+    private(set) var disconnectFailed = false
     private(set) var connectionStage = MacConnectionStage.idle
     private(set) var connectionPollCount = 0
     private(set) var connectionStartedAt: Date?
@@ -248,38 +280,54 @@ final class MacAppModel {
     private(set) var equalizerPreferenceError: String?
     private(set) var selectedPalette: ArtworkPalette?
     private(set) var showProfilePicker = false {
-        willSet { if showProfilePicker != newValue { retireRemotePlaylistContext() } }
+        willSet { if showProfilePicker != newValue { retirePersonalListening(); retireRemotePlaylistContext() } }
     }
     private(set) var profilePickerPresentationID = UUID()
     private(set) var homeProfiles: [PlexHomeMember] = []
     private(set) var isLoadingHomeProfiles = false
-    private(set) var isSelectingHomeProfile = false
+    private(set) var isSelectingHomeProfile = false {
+        willSet { if isSelectingHomeProfile != newValue { retirePersonalListening() } }
+    }
     private(set) var homeProfileError: String?
     private(set) var currentProfileID: String? {
-        willSet { if currentProfileID != newValue { retireRemotePlaylistContext() } }
+        willSet { if currentProfileID != newValue { retirePersonalListening(); retireRemotePlaylistContext() } }
         didSet { if oldValue != currentProfileID { retireSystemAirPlaySource(); retireLyrics() } }
     }
     private(set) var currentProfileDisplayName: String?
     private(set) var hasLinkedPlexAccount = false
     private(set) var isHomeProfileLocked = false {
-        willSet { if isHomeProfileLocked != newValue { retireRemotePlaylistContext() } }
+        willSet { if isHomeProfileLocked != newValue { retirePersonalListening(); retireRemotePlaylistContext() } }
     }
     /// One presentation lifetime for device, person, demo and locked-context transitions.
     private(set) var libraryPresentationID = UUID() {
-        willSet { if libraryPresentationID != newValue { retireDeviceReceiverSourceOwner(); retireRemotePlaylistContext() } }
+        willSet {
+            if libraryPresentationID != newValue {
+                retirePersonalListening()
+                privateListening.activate(nil, store: nil)
+                retireDeviceReceiverSourceOwner()
+                retireRemotePlaylistContext()
+            }
+        }
         didSet { if oldValue != libraryPresentationID { retireDeviceReceiverSourceOwner(); retireLyrics() } }
     }
     private var systemAirPlaySourcePresentationID = UUID()
     private(set) var deviceLibraryID: DeviceLibraryID? {
-        willSet { if deviceLibraryID != newValue { retireDeviceReceiverSourceOwner(); retireRemotePlaylistContext() } }
+        willSet { if deviceLibraryID != newValue { retireDeviceReceiverSourceOwner(); retirePersonalListening(); retireRemotePlaylistContext() } }
         didSet { if oldValue != deviceLibraryID { retireDeviceReceiverSourceOwner(); retireSystemAirPlaySource(); retireLyrics() } }
     }
-    private(set) var localMusicRecords: [LocalMusicRecord] = [] {
-        willSet { if localMusicRecords != newValue { retireDeviceReceiverSourceOwner() } }
-        didSet { if oldValue != localMusicRecords { retireDeviceReceiverSourceOwner(); synchronizeLyrics() } }
+    private(set) var deviceMusicProjection: DeviceMusicProjection? {
+        willSet { if deviceMusicProjection != newValue { retireDeviceReceiverSourceOwner() } }
+        didSet {
+            if oldValue != deviceMusicProjection {
+                searchCatalogRevision = UUID()
+                retireDeviceReceiverSourceOwner()
+                synchronizeLyrics()
+            }
+        }
     }
+    var localMusicRecords: [LocalMusicRecord] { deviceMusicProjection?.records ?? [] }
     private(set) var isLoadingDeviceLibrary = false {
-        willSet { if isLoadingDeviceLibrary != newValue { retireDeviceReceiverSourceOwner(); retireRemotePlaylistContext() } }
+        willSet { if isLoadingDeviceLibrary != newValue { retireDeviceReceiverSourceOwner(); retirePersonalListening(); retireRemotePlaylistContext() } }
         didSet { if oldValue != isLoadingDeviceLibrary { retireDeviceReceiverSourceOwner(); synchronizeLyrics() } }
     }
     private(set) var isImportingMusic = false
@@ -305,7 +353,7 @@ final class MacAppModel {
     @ObservationIgnored private var startupTask: Task<Void, Never>?
     @ObservationIgnored private var store: LibraryStore? {
         willSet {
-            if store.map(ObjectIdentifier.init) != newValue.map(ObjectIdentifier.init) { retireDeviceReceiverSourceOwner(); retireRemotePlaylistContext() }
+            if store.map(ObjectIdentifier.init) != newValue.map(ObjectIdentifier.init) { retireDeviceReceiverSourceOwner(); retirePersonalListening(); retireRemotePlaylistContext() }
         }
         didSet {
             if oldValue.map(ObjectIdentifier.init) != store.map(ObjectIdentifier.init) { retireDeviceReceiverSourceOwner(); retireSystemAirPlaySource(); retireLyrics() }
@@ -323,7 +371,7 @@ final class MacAppModel {
     @ObservationIgnored private var operationID = UUID()
     private var contextID: UUID { libraryPresentationID }
     @ObservationIgnored private var accountID: String? {
-        willSet { if accountID != newValue { retireRemotePlaylistContext() } }
+        willSet { if accountID != newValue { retirePersonalListening(); retireRemotePlaylistContext() } }
         didSet { if oldValue != accountID { retireSystemAirPlaySource(); retireLyrics() } }
     }
     @ObservationIgnored private let playback: PlaybackController
@@ -348,7 +396,7 @@ final class MacAppModel {
     @ObservationIgnored private var originalDownloadProgressOwner: UUID?
     @ObservationIgnored private var downloadedPlaylistCaptureDraft: MacDownloadedPlaylistCaptureDraft?
     @ObservationIgnored private var removedDownloadedPlaylists: Set<String> = []
-    @ObservationIgnored private var isSigningIn = false
+    private(set) var isSigningIn = false
     @ObservationIgnored private var artworkStore: ArtworkStore?
     @ObservationIgnored private var activeDownloadIDs: Set<MediaID> = []
     @ObservationIgnored private var localPlaylistTask: Task<Void, Never>?
@@ -356,9 +404,10 @@ final class MacAppModel {
     @ObservationIgnored private var paletteTask: Task<Void, Never>?
     @ObservationIgnored private var paletteGeneration = UUID()
     @ObservationIgnored private var lastAtmosphereTrackID: MediaID?
+    @ObservationIgnored private var lastAtmospherePolicy: QueueEntryPlaybackPolicy?
     @ObservationIgnored private var authorizationAccountID: String? {
-        willSet { if authorizationAccountID != newValue { retireRemotePlaylistContext() } }
-        didSet { if oldValue != authorizationAccountID { retireSystemAirPlaySource(); retireLyrics() } }
+        willSet { if authorizationAccountID != newValue { retirePersonalListening(); retireRemotePlaylistContext() } }
+        didSet { if oldValue != authorizationAccountID, !isUsingDeviceLibrary { retireSystemAirPlaySource(); retireLyrics() } }
     }
     @ObservationIgnored private var profileOperationID = UUID()
     @ObservationIgnored private var profileTask: Task<Void, any Error>?
@@ -403,8 +452,20 @@ final class MacAppModel {
     @ObservationIgnored private let musicImportOperation: MusicImportOperation
     @ObservationIgnored private let musicImportBatchReader: MusicImportBatchReader
     @ObservationIgnored private let musicCatalogReader: MusicCatalogReader
-    @ObservationIgnored private var localCatalogGeneration = UUID()
-    @ObservationIgnored private var musicIntentCommands = MacMusicIntentCommandFence()
+    @ObservationIgnored private var deviceProjectionTask: Task<DeviceMusicProjection, any Error>?
+    @ObservationIgnored private var localCatalogGeneration = UUID() {
+        didSet {
+            deviceProjectionTask?.cancel()
+            deviceProjectionTask = nil
+        }
+    }
+    private var musicIntentCommands = MacMusicIntentCommandFence() {
+        didSet {
+            if oldValue.current != musicIntentCommands.current, let check = personal.lists.verification {
+                personal.lists.cancelVerification(check.id)
+            }
+        }
+    }
 
     private(set) var remotePlaylistContext: MacRemotePlaylistContext?
     private(set) var remotePlaylistPresentations: [MacRemotePlaylistPresentation] = []
@@ -440,23 +501,170 @@ final class MacAppModel {
     var isUsingDeviceLibrary: Bool { deviceLibraryID != nil }
     var canUseSelectedLibrary: Bool {
         guard !isDemo, !isRestoringAccount, !isLoadingDeviceLibrary else { return false }
-        if isUsingDeviceLibrary { return store != nil }
-        return signedIn && accountID != nil && !isHomeProfileLocked
+        if let deviceLibraryID { return store != nil && deviceMusicProjection?.libraryID == deviceLibraryID }
+        return signedIn && accountID != nil && currentProfileID == accountID &&
+            authorizationAccountID != nil && !isHomeProfileLocked
     }
     var canImportMusic: Bool { isUsingDeviceLibrary && canUseSelectedLibrary && !isImportingMusic }
 
     /// Membership comes from the selected registry, never from a MediaID prefix or filename.
     func localRecord(for track: Track) -> LocalMusicRecord? {
-        guard let deviceLibraryID else { return nil }
-        return localMusicRecords.first {
-            $0.id.libraryID == deviceLibraryID && $0.id.mediaID == track.id && $0.isValid && $0.availability != .removed
-        }
+        guard let deviceLibraryID, let projection = deviceMusicProjection, projection.libraryID == deviceLibraryID,
+              let record = projection.record(for: track.id), record.track == track else { return nil }
+        return record
+    }
+
+    func albumPlayback(_ tracks: [Track], policy: QueueEntryPlaybackPolicy,
+                       search: MacMusicSearchAdmission? = nil) -> MacAlbumPlayback {
+        let source: MacAlbumPlayback.Source
+        if !canUseSelectedLibrary {
+            source = .unavailable(policy)
+        } else if policy == .downloadedOnly {
+            // A saved copy need not belong to the presently browsed server. It must
+            // belong to the verified person and retain this exact original.
+            if let context = captureDownloadedPlaylistContext() {
+                source = .saved(personID: context.accountID, originals: retainedOriginals)
+            } else { source = .unavailable(policy) }
+        } else if let projection = deviceMusicProjection, projection.libraryID == deviceLibraryID {
+            source = .projected(projection)
+        } else if let listeningSource {
+            source = .library(listeningSource, originals: retainedOriginals)
+        } else { source = .unavailable(policy) }
+        return MacAlbumPlayback(tracks, source: source, presentation: libraryPresentationID, search: search)
+    }
+
+    func hasRetainedOriginal(for track: Track) -> Bool {
+        guard canUseSelectedLibrary, !isUsingDeviceLibrary, track.id.account == accountID,
+              let retained = retainedOriginals[track.id] else { return false }
+        return track.matchesRetainedOriginal(retained)
     }
 
     func canPlay(_ track: Track) -> Bool {
         guard canUseSelectedLibrary else { return false }
-        if isUsingDeviceLibrary { return localRecord(for: track)?.isPlayable == true }
-        return track.id.account == accountID && (!track.parts.isEmpty || downloadedIDs.contains(track.id))
+        if let deviceLibraryID { return deviceMusicProjection?.canPlay(track, in: deviceLibraryID) == true }
+        guard track.id.account == accountID else { return false }
+        return !track.parts.isEmpty || hasRetainedOriginal(for: track)
+    }
+
+    /// A verified library, never the set of every saved track for an account.
+    var musicStorageSession: MacMusicStorageSession? {
+        guard canUseSelectedLibrary, !isDemo, let store else { return nil }
+        if let deviceLibraryID {
+            guard deviceCollection.libraryID == deviceLibraryID else { return nil }
+            return .init(presentation: libraryPresentationID, profile: deviceCollection.librarySessionID,
+                         source: .device(deviceLibraryID), store: store, pane: storagePane)
+        }
+        guard !isSelectingHomeProfile, let context = captureDownloadedPlaylistContext(),
+              let server = context.serverID, !server.isEmpty,
+              let library = context.libraryID, !library.isEmpty else { return nil }
+        return .init(presentation: context.presentationID, profile: context.id,
+                     source: .plex(.init(account: context.accountID, server: server, library: library)), store: store, pane: storagePane)
+    }
+
+    func retireMusicStorageReview() {
+        storageWork?.cancel()
+        storagePane = UUID()
+    }
+
+    var musicStorageBusy: Bool {
+        transport.isPlaying || transport.isPreparing || isImportingMusic || isTransferringDownloads || isRemovingDownloads
+    }
+
+    func reviewMusicStorage(session: MacMusicStorageSession, includeImports: Bool) async throws -> MacMusicStorageReview {
+        guard settingsCategory == .musicStorage, musicStorageSession == session, let store else { throw CancellationError() }
+        let review = try await session.review(in: store, includeImports: includeImports)
+        try Task.checkCancellation()
+        guard settingsCategory == .musicStorage, musicStorageSession == session else { throw CancellationError() }
+        return review
+    }
+
+    func optimizeMusicStorage(_ review: MacMusicStorageReview, confirmation: UUID,
+                              includeImports: Bool) async throws -> OriginalStorageResult {
+        try Task.checkCancellation()
+        guard settingsCategory == .musicStorage, let store, let session = musicStorageSession,
+              review.accepts(session, confirmation: confirmation, includeImports: includeImports)
+        else { throw CancellationError() }
+        guard storageWork == nil, !musicStorageBusy, playbackLeaseIDs.isEmpty else { throw OriginalStorageError.busy }
+        let work = Task { @MainActor in
+            guard self.settingsCategory == .musicStorage, self.musicStorageSession == session else {
+                throw CancellationError()
+            }
+            guard !self.musicStorageBusy else { throw OriginalStorageError.busy }
+            return try await review.optimize(in: store, current: session,
+                                             confirmation: confirmation, includeImports: includeImports)
+        }
+        storageWork = work
+        defer { storageWork = nil }
+        let result = try await withTaskCancellationHandler {
+            try await work.value
+        } onCancel: { work.cancel() }
+        try Task.checkCancellation()
+        guard settingsCategory == .musicStorage, musicStorageSession == session else { throw CancellationError() }
+        // The binding changed but logical track and playlist IDs remain stable.
+        // Refresh only file readiness from the active local store, never Plex.
+        if let context = captureDownloadedPlaylistContext() {
+            let ready = try await MacRetainedMusic.read(in: store, account: context.accountID)
+            try Task.checkCancellation()
+            guard settingsCategory == .musicStorage, musicStorageSession == session,
+                  matchesDownloadedPlaylistContext(context) else { throw CancellationError() }
+            if !isTransferringDownloads {
+                publishRetainedFiles(ready)
+            }
+        }
+        return result
+    }
+
+    private func publishRetainedFiles(_ ready: MacRetainedMusic) {
+        guard retainedMusic != ready else { return }
+        retainedMusic = ready
+    }
+
+    private func retainedFile(for track: Track) -> OfflineTrack? {
+        guard canUseSelectedLibrary, !isUsingDeviceLibrary, track.id.account == accountID else { return nil }
+        return retainedMusic.file(for: track)
+    }
+
+    func savedQuality(for track: Track) -> AudioQuality? { retainedFile(for: track)?.storedAudioQuality }
+
+    func songLabels(for track: Track, preferences: MusicLabelPreferences, locale: Locale) -> MacSongLabels? {
+        guard canUseSelectedLibrary else { return nil }
+        if isUsingDeviceLibrary {
+            guard let local = localRecord(for: track), local.track == track else { return nil }
+            return MacSongLabels(track: track, preferences: preferences, locale: locale, device: local)
+        }
+        if let entry = playback.currentEntry, entry.track == track, entry.listeningReference != nil,
+           let record = personal.recording(entry, current: personalPlaylistContext) {
+            let origin: MacSongLabels.Origin = MacPersonalOrigin.imported.includes(record.id) ? .device : .saved
+            return MacSongLabels(source: record.quality, origin: origin, track: track,
+                                 preferences: preferences, locale: locale)
+        }
+        guard track.id.account == accountID else { return nil }
+        let saved = preferences.showCodec || preferences.showQuality ? retainedFile(for: track) : nil
+        return MacSongLabels(track: track, preferences: preferences, locale: locale, saved: saved)
+    }
+
+    func songMixSource(for selection: MacQueueSelection, occurrence: UUID? = nil) -> MacSongMixSource? {
+        guard selection.tracks.count == 1, let anchor = selection.tracks.first, canQueue(selection) else { return nil }
+        let current: QueueEntry?
+        if let occurrence {
+            guard let entry = playback.currentEntry, entry.id == occurrence else { return nil }
+            current = entry
+        } else { current = nil }
+
+        let source: MacListeningSource
+        if selection.policy == .downloadedOnly {
+            // A verified person may browse saved music without choosing a server.
+            // Restrict the mix to the saved anchor's own server and section.
+            guard let context = captureDownloadedPlaylistContext(),
+                  case .plex(let principal) = privateListening.scope,
+                  principal.personID == context.accountID, principal.bootstrapAccountID == context.authorizationAccountID,
+                  retainedFile(for: anchor)?.track == anchor else { return nil }
+            source = .plex(principal, server: anchor.id.server, library: anchor.id.library)
+        } else if let listeningSource {
+            source = listeningSource
+            if isUsingDeviceLibrary, localRecord(for: anchor)?.track != anchor { return nil }
+        } else { return nil }
+        return .init(selection, scope: musicSearchScope, source: source, current: current)
     }
 
     /// Inspected source facts only; this does not establish the physical output format.
@@ -466,10 +674,185 @@ final class MacAppModel {
         return track.parts.first?.quality
     }
 
-    var canDownload: Bool { signedIn && !isHomeProfileLocked && !isDemo && store != nil && selectedServerID != nil && !isRemovingDownloads }
+    let canRequestOfflineOriginals: Bool
+    var canDownload: Bool {
+        canRequestOfflineOriginals && !isBusy && !isRemovingDownloads && !isTransferringDownloads &&
+            captureDownloadedPlaylistContext()?.serverID != nil
+    }
     var canEditLocalPlaylists: Bool { signedIn && !isHomeProfileLocked && !isDemo && !isRestoringAccount && store != nil && accountID != nil }
     var isEditingLocalPlaylists: Bool { !pendingLocalPlaylistOperations.isEmpty }
     let deviceCollection: MacDeviceCollectionModel
+    let personal = MacPersonalListening()
+    let privateListening = MacPrivateListening()
+    var listeningHistory: PrivateListeningHistory { privateListening.history }
+
+    var listeningSource: MacListeningSource? {
+        guard canUseSelectedLibrary else { return nil }
+        switch privateListening.scope {
+        case .device(let library):
+            guard deviceLibraryID == library, deviceCollection.libraryID == library else { return nil }
+            return .device(library, session: deviceCollection.librarySessionID)
+        case .plex(let principal):
+            guard !isUsingDeviceLibrary, signedIn, !isHomeProfileLocked, !showProfilePicker,
+                  principal.bootstrapAccountID == authorizationAccountID,
+                  principal.personID == accountID, currentProfileID == accountID,
+                  let selectedServerID, let selectedLibraryID else { return nil }
+            return .plex(principal, server: selectedServerID, library: selectedLibraryID)
+        case nil: return nil
+        }
+    }
+
+    var personalPlaylistContext: PersonalPlaylistContext? {
+        guard case .plex(let principal, let server, let library) = listeningSource,
+              let captured = captureDownloadedPlaylistContext() else { return nil }
+        return personal.context(verified: principal, authorization: captured.authorizationAccountID,
+            person: captured.accountID, profile: currentProfileID, server: server, library: library,
+            presentation: libraryPresentationID, allowed: !isSelectingHomeProfile && !isDisconnecting)
+    }
+
+    var personalQueueStamp: MacPersonalQueueStamp {
+        .init(command: musicIntentCommands.current, revision: playback.queueRevisionID)
+    }
+
+    func openPersonalPlaylists(_ context: PersonalPlaylistContext, window: UUID, refresh: Bool = false,
+                               takeOwnership: Bool = false) async {
+        guard context == personalPlaylistContext, let store else { return }
+        await personal.open(context, in: store, window: window, refresh: refresh, takeOwnership: takeOwnership)
+    }
+
+    private var queueCommand: MacQueueCommand {
+        .init(presentation: contextID, stamp: personalQueueStamp,
+              binding: personal.active?.id, occurrence: playback.currentEntryID)
+    }
+
+    func playPersonalQueue(_ request: MacPersonalRequest) {
+        guard let pending = personal.confirm(request, current: personalPlaylistContext, stamp: personalQueueStamp,
+                                              reserve: { musicIntentCommands.admit() }) else {
+            if personal.accepts(request.command, window: request.window, current: personalPlaylistContext) {
+                personal.lists.message = "The queue changed. Choose a song again."
+            }
+            return
+        }
+        Task { [weak self] in await self?.preparePersonalQueue(pending) }
+    }
+
+    private func preparePersonalQueue(_ request: MacPersonalRequest) async {
+        guard let store, let current = personalPlaylistContext,
+              request.stamp == personalQueueStamp, current == request.command.context,
+              let plan = await personal.prepare(request, current: current, stamp: personalQueueStamp, store: store),
+              !Task.isCancelled, request.stamp == personalQueueStamp, current == personalPlaylistContext,
+              self.store === store else { return }
+        let restoringLive = request.restoresPaused && playback.isPersonalQueue && !request.resolvingConflict
+        if !restoringLive && !(request.resolvingConflict && playback.isPersonalQueue) {
+            // Observe the last position while the outgoing queue still owns
+            // its writer. Do not create a blank save after a library reset.
+            if playback.isPersonalQueue || !playback.queue.isEmpty || lastSavedQueue != nil { saveQueue() }
+            let departure = playback.isPersonalQueue ? personal.lists.pendingSave : queueSaveTask
+            await departure?.value
+            guard !Task.isCancelled, current == personalPlaylistContext, request.stamp == personalQueueStamp,
+                  self.store === store, personal.accepts(request.command, window: request.window, current: current)
+            else { return }
+            if playback.isPersonalQueue && (personal.saveError || personal.lists.queueSaveFailed) { return }
+            if !playback.isPersonalQueue && !playback.queue.isEmpty && lastSavedQueue == nil { return }
+        }
+        guard let session = plan.sessionToInstall(personal: playback.isPersonalQueue && !request.resolvingConflict,
+                                                   capture: { try playback.listeningSession(owner: $0) }) else { return }
+        let retirement = retireDeviceReceiverSourceOwner()
+        guard deviceReceiverSourceOperation == retirement, deviceReceiverSourceOwner == nil,
+              current == personalPlaylistContext, self.store === store, request.stamp == personalQueueStamp else { return }
+        let installed = personal.install(plan, current: current, stamp: personalQueueStamp, store: store) {
+            playbackTask?.cancel()
+            playbackTask = nil
+            musicIntentCommands.recordDispatch(request.stamp.command)
+            transport.report(nil)
+            let prior = restoringQueue
+            restoringQueue = true
+            defer { restoringQueue = prior }
+            playback.restoreListening(session, tracks: plan.tracks,
+                                      acquisitionResolver: sourceResolver(personal: plan.playback))
+            guard !Task.isCancelled, musicIntentCommands.isCurrent(request.stamp.command), personal.active == plan.playback,
+                  personalPlaylistContext == current, playback.isPersonalQueue,
+                  playback.queueRevisionID != request.stamp.revision, playback.currentEntryID == session.currentID,
+                  playback.queue.map(\.id) == session.entries.map(\.id) else { return false }
+            if let entry = playback.currentEntry {
+                return personal.admits(entry, binding: plan.playback, current: current, store: store)
+            }
+            return request.restoresPaused && session.currentID == nil
+        }
+        guard installed else { return }
+        saveQueue()
+        synchronizeLyrics()
+        scheduleCurrentAtmosphere()
+        if request.restoresPaused {
+            personal.lists.message = playback.currentEntry == nil
+                ? "Queue restored and paused. Choose a song to play."
+                : "Queue restored and paused. Press Play to resume."
+        } else {
+            playback.resume()
+        }
+    }
+
+    private func retirePersonalListening() {
+        let owned = personal.active != nil || playback.isPersonalQueue
+        if owned, !restoringQueue { saveQueue() }
+        personal.retire()
+        guard owned else { return }
+        musicIntentCommands.admit()
+        playbackTask?.cancel()
+        playbackTask = nil
+        let prior = restoringQueue
+        restoringQueue = true
+        playback.clear()
+        releaseLease()
+        clearAtmosphere()
+        restoringQueue = prior
+    }
+
+    var musicSearchScope: MacMusicSearchScope {
+        let access: MacMusicSearchScope.Access
+        let saved = captureDownloadedPlaylistContext()
+        switch listeningSource {
+        case .device(let library, let session):
+            access = .device(library, session: session)
+        case .plex(let principal, let server, let library):
+            access = .server(person: principal.personID, server: server, library: library, savedSession: saved?.id)
+        case nil:
+            if isDemo {
+                access = .sample(MacDemoLibrary.accountID)
+            } else if let saved, canUseSelectedLibrary {
+                // A verified person without a selected server can browse only
+                // retained originals. Do not guess a server from cached rows.
+                access = .server(person: saved.accountID, server: nil, library: nil, savedSession: saved.id)
+            } else {
+                access = .locked
+            }
+        }
+        return .init(presentation: libraryPresentationID, revision: searchCatalogRevision, access: access)
+    }
+
+    var musicSearchInventory: MacMusicSearchInventory {
+        .init(scope: musicSearchScope, tracks: deviceMusicProjection == nil ? tracks : [], records: [],
+              retained: downloadedTracks, ready: downloadedIDs, editions: retainedOriginals,
+              projection: deviceMusicProjection)
+    }
+
+    func favouriteRecording(for track: Track) -> ListeningRecordingID? {
+        guard let source = listeningSource else { return nil }
+        if case .device = source {
+            guard let record = localRecord(for: track), record.track == track else { return nil }
+            return .device(record.id)
+        }
+        guard let recording = source.plexRecording(for: track.id),
+              canPlay(track) || privateListening.favourites.contains(recording) else { return nil }
+        return recording
+    }
+
+    func setFavourite(_ value: Bool, track: Track, recording: ListeningRecordingID,
+                      revision: UInt64, expectedContext: UUID) {
+        guard expectedContext == contextID, favouriteRecording(for: track) == recording else { return }
+        privateListening.setFavourite(value, recording: recording, revision: revision)
+    }
+
     var equalizerProfiles: EqualizerProfiles { playback.equalizerProfiles }
     var equalizerPresets: [MacEqualizerPreset] { equalizerProfiles.presets }
 
@@ -478,7 +861,11 @@ final class MacAppModel {
          musicImportOperation: MusicImportOperation? = nil, musicImportBatchReader: MusicImportBatchReader? = nil,
          musicCatalogReader: MusicCatalogReader? = nil, plexClient: PlexClient? = nil,
          artworkStore: ArtworkStore? = nil, originalDownloadOperation: OriginalDownloadOperation? = nil) {
-        plex = plexClient ?? PlexClient()
+        let client = plexClient ?? PlexClient()
+        plex = client
+        canRequestOfflineOriginals = MacOfflineOperation.canAcquire(
+            providerAllows: client.canRequestOfflineOriginals,
+            injectedClient: plexClient != nil, injectedTransfer: originalDownloadOperation != nil)
         libraryDefaults = visualizerDefaults
         self.store = store
         deviceCollection = MacDeviceCollectionModel(store: store)
@@ -501,6 +888,15 @@ final class MacAppModel {
         self.playback = playback
         transport = MacTransportModel(controller: playback)
         findsLyricsAutomatically = visualizerDefaults.object(forKey: Self.automaticLyricsKey) as? Bool ?? false
+        playback.listeningObserver = { [weak self] observation in
+            guard let self else { return }
+            // A Plex history scope cannot report an imported recording.
+            if case .device = self.playback.currentEntry?.listeningReference?.recordingID {
+                self.listeningHistory.receive(.interrupted)
+            } else {
+                self.listeningHistory.receive(observation)
+            }
+        }
         _ = playback.addStateObserver { [weak self] in self?.playbackStateChanged() }
         if observesAudioOutput {
             outputRouting = MacOutputRoutingSession(controller: playback,
@@ -526,7 +922,7 @@ final class MacAppModel {
         guard let outputRouting, outputRouting.snapshot.context.epoch == libraryPresentationID else { return nil }
         return .init(context: outputRouting.snapshot.context,
             presentationID: systemAirPlaySourcePresentationID,
-            accountID: accountID, authorizationAccountID: authorizationAccountID,
+            accountID: accountID, authorizationAccountID: isUsingDeviceLibrary ? nil : authorizationAccountID,
             personID: currentProfileID, serverID: selectedServerID, libraryID: selectedLibraryID,
             deviceLibraryID: deviceLibraryID, storeIdentity: store.map(ObjectIdentifier.init))
     }
@@ -659,15 +1055,27 @@ final class MacAppModel {
             if authorization != nil && (needsProfileSelection || activeProfile == nil) {
                 // Older browser authorization identifies the account, not an unlocked Home person.
                 isHomeProfileLocked = true
-                await presentProfilePicker()
                 return
             }
             do {
                 if let restored = try await plex.restoredAccountID() {
                     let profile = await plex.activeProfileSession()
                     guard contextID == expectedContext, !isSigningIn, !showProfilePicker else { return }
+                    guard MacServicePolicy.canRestore(bootstrap: authorization,
+                        verifiedBootstrap: profile?.authorizationAccountID, person: profile?.profileID,
+                        account: restored, requiresSelection: needsProfileSelection) else {
+                        isHomeProfileLocked = authorization != nil
+                        return
+                    }
                     isHomeProfileLocked = false
                     let restoredContext = await restoreAccount(restored)
+                    if restoredContext == nil, signedIn, currentProfileID == nil, accountID == restored,
+                       !showProfilePicker, !isSigningIn, !preservesDeviceSession {
+                        isHomeProfileLocked = true
+                        clearActiveAccountScope()
+                        serviceError = "Your library couldn’t be restored. Choose a profile to try again."
+                        return
+                    }
                     // Startup may restore a person only while its original attempt still owns
                     // the process; an explicit source choice cancels that continuation.
                     guard restoredContext == contextID, accountID == restored, !isUsingDeviceLibrary, !isLoadingDeviceLibrary,
@@ -675,17 +1083,22 @@ final class MacAppModel {
                           !Task.isCancelled else { return }
                     currentProfileID = profile?.profileID
                     currentProfileDisplayName = profile?.displayName
-                    activateVisualizerPreferences(for: profile)
+                    activateProfilePreferences(for: profile)
                     refresh()
                 }
             } catch PlexError.homeProfileSelectionRequired {
                 guard contextID == expectedContext, !isSigningIn else { return }
                 isHomeProfileLocked = true
-                await presentProfilePicker()
             }
         } catch {
             guard contextID == expectedContext, !isSigningIn else { return }
-            message = Self.safeMessage(for: error)
+            if error is PlexError {
+                connectionStage = .failed
+                serviceError = Self.safeMessage(for: error)
+                isHomeProfileLocked = hasLinkedPlexAccount
+            } else {
+                message = Self.safeMessage(for: error)
+            }
         }
     }
 
@@ -743,6 +1156,29 @@ final class MacAppModel {
         }
     }
 
+    /// The shared builder is @concurrent. Superseded builds are cancelled
+    /// immediately and cannot publish into a later import, profile or refresh.
+    private func prepareDeviceProjection(_ library: DeviceLibraryID, records: [LocalMusicRecord],
+                                         generation: UUID) async -> DeviceMusicProjection? {
+        guard generation == localCatalogGeneration else { return nil }
+        let build = Task { try await DeviceMusicProjection.prepare(library: library, records: records) }
+        deviceProjectionTask = build
+        defer { if generation == localCatalogGeneration { deviceProjectionTask = nil } }
+        let result = await build.result
+        guard generation == localCatalogGeneration else { return nil }
+        guard case .success(let projection) = result else {
+            musicImportError = Self.safeMessage(for: LocalMusicImportError.invalidLibrary)
+            return nil
+        }
+        return projection
+    }
+
+    private func publishDeviceMusic(_ projection: DeviceMusicProjection?) {
+        deviceMusicProjection = projection
+        tracks = projection?.tracks ?? []
+        catalogIsComplete = projection != nil
+    }
+
     private func restoreDeviceLibrary(_ library: DeviceLibraryID, context: UUID) async {
         defer { if contextID == context { isLoadingDeviceLibrary = false } }
         guard let store, contextID == context, !Task.isCancelled else { return }
@@ -754,29 +1190,39 @@ final class MacAppModel {
         }
         await queueSaveTask?.value
         guard contextID == context, !Task.isCancelled else { return }
+        let catalog = UUID()
+        localCatalogGeneration = catalog
         let records = await store.localMusic(in: library)
-        guard contextID == context, !Task.isCancelled else { return }
+        guard contextID == context, !Task.isCancelled, localCatalogGeneration == catalog else { return }
+        let projection = await prepareDeviceProjection(library, records: records, generation: catalog)
+        guard contextID == context, !Task.isCancelled, localCatalogGeneration == catalog else { return }
+        guard let projection else {
+            message = "This device library could not be verified. The original files are unchanged."
+            return
+        }
         let snapshot = await store.localMusicQueue(in: library)
         guard contextID == context, !Task.isCancelled else { return }
         let batches = await store.localMusicImportBatches(in: library)
-        guard contextID == context, !Task.isCancelled else { return }
+        guard contextID == context, !Task.isCancelled, localCatalogGeneration == catalog else { return }
         deviceLibraryID = library
-        localMusicRecords = records
-        tracks = records.filter { $0.availability != .removed }.map(\.track)
-        catalogIsComplete = true
+        publishDeviceMusic(projection)
         musicImportBatch = batches.sorted { $0.createdAt > $1.createdAt }.first
         visualizerPreferences.switchScope(PrismVisualizerPreferences.deviceScopeID(libraryID: library.rawValue))
         restoringQueue = true
         let retirement = retireDeviceReceiverSourceOwner()
         guard contextID == context, !Task.isCancelled, deviceLibraryID == library,
               deviceReceiverSourceOperation == retirement, deviceReceiverSourceOwner == nil else { return }
-        playback.restore(entries: snapshot, acquisitionResolver: sourceResolver())
-        lastSavedQueue = snapshot
+        guard restoreOrdinaryQueue(snapshot, in: context) else {
+            if contextID == context { restoringQueue = false }
+            return
+        }
         restoringQueue = false
         isLoadingDeviceLibrary = false
         synchronizeLyrics()
-        await deviceCollection.activate(library: library, records: records)
+        await deviceCollection.activate(library: library, projection: projection)
         guard contextID == context, deviceLibraryID == library, !Task.isCancelled else { return }
+        privateListening.activate(.device(library), store: store)
+        scheduleCurrentAtmosphere()
         message = nil
     }
 
@@ -816,9 +1262,12 @@ final class MacAppModel {
                 guard self.contextID == context, self.deviceLibraryID == library, self.musicImportID == batchID,
                       self.isImportingMusic, self.acceptingMusicImportProgress, self.localCatalogGeneration == catalog,
                       self.musicImportProgress?.completedItems == progress.completedItems else { return }
-                self.localMusicRecords = records
-                self.tracks = records.filter { $0.availability != .removed }.map(\.track)
-                await self.deviceCollection.refresh(records: records)
+                let projection = await self.prepareDeviceProjection(library, records: records, generation: catalog)
+                guard self.contextID == context, self.deviceLibraryID == library, self.musicImportID == batchID,
+                      self.isImportingMusic, self.acceptingMusicImportProgress, self.localCatalogGeneration == catalog,
+                      self.musicImportProgress?.completedItems == progress.completedItems else { return }
+                self.publishDeviceMusic(projection)
+                await self.deviceCollection.refresh(projection: projection)
                 guard self.contextID == context, self.deviceLibraryID == library, self.musicImportID == batchID,
                       self.isImportingMusic, self.acceptingMusicImportProgress, self.localCatalogGeneration == catalog,
                       self.musicImportProgress?.completedItems == progress.completedItems else { return }
@@ -857,11 +1306,12 @@ final class MacAppModel {
         let records = await catalogReader(store, library)
         guard contextID == context, deviceLibraryID == library, musicImportID == batchID,
               localCatalogGeneration == catalog else { return }
-        localMusicRecords = records
-        tracks = records.filter { $0.availability != .removed }.map(\.track)
-        catalogIsComplete = true
+        let projection = await prepareDeviceProjection(library, records: records, generation: catalog)
+        guard contextID == context, deviceLibraryID == library, musicImportID == batchID,
+              localCatalogGeneration == catalog else { return }
+        publishDeviceMusic(projection)
         synchronizeLyrics()
-        await deviceCollection.refresh(records: records)
+        await deviceCollection.refresh(projection: projection)
     }
 
     func cancelMusicImport() {
@@ -890,7 +1340,7 @@ final class MacAppModel {
         localCatalogGeneration = UUID()
         retireLyrics()
         deviceLibraryID = nil
-        localMusicRecords = []
+        deviceMusicProjection = nil
         isLoadingDeviceLibrary = false
         isImportingMusic = false
         isCancellingMusicImport = false
@@ -903,8 +1353,8 @@ final class MacAppModel {
     func loadDemo() {
         retireRemotePlaylistContext()
         saveQueue()
+        // A browsing study never replaces the listener’s preferred device registry.
         clearDevicePresentation()
-        libraryDefaults.removeObject(forKey: Self.deviceSelectionKey)
         visualizerPreferences.switchScope(nil)
         let needsProfileLock = currentProfileID != nil || isHomeProfileLocked || showProfilePicker
         profileOperationID = UUID()
@@ -943,22 +1393,125 @@ final class MacAppModel {
         localPlaylists = []
         localPlaylistUndoIDs = []
         pendingLocalPlaylistOperations = []
-        downloadedIDs = []
-        downloadedTracks = []
+        retainedMusic = .empty
         catalogIsComplete = true
         transport.report(nil)
         lastSavedQueue = nil
         restoringQueue = false
         connectionStage = .idle
+        serviceError = nil
         message = nil
     }
 
-    func presentProfilePicker() async {
-        guard !showProfilePicker else { return }
-        if isUsingDeviceLibrary || isLoadingDeviceLibrary {
-            clearActiveAccountScope()
-            libraryDefaults.removeObject(forKey: Self.deviceSelectionKey)
+    var servicePolicy: MacServicePolicy {
+        MacServicePolicy(stage: connectionStage, linked: hasLinkedPlexAccount,
+            verified: signedIn && !isRestoringAccount && !isHomeProfileLocked && currentProfileID != nil,
+            disconnecting: isDisconnecting, disconnectFailed: disconnectFailed)
+    }
+
+    private var preservesDeviceSession: Bool {
+        MacServicePolicy.preservesDeviceSession(deviceLibraryID, loading: isLoadingDeviceLibrary)
+    }
+
+    /// A check is a local view of past boundaries, never a probe or a grant.
+    var connectionCheckScope: MacConnectionCheckScope? {
+        guard settingsCategory == .connectedServices, !isDemo, !isBusy, !isSigningIn,
+              !isDisconnecting, !isRestoringAccount, !showProfilePicker,
+              !isSelectingHomeProfile, !isLoadingHomeProfiles else { return nil }
+        return .init(presentation: libraryPresentationID, operation: operationID,
+                     profile: profileOperationID, picker: profilePickerPresentationID)
+    }
+
+    func serviceChecks(_ request: MacConnectionReview<PlexConnectionChecks>.Request) async -> PlexConnectionChecks? {
+        guard !Task.isCancelled, request.scope == connectionCheckScope else { return nil }
+        let result: PlexConnectionChecks
+        if let reviewed = request.clearing {
+            result = await plex.clearConnectionChecks(reviewed)
+        } else {
+            result = await plex.connectionChecks()
         }
+        guard !Task.isCancelled, request.scope == connectionCheckScope else { return nil }
+        return result
+    }
+
+    /// A local launch never restores a dormant Plex person. Check only for a saved grant here.
+    func inspectSavedService() async {
+        await start()
+        guard !Task.isCancelled, !isBusy, !showProfilePicker, !hasLinkedPlexAccount,
+              !isDisconnecting, !disconnectFailed else { return }
+        let expected = contextID, operation = operationID, profile = profileOperationID
+        let cancellation = authCancellationTask
+        await cancellation?.value
+        guard !Task.isCancelled, expected == contextID, operation == operationID,
+              profile == profileOperationID, !isDisconnecting else { return }
+        do {
+            let saved = try await plex.restoredAuthorizationAccountID()
+            guard !Task.isCancelled, expected == contextID, operation == operationID,
+                  profile == profileOperationID, !isDisconnecting, !showProfilePicker else { return }
+            if let saved {
+                authorizationAccountID = saved
+                hasLinkedPlexAccount = true
+                isHomeProfileLocked = true
+                connectionStage = .idle
+                serviceError = nil
+            }
+        } catch {
+            guard !Task.isCancelled, expected == contextID, operation == operationID,
+                  profile == profileOperationID, !isDisconnecting else { return }
+            connectionStage = .failed
+            serviceError = "This Mac couldn’t check the saved connection. Try again."
+        }
+    }
+
+    /// A local presentation can outlive several dormant account operations. A confirmation
+    /// belongs to one library, authorization attempt and person-selection operation.
+    struct ServiceRemoval: Equatable, Sendable {
+        fileprivate let presentation: UUID
+        fileprivate let operation: UUID
+        fileprivate let profile: UUID
+    }
+
+    var serviceRemoval: ServiceRemoval {
+        .init(presentation: contextID, operation: operationID, profile: profileOperationID)
+    }
+
+    func disconnectPlex(_ expected: ServiceRemoval) async {
+        guard expected == serviceRemoval, hasLinkedPlexAccount || disconnectFailed,
+              !showProfilePicker, !isBusy, !isDisconnecting else { return }
+        isDisconnecting = true
+        defer { isDisconnecting = false }
+        serviceError = nil
+        profileOperationID = UUID()
+        profileTask?.cancel()
+        profileTask = nil
+        profilePickerPresentationID = UUID()
+        homeProfiles = []
+        homeProfileError = nil
+        isHomeProfileLocked = true
+        if preservesDeviceSession || isDemo { cancelConnection() }
+        else { clearActiveAccountScope() }
+        hasLinkedPlexAccount = false
+        authorizationAccountID = nil
+        connectionStage = .idle
+        await profileCancellationTask?.value
+        await authCancellationTask?.value
+        await transferRetirement?.value
+        do {
+            try await plex.signOut()
+            isHomeProfileLocked = false
+            disconnectFailed = false
+        } catch {
+            disconnectFailed = true
+            serviceError = "This Mac couldn’t confirm removal of the saved connection. Retry disconnection."
+        }
+    }
+
+    func presentProfilePicker() async {
+        // A synthetic injected client and a reopened Settings scene both may start with a cold grant.
+        if !hasLinkedPlexAccount { await inspectSavedService() }
+        guard !Task.isCancelled, !showProfilePicker, !isBusy, hasLinkedPlexAccount, !isDisconnecting, !disconnectFailed,
+              !isLoadingDeviceLibrary, !isImportingMusic else { return }
+        serviceError = nil
         profilePickerPresentationID = UUID()
         showProfilePicker = true
         do { try await reloadHomeProfiles() } catch { /* The picker observes the sanitized error. */ }
@@ -986,13 +1539,20 @@ final class MacAppModel {
             guard session.authorizationAccountID == self.authorizationAccountID, session.profileID == id else {
                 throw MacHomeProfileError.message("Plex could not verify the selected profile. Choose your profile again.")
             }
-            await self.restoreAccount(session.profileID)
+            guard !self.isLoadingDeviceLibrary, !self.isImportingMusic else {
+                throw MacHomeProfileError.message("Wait for your music import to finish before switching libraries.")
+            }
+            let restored = await self.restoreAccount(session.profileID)
             try self.checkProfileOperation(attempt)
+            guard restored == self.contextID, self.accountID == session.profileID else {
+                throw MacHomeProfileError.message("Your library couldn’t be restored. Try again.")
+            }
             self.currentProfileID = session.profileID
             self.currentProfileDisplayName = session.displayName
             self.isHomeProfileLocked = false
-            self.activateVisualizerPreferences(for: session)
+            self.activateProfilePreferences(for: session)
             self.showProfilePicker = false
+            self.homeProfiles = []
             self.homeProfileError = nil
             self.refresh()
         }
@@ -1009,9 +1569,11 @@ final class MacAppModel {
         isLoadingHomeProfiles = false
         isSelectingHomeProfile = false
         homeProfiles = []
+        let lastError = homeProfileError
         homeProfileError = nil
         isHomeProfileLocked = hasLinkedPlexAccount
-        clearActiveAccountScope()
+        if !preservesDeviceSession { clearActiveAccountScope() }
+        serviceError = lastError
         let cancellation = enqueueProfileCancellation()
         await cancellation.value
     }
@@ -1028,7 +1590,7 @@ final class MacAppModel {
         isSelectingHomeProfile = selecting
         homeProfileError = nil
         isHomeProfileLocked = true
-        clearActiveAccountScope()
+        if !preservesDeviceSession { clearActiveAccountScope() }
         let authCancellation = authCancellationTask
         let task = Task { @MainActor in
             await cancellation.value
@@ -1066,11 +1628,10 @@ final class MacAppModel {
             if error is CancellationError { throw error }
             let safe = Self.safeMessage(for: error)
             homeProfileError = safe
-            message = "Choose and unlock your Plex profile to see its music."
             // Selection may have committed immediately before a later verification/cancellation
             // failure. Explicitly lock again; cancellation alone only invalidates pending requests.
             if selecting {
-                clearActiveAccountScope()
+                if !preservesDeviceSession { clearActiveAccountScope() }
                 await enqueueProfileCancellation().value
             }
             throw MacHomeProfileError.message(safe)
@@ -1099,16 +1660,23 @@ final class MacAppModel {
         return task
     }
 
-    /// Decorative preferences become visible only for this verified effective person.
-    private func activateVisualizerPreferences(for profile: PlexProfileSession?) {
+    /// Private preferences become visible only for this verified effective person.
+    private func activateProfilePreferences(for profile: PlexProfileSession?) {
         guard let profile, profile.authorizationAccountID == authorizationAccountID,
-              profile.profileID == accountID, !isHomeProfileLocked else {
+              profile.profileID == accountID, currentProfileID == accountID, !isHomeProfileLocked,
+              let principal = try? PlexListeningPrincipal(bootstrapAccountID: profile.authorizationAccountID,
+                                                          personID: profile.profileID) else {
+            retirePersonalListening()
+            privateListening.activate(nil, store: nil)
             visualizerPreferences.switchScope(nil)
             return
         }
+        if privateListening.scope != .plex(principal) { retirePersonalListening() }
+        privateListening.activate(.plex(principal), store: store)
         visualizerPreferences.switchScope(PrismVisualizerPreferences.scopeID(
             authorizationAccountID: profile.authorizationAccountID, profileID: profile.profileID))
         synchronizeLyrics()
+        scheduleCurrentAtmosphere()
     }
 
     private func clearActiveAccountScope() {
@@ -1133,7 +1701,7 @@ final class MacAppModel {
         isRestoringAccount = false
         tracks = []; playlists = []; localPlaylists = []
         localPlaylistUndoIDs = []; pendingLocalPlaylistOperations = []
-        downloadedIDs = []; downloadedTracks = []
+        retainedMusic = .empty
         servers = []; libraries = []
         selectedServerID = nil; selectedLibraryID = nil
         catalogIsComplete = false
@@ -1143,17 +1711,18 @@ final class MacAppModel {
         restoringQueue = false
         transport.report(nil)
         connectionStage = .idle
+        serviceError = nil
         message = nil
     }
 
-    func connect() {
-        guard !isSigningIn, !showProfilePicker else { return }
+    func connect(reconnect: Bool = false) {
+        guard !isBusy, !showProfilePicker, !isDisconnecting, !disconnectFailed, !signedIn else { return }
+        // Reauthorization never drops a saved grant on cancellation. The browser result
+        // still has to pass through an explicit Home profile choice in Settings.
+        guard !reconnect || (hasLinkedPlexAccount && isHomeProfileLocked) else { return }
         retireDownloadedPlaylistContext()
-        if isUsingDeviceLibrary || isLoadingDeviceLibrary {
-            clearActiveAccountScope()
-            libraryDefaults.removeObject(forKey: Self.deviceSelectionKey)
-        }
         cancelConnection()
+        let previousProfile = profileCancellationTask
         let cancellation = authCancellationTask
         let retirement = transferRetirement
         let initialRecovery = selectedPlexRecoveryIdentity()
@@ -1167,36 +1736,51 @@ final class MacAppModel {
         showConnectionStage(.restoringSession)
         operationTask = Task {
             var recovery = initialRecovery
+            await previousProfile?.value
             await cancellation?.value
             await retirement?.value
             do {
                 try checkOperation(attempt)
-                let authorization = try await plex.restoredAuthorizationAccountID()
-                try checkOperation(attempt)
-                authorizationAccountID = authorization
-                hasLinkedPlexAccount = authorization != nil
-                let needsProfileSelection = try await plex.homeSelectionRequired()
-                let activeProfile = await plex.activeProfileSession()
-                try checkOperation(attempt)
-                if authorization != nil && (needsProfileSelection || activeProfile == nil) {
-                    finishOperation(attempt)
-                    isHomeProfileLocked = true
-                    await presentProfilePicker()
-                    return
-                }
-                if let restored = try await plex.restoredAccountID() {
-                    let profile = await plex.activeProfileSession()
+                if !reconnect {
+                    let authorization = try await plex.restoredAuthorizationAccountID()
                     try checkOperation(attempt)
-                    isHomeProfileLocked = false
-                    await restoreAccount(restored)
+                    authorizationAccountID = authorization
+                    hasLinkedPlexAccount = authorization != nil
+                    let needsProfileSelection = try await plex.homeSelectionRequired()
+                    let activeProfile = await plex.activeProfileSession()
                     try checkOperation(attempt)
-                    currentProfileID = profile?.profileID
-                    currentProfileDisplayName = profile?.displayName
-                    activateVisualizerPreferences(for: profile)
-                    recovery = selectedPlexRecoveryIdentity()
-                    try await discoverAndLoad(attempt: attempt)
-                    finishOperation(attempt)
-                    return
+                    if authorization != nil && (needsProfileSelection || activeProfile == nil || preservesDeviceSession) {
+                        finishOperation(attempt)
+                        isHomeProfileLocked = true
+                        return
+                    }
+                    if let restored = try await plex.restoredAccountID() {
+                        let profile = await plex.activeProfileSession()
+                        try checkOperation(attempt)
+                        guard !preservesDeviceSession, MacServicePolicy.canRestore(bootstrap: authorization,
+                            verifiedBootstrap: profile?.authorizationAccountID, person: profile?.profileID,
+                            account: restored, requiresSelection: needsProfileSelection) else {
+                            isHomeProfileLocked = authorization != nil
+                            finishOperation(attempt)
+                            return
+                        }
+                        isHomeProfileLocked = false
+                        let restoredContext = await restoreAccount(restored)
+                        try checkOperation(attempt)
+                        guard restoredContext == contextID else {
+                            isHomeProfileLocked = true
+                            clearActiveAccountScope()
+                            serviceError = "Your library couldn’t be restored. Choose a profile to try again."
+                            return
+                        }
+                        currentProfileID = profile?.profileID
+                        currentProfileDisplayName = profile?.displayName
+                        activateProfilePreferences(for: profile)
+                        recovery = selectedPlexRecoveryIdentity()
+                        try await discoverAndLoad(attempt: attempt)
+                        finishOperation(attempt)
+                        return
+                    }
                 }
                 try checkOperation(attempt)
                 showConnectionStage(.openingBrowser)
@@ -1213,9 +1797,10 @@ final class MacAppModel {
                         try checkOperation(attempt)
                         authorizationAccountID = account
                         hasLinkedPlexAccount = true
-                        finishOperation(attempt)
                         isHomeProfileLocked = true
-                        await presentProfilePicker()
+                        try await plex.requireHomeProfileSelection()
+                        try checkOperation(attempt)
+                        finishOperation(attempt)
                         return
                     }
                     try await Task.sleep(for: .seconds(2))
@@ -1227,13 +1812,13 @@ final class MacAppModel {
                 if let error = error as? PlexError, error == .homeProfileSelectionRequired {
                     finishOperation(attempt)
                     isHomeProfileLocked = true
-                    await presentProfilePicker()
+                    if signedIn && !preservesDeviceSession { clearActiveAccountScope() }
                     return
                 }
                 if !(error is CancellationError) {
                     let explanation = connectionFailureMessage(for: error)
                     connectionStage = .failed
-                    message = explanation
+                    serviceError = explanation
                 }
                 finishOperation(attempt)
             }
@@ -1258,7 +1843,7 @@ final class MacAppModel {
         isSigningIn = false
         if wasBusy {
             connectionStage = .cancelled
-            message = "Connection cancelled."
+            serviceError = "Connection cancelled."
         }
     }
 
@@ -1272,78 +1857,176 @@ final class MacAppModel {
                 let records = await reader(store, library)
                 guard let self, self.contextID == context, self.deviceLibraryID == library,
                       self.localCatalogGeneration == catalog, !Task.isCancelled else { return }
-                self.localMusicRecords = records
-                self.tracks = records.filter { $0.availability != .removed }.map(\.track)
-                self.catalogIsComplete = true
-                await self.deviceCollection.refresh(records: records)
+                let projection = await self.prepareDeviceProjection(library, records: records, generation: catalog)
+                guard self.contextID == context, self.deviceLibraryID == library,
+                      self.localCatalogGeneration == catalog, !Task.isCancelled else { return }
+                self.publishDeviceMusic(projection)
+                await self.deviceCollection.refresh(projection: projection)
             }
             return
         }
-        guard !isDemo, signedIn else {
-            message = "Connect to Plex to browse your music."
+        guard !isBusy, !isDisconnecting, !showProfilePicker, !isRestoringAccount else { return }
+        guard !isDemo, signedIn, canUseSelectedLibrary else {
+            message = "Choose a music library in Settings."
             return
         }
         retireDownloadedPlaylistContext()
         beginOperation { attempt in try await self.discoverAndLoad(attempt: attempt) }
     }
 
-    func selectServer(_ server: PlexServer) {
-        guard servers.contains(where: { $0.id == server.id }) else { return }
-        guard !isBusy else { return }
+    /// Leaving a catalogue never detaches the verified person, changes a
+    /// provider account, or reassigns one library's automatic queue to another.
+    private func leaveCatalogue(server: PlexServer?, available: [MusicLibrary]) {
+        guard let accountID, !isUsingDeviceLibrary else { return }
+        let verified = privateListening.scope
+        saveQueue()
+        personal.suppressRetirementSave()
+        musicIntentCommands.admit()
+        playbackTask?.cancel()
+        playbackTask = nil
+        let wasRestoring = restoringQueue
+        restoringQueue = true
+        retireRemotePlaylistContext()
+        libraryPresentationID = UUID()
+        playback.clear()
+        releaseLease()
+        clearAtmosphere()
+        resetOutputRoutingContext()
+        lastSavedQueue = nil
+        selectedLibraryID = nil
+        selectedServerID = server?.id
+        libraryServerID = server?.id
+        libraries = server == nil ? [] : available
+        // clear() has retired the old resolver. Re-arm the ordinary queue
+        // for a first Add to Queue without authorizing a blank persistence.
+        playback.restore(entries: .init(), acquisitionResolver: sourceResolver())
+        tracks = []
+        playlists = []
+        catalogIsComplete = false
+        transport.report(nil)
+        message = nil
+        restoringQueue = wasRestoring
+        if case .plex(let principal) = verified,
+           principal.personID == accountID, currentProfileID == accountID,
+           principal.bootstrapAccountID == authorizationAccountID, !isHomeProfileLocked {
+            privateListening.activate(.plex(principal), store: store)
+        }
+        libraryDefaults.set(true, forKey: Self.selectionKey("reviewLibrary", account: accountID))
+        libraryDefaults.set(server?.id, forKey: Self.selectionKey("server", account: accountID))
+    }
+
+    func selectServer(_ requested: PlexServer, expected: MacCatalogueVisit) {
+        guard expected == catalogueVisit, !isBusy, !isDisconnecting,
+              canUseSelectedLibrary, !isUsingDeviceLibrary, !showProfilePicker,
+              let server = servers.first(where: { $0 == requested }) else { return }
         if selectedServerID == server.id {
             refresh()
             return
         }
-        selectedServerID = server.id
-        selectedLibraryID = nil
-        libraries = []
-        tracks = []
-        playlists = []
-        catalogIsComplete = false
+        leaveCatalogue(server: server, available: [])
         beginOperation { attempt in try await self.loadLibraries(server: server, attempt: attempt) }
     }
 
-    func selectLibrary(_ library: MusicLibrary) {
-        guard libraries.contains(where: { $0.id == library.id }) else { return }
-        guard selectedLibraryID != library.id,
-              let server = servers.first(where: { $0.id == selectedServerID }) else { return }
+    func selectLibrary(_ requested: MusicLibrary, expected: MacCatalogueVisit) {
+        guard expected == catalogueVisit,
+              !isDisconnecting, !isSigningIn, canUseSelectedLibrary, !isUsingDeviceLibrary, !showProfilePicker,
+              let server = servers.first(where: { $0.id == selectedServerID }), libraryServerID == server.id,
+              let library = libraries.first(where: { $0 == requested }), selectedLibraryID != library.id else { return }
+        leaveCatalogue(server: server, available: libraries)
         selectedLibraryID = library.id
-        tracks = []
-        playlists = []
-        catalogIsComplete = false
         beginOperation { attempt in try await self.loadLibrary(server: server, library: library, attempt: attempt) }
     }
 
     func play(_ tracks: [Track]) {
-        guard playableSelection(tracks) else { return }
+        play(MacQueueSelection(tracks: tracks, policy: .automatic, presentation: contextID))
+    }
+
+    private func playlistSnapshot(_ target: MacLocalPlaylistAdmission) -> LocalPlaylist? {
+        localPlaylists.first { $0.id == target.snapshot.id }
+    }
+
+    func isSelectionCurrent(_ selection: MacQueueSelection) -> Bool {
+        guard selection.presentation == libraryPresentationID,
+              selection.search?.accepts(musicSearchScope, policy: selection.policy) != false else { return false }
+        if let target = selection.playlist { return target.accepts(playlistSnapshot(target)) }
+        return true
+    }
+
+    /// A library action may replace a personal queue. Appending ordinary
+    /// entries would lose its managed source and undo identity, even if empty.
+    var canAppendToQueue: Bool { canUseSelectedLibrary && !playback.isPersonalQueue }
+    func canAppend(_ selection: MacQueueSelection) -> Bool {
+        canAppendToQueue && canQueue(selection)
+    }
+
+    func canQueue(_ selection: MacQueueSelection) -> Bool {
+        canUseSelectedLibrary && selection.accepts(scope: musicSearchScope, ready: downloadedIDs,
+            originals: retainedOriginals, currentPlaylist: selection.playlist.flatMap { playlistSnapshot($0) },
+            projection: deviceMusicProjection) &&
+            selection.tracks.allSatisfy { canPlay($0) }
+    }
+
+    private func admitQueueAction(_ selection: MacQueueSelection) -> MacQueueDispatch? {
+        guard isSelectionCurrent(selection) else {
+            transport.report("This selection changed. Choose the songs again.")
+            return nil
+        }
+        guard selection.presentation == contextID, playableSelection(selection.tracks) else { return nil }
+        guard let dispatch = MacQueueDispatch(selection, scope: musicSearchScope, ready: downloadedIDs,
+                originals: retainedOriginals, currentPlaylist: selection.playlist.flatMap { playlistSnapshot($0) },
+                projection: deviceMusicProjection) else {
+            transport.report("A saved original is no longer available. Your queue is unchanged.")
+            return nil
+        }
+        return dispatch
+    }
+
+    private func canDispatchQueueAction(_ dispatch: MacQueueDispatch) -> Bool {
+        let current = dispatch.playlist.flatMap { snapshot in localPlaylists.first { $0.id == snapshot.id } }
+        return canUseSelectedLibrary && dispatch.accepts(scope: musicSearchScope, ready: downloadedIDs,
+            originals: retainedOriginals, currentPlaylist: current, projection: deviceMusicProjection) &&
+            dispatch.entries.allSatisfy { canPlay($0.track) }
+    }
+
+    @discardableResult
+    func play(_ selection: MacQueueSelection) -> Bool {
+        guard let dispatch = admitQueueAction(selection) else { return false }
         let command = musicIntentCommands.admit()
         transport.report(nil)
         let resolver = sourceResolver()
-        let entries = tracks.map { QueueEntry(track: $0) }
-        let context = contextID
+        let context = contextID, capture = queueCommand
         playbackTask?.cancel()
         playbackTask = Task {
-            guard !Task.isCancelled, contextID == context, canUseSelectedLibrary,
+            guard !Task.isCancelled, contextID == context, queueCommand == capture, canDispatchQueueAction(dispatch),
                   musicIntentCommands.isCurrent(command) else { return }
             let retirement = retireDeviceReceiverSourceOwner()
-            guard !Task.isCancelled, contextID == context, canUseSelectedLibrary,
+            guard !Task.isCancelled, contextID == context, queueCommand == capture, canDispatchQueueAction(dispatch),
                   deviceReceiverSourceOperation == retirement, deviceReceiverSourceOwner == nil,
                   musicIntentCommands.isCurrent(command) else { return }
             musicIntentCommands.recordDispatch(command)
-            await playback.play(entries: entries, acquisitionResolver: resolver)
+            if playback.isPersonalQueue { saveQueue() }
+            await playback.play(entries: dispatch.entries, acquisitionResolver: resolver)
         }
+        return true
     }
 
     func playNext(_ tracks: [Track]) {
-        guard playableSelection(tracks) else { return }
-        musicIntentCommands.admit()
-        playback.append(tracks, playNext: true)
+        append(MacQueueSelection(tracks: tracks, policy: .automatic, presentation: contextID), playNext: true)
     }
 
     func enqueue(_ tracks: [Track]) {
-        guard playableSelection(tracks) else { return }
+        append(MacQueueSelection(tracks: tracks, policy: .automatic, presentation: contextID))
+    }
+
+    @discardableResult
+    func append(_ selection: MacQueueSelection, playNext: Bool = false) -> Bool {
+        guard canAppendToQueue else {
+            transport.report("Start a new queue to play songs outside this personal playlist.")
+            return false
+        }
+        guard let dispatch = admitQueueAction(selection) else { return false }
         musicIntentCommands.admit()
-        playback.append(tracks)
+        return playback.append(entries: dispatch.entries, playNext: playNext)
     }
 
     func togglePlayback() {
@@ -1352,30 +2035,30 @@ final class MacAppModel {
         transport.report(nil)
         playback.toggle()
     }
+    private func performQueueCommand(cancelPrevious: Bool = true,
+                                     _ action: @escaping @MainActor @Sendable (PlaybackController) async -> Void) {
+        let command = musicIntentCommands.admit()
+        let capture = queueCommand
+        if cancelPrevious { playbackTask?.cancel() }
+        let task = Task { @MainActor [weak self] in
+            guard let self, !Task.isCancelled, self.canUseSelectedLibrary,
+                  self.queueCommand == capture, self.musicIntentCommands.isCurrent(command) else { return }
+            self.musicIntentCommands.recordDispatch(command)
+            await action(self.playback)
+        }
+        if cancelPrevious { playbackTask = task }
+    }
+
     func next() {
         guard canUseSelectedLibrary, !playback.queue.isEmpty else { return }
-        let command = musicIntentCommands.admit()
-        let context = contextID
-        playbackTask?.cancel()
-        playbackTask = Task {
-            guard !Task.isCancelled, contextID == context, canUseSelectedLibrary,
-                  musicIntentCommands.isCurrent(command) else { return }
-            musicIntentCommands.recordDispatch(command)
-            await playback.next()
-        }
+        performQueueCommand { await $0.next() }
     }
+
     func previous() {
         guard canUseSelectedLibrary, playback.currentEntryID != nil else { return }
-        let command = musicIntentCommands.admit()
-        let context = contextID
-        playbackTask?.cancel()
-        playbackTask = Task {
-            guard !Task.isCancelled, contextID == context, canUseSelectedLibrary,
-                  musicIntentCommands.isCurrent(command) else { return }
-            musicIntentCommands.recordDispatch(command)
-            await playback.previous()
-        }
+        performQueueCommand { await $0.previous() }
     }
+
     func seek(to position: Double) {
         guard canUseSelectedLibrary, position.isFinite, playback.currentTrack != nil else { return }
         musicIntentCommands.admit()
@@ -1383,10 +2066,14 @@ final class MacAppModel {
     }
 
     private func captureSystemPlaybackContext() -> MacSystemPlaybackContext? {
-        guard canUseSelectedLibrary, !showProfilePicker, !isSelectingHomeProfile,
+        guard canUseSelectedLibrary, isUsingDeviceLibrary || (!showProfilePicker && !isSelectingHomeProfile),
               let store, let entry = playback.currentEntry else { return nil }
         let source: MacSystemPlaybackSource
-        if let library = deviceLibraryID {
+        if entry.listeningReference != nil {
+            guard let binding = personal.active,
+                  personal.admits(entry, binding: binding, current: personalPlaylistContext, store: store) else { return nil }
+            source = .personal(binding)
+        } else if let library = deviceLibraryID {
             guard deviceCollection.libraryID == library,
                   let record = localRecord(for: entry.track), record.isValid,
                   record.availability != .removed else { return nil }
@@ -1402,8 +2089,8 @@ final class MacAppModel {
                 libraryID: selectedLibraryID, storeIdentity: ObjectIdentifier(store))
         }
         return .init(presentationID: libraryPresentationID, sourceGeneration: sourceGeneration,
-            profileOperationID: profileOperationID, source: source, entry: entry,
-            canResume: canPlay(entry.track))
+            queueRevisionID: playback.queueRevisionID, profileOperationID: isUsingDeviceLibrary ? contextID : profileOperationID, source: source, entry: entry,
+            canResume: entry.listeningReference != nil || canPlay(entry.track))
     }
 
     /// A true result means accepted command intent, never completed seek/audible output.
@@ -1415,9 +2102,9 @@ final class MacAppModel {
         case .play:
             guard context.canResume else { return false }
         case .pause:
-            guard playback.isPlaying || playback.phase == .preparing else { return false }
+            guard playback.playbackRequested else { return false }
         case .toggle:
-            guard context.canResume || playback.isPlaying || playback.phase == .preparing else { return false }
+            guard context.canResume || playback.playbackRequested else { return false }
         case .stop:
             guard playback.phase != .idle else { return false }
         case .next:
@@ -1459,6 +2146,11 @@ final class MacAppModel {
               track == context.entry.track, let artworkStore else { return nil }
         let sizes = [2048, 1600, 1200, 1000, 800, 600, 400, 300]
         switch context.source {
+        case .personal(let binding):
+            guard let reference = context.entry.listeningReference else { return nil }
+            let bytes = await personalArtwork(for: track, reference: reference, in: binding.context, pixels: 600)
+            guard captureSystemPlaybackContext() == context else { return nil }
+            return bytes
         case .device(let library, _, let expectedRecord, _):
             guard let record = await verifiedLocalRecord(for: track, library: library,
                                                         context: context.presentationID),
@@ -1606,21 +2298,23 @@ final class MacAppModel {
         equalizerPreferenceError = Self.safeMessage(for: error)
     }
 
-    func setSleepTimer(minutes: Double? = nil, endOfTrack: Bool = false, endOfAlbum: Bool = false) {
-        guard minutes != nil || endOfTrack || endOfAlbum else { playback.setSleepTimer(); return }
-        guard playback.currentTrack != nil else {
-            message = "Choose music before setting a sleep timer."
-            return
+    var sleepTimerAdmission: MacSleepTimerAdmission {
+        .init(presentation: contextID, command: musicIntentCommands.current,
+              occurrence: playback.currentEntryID, revision: playback.sleepTimer.revision)
+    }
+
+    @discardableResult
+    func setSleepTimer(minutes: Double? = nil, endOfTrack: Bool = false, endOfAlbum: Bool = false,
+                       expected: MacSleepTimerAdmission) -> Bool {
+        guard expected == sleepTimerAdmission else { return false }
+        if minutes != nil || endOfTrack || endOfAlbum {
+            guard canUseSelectedLibrary, playback.currentTrack != nil else { return false }
         }
         if let minutes {
-            guard minutes.isFinite, minutes > 0, minutes <= 1440 else {
-                message = "Choose a timer longer than zero and no more than 24 hours."
-                return
-            }
-            playback.setSleepTimer(seconds: minutes * 60)
-        } else {
-            playback.setSleepTimer(endOfTrack: endOfTrack, endOfAlbum: !endOfTrack && endOfAlbum)
+            guard minutes.isFinite, minutes > 0, minutes <= 1440 else { return false }
         }
+        return playback.setSleepTimer(seconds: minutes.map { $0 * 60 }, endOfTrack: endOfTrack,
+            endOfAlbum: endOfAlbum, expectedRevision: expected.revision)
     }
 
     /// Creates only a playlist on this Mac; the shared store commits its recovery journal atomically.
@@ -1655,18 +2349,11 @@ final class MacAppModel {
         }
     }
 
-    func removeLocalPlaylistEntries(id: UUID, entryIDs: Set<String>) async throws {
-        guard !entryIDs.isEmpty else { return }
+    func editVisibleLocalPlaylist(_ target: MacLocalPlaylistAdmission, edit: MacLocalPlaylistAdmission.Edit) async throws {
+        guard !isEditingLocalPlaylists, canEditLocalPlaylists,
+              target.acceptsEdit(playlistSnapshot(target)) else { throw MacLocalPlaylistError.invalidScope }
         try await withLocalPlaylistStore { store, account in
-            _ = try await store.editLocalPlaylist(id, account: account, intent: .remove(entryIDs.sorted()))
-        }
-    }
-
-    /// The store moves selected occurrences in canonical order. A nil anchor means the front.
-    func moveLocalPlaylistEntries(id: UUID, entryIDs: Set<String>, after anchor: String?) async throws {
-        guard !entryIDs.isEmpty else { return }
-        try await withLocalPlaylistStore { store, account in
-            _ = try await store.editLocalPlaylist(id, account: account, intent: .move(entryIDs.sorted(), after: anchor))
+            try await target.apply(edit, in: store, account: account)
         }
     }
 
@@ -1680,6 +2367,7 @@ final class MacAppModel {
 
     /// Captures the canonical queue without altering playback or queue occurrence identities.
     func saveQueueAsLocalPlaylist(title: String) async throws -> UUID {
+        guard playback.queue.allSatisfy({ $0.listeningReference == nil }) else { throw MacLocalPlaylistError.invalidScope }
         let snapshot = playback.queue.map(\.track)
         guard !snapshot.isEmpty else { throw MacLocalPlaylistError.emptyQueue }
         return try await createLocalPlaylist(title: title, tracks: snapshot)
@@ -1785,27 +2473,14 @@ final class MacAppModel {
 
     func selectQueueEntry(_ id: UUID) {
         guard canUseSelectedLibrary, playback.queue.contains(where: { $0.id == id }) else { return }
-        let command = musicIntentCommands.admit()
-        let context = contextID
-        playbackTask?.cancel()
-        playbackTask = Task {
-            guard !Task.isCancelled, contextID == context, canUseSelectedLibrary,
-                  musicIntentCommands.isCurrent(command) else { return }
-            musicIntentCommands.recordDispatch(command)
-            await playback.select(id)
-        }
+        performQueueCommand { await $0.select(id) }
     }
 
     func removeQueueEntries(_ ids: Set<UUID>) {
         guard canUseSelectedLibrary else { return }
         let selected = Set(playback.queue.filter { ids.contains($0.id) }.map(\.id))
-        guard !selected.isEmpty else { return }
-        musicIntentCommands.admit()
-        let context = contextID
-        Task {
-            guard !Task.isCancelled, contextID == context, canUseSelectedLibrary else { return }
-            await playback.remove(selected)
-        }
+        guard !selected.isEmpty, selected == ids else { return }
+        performQueueCommand(cancelPrevious: false) { await $0.remove(selected) }
     }
 
     func moveQueueEntry(id: UUID, offset: Int) {
@@ -1827,15 +2502,7 @@ final class MacAppModel {
 
     func undoQueueEdit() {
         guard canUseSelectedLibrary, playback.canUndoQueue else { return }
-        let command = musicIntentCommands.admit()
-        let context = contextID
-        playbackTask?.cancel()
-        playbackTask = Task {
-            guard !Task.isCancelled, contextID == context, canUseSelectedLibrary,
-                  musicIntentCommands.isCurrent(command) else { return }
-            musicIntentCommands.recordDispatch(command)
-            await playback.undoQueue()
-        }
+        performQueueCommand { await $0.undoQueue() }
     }
 
     /// Queries project only the explicitly selected device registry; parked Plex stays hidden.
@@ -1858,7 +2525,17 @@ final class MacAppModel {
         try await performMusicIntent(.track(id), context: expectedContextID)
     }
     func intentPlayAlbum(id: String, expectedContextID: UUID) async throws {
-        try await performMusicIntent(.album(id), context: expectedContextID)
+        try await performMusicIntent(.album(id, availableOnly: nil), context: expectedContextID)
+    }
+
+    /// Command Search requires an explicit choice before skipping unavailable
+    /// songs. The system Play Album intent continues to require the full album.
+    func playAvailableDeviceAlbum(id: String, expected: MacAlbumPlayback, session: UUID) async throws {
+        guard expected.isPartial, expected.selection.policy == .automatic else {
+            throw MacMusicIntentError.contentUnavailable
+        }
+        try await performMusicIntent(.album(id, availableOnly: expected),
+            context: expected.selection.presentation, session: session)
     }
     func intentPlayDevicePlaylist(id: String, expectedContextID: UUID,
                                  expectedPlaylistSessionID: UUID) async throws {
@@ -1873,7 +2550,9 @@ final class MacAppModel {
         else { throw MacMusicIntentError.equalizerNotReady }
     }
 
-    private enum MusicIntentSelection: Sendable { case track(String), album(String), playlist(String) }
+    private enum MusicIntentSelection: Sendable {
+        case track(String), album(String, availableOnly: MacAlbumPlayback?), playlist(String)
+    }
     private struct MusicIntentInput: Sendable {
         let records: [LocalMusicRecord]
         let playlists: [DevicePlaylist]
@@ -1908,10 +2587,16 @@ final class MacAppModel {
             guard let record = input.records.first(where: { MacMusicIntentCatalog.mediaID($0.id.mediaID) == id })
             else { throw MacMusicIntentError.contentUnavailable }
             return try MacMusicIntentCatalog.admittedTracks([record.track], records: input.records, in: library)
-        case .album(let id):
+        case .album(let id, let expected):
             let catalog = try MacMusicIntentCatalog.make(contextID: context, libraryID: library,
                 playlistSessionID: session, records: input.records, playlists: [], canSetEqualizer: false)
             guard let album = catalog.albums.first(where: { $0.id == id }) else { throw MacMusicIntentError.contentUnavailable }
+            if let expected {
+                let records = macUniqueMediaIndex(input.records, id: \.id.mediaID)
+                let current = MacAlbumPlayback(album.tracks, source: .device(library, records: records), presentation: context)
+                guard current.isPartial, expected == current else { throw MacMusicIntentError.contextChanged }
+                return try MacMusicIntentCatalog.admittedTracks(current.selection.tracks, records: input.records, in: library)
+            }
             return try MacMusicIntentCatalog.admittedTracks(album.tracks, records: input.records, in: library)
         case .playlist:
             guard let snapshot = input.snapshot else { throw MacMusicIntentError.contentUnavailable }
@@ -1926,33 +2611,41 @@ final class MacAppModel {
         let session = deviceCollection.librarySessionID
         guard expectedSession == nil || expectedSession == session else { throw MacMusicIntentError.contextChanged }
         let command = musicIntentCommands.admit()
+        let revision = playback.queueRevisionID
         let previousEntries = playback.queue.map(\.id), previousCurrent = playback.currentEntryID
         let selected = try await Self.readMusicIntentSelection(store: store, library: library,
             selection: selection, context: context, session: session)
         try checkMusicIntentContext(context, library: library, session: session)
-        guard musicIntentCommands.isCurrent(command), playback.queue.map(\.id) == previousEntries,
+        guard musicIntentCommands.isCurrent(command), playback.queueRevisionID == revision,
+              playback.queue.map(\.id) == previousEntries,
               playback.currentEntryID == previousCurrent else { throw MacMusicIntentError.contextChanged }
         try checkMusicIntentContext(context, library: library, session: session)
-        guard musicIntentCommands.isCurrent(command) else { throw MacMusicIntentError.contextChanged }
-        // One index validates the complete visible registry; repeated large playlists
-        // must not perform one linear catalog scan per occurrence on MainActor.
-        _ = try MacMusicIntentCatalog.admittedTracks(selected, records: localMusicRecords, in: library)
+        guard musicIntentCommands.isCurrent(command), playback.queueRevisionID == revision else { throw MacMusicIntentError.contextChanged }
+        // Match the Store's current selection to the same immutable projection
+        // used by the window and player, including any repeated occurrences.
+        guard let projection = deviceMusicProjection, !selected.isEmpty,
+              selected.allSatisfy({ projection.canPlay($0, in: library) }) else {
+            throw MacMusicIntentError.contentUnavailable
+        }
         transport.report(nil)
         let resolver = sourceResolver()
         let entries = selected.map { QueueEntry(track: $0) }
         playbackTask?.cancel()
         let task = Task { [weak self] in
             guard let self, !Task.isCancelled, self.contextID == context, self.canUseSelectedLibrary,
-                  self.deviceLibraryID == library, self.deviceCollection.libraryID == library,
-                  self.deviceCollection.librarySessionID == session, self.musicIntentCommands.isCurrent(command),
+                  self.deviceLibraryID == library, self.deviceMusicProjection == projection,
+                  self.deviceCollection.libraryID == library, self.deviceCollection.librarySessionID == session,
+                  self.musicIntentCommands.isCurrent(command), self.playback.queueRevisionID == revision,
                   self.playback.queue.map(\.id) == previousEntries, self.playback.currentEntryID == previousCurrent else { return }
             self.musicIntentCommands.recordDispatch(command)
             let retirement = self.retireDeviceReceiverSourceOwner()
             guard !Task.isCancelled, self.contextID == context, self.canUseSelectedLibrary,
-                  self.deviceLibraryID == library, self.deviceCollection.librarySessionID == session,
-                  self.musicIntentCommands.isCurrent(command), self.playback.queue.map(\.id) == previousEntries,
+                  self.deviceLibraryID == library, self.deviceMusicProjection == projection,
+                  self.deviceCollection.librarySessionID == session, self.musicIntentCommands.isCurrent(command), self.playback.queueRevisionID == revision,
+                  self.playback.queue.map(\.id) == previousEntries,
                   self.playback.currentEntryID == previousCurrent, self.deviceReceiverSourceOperation == retirement,
                   self.deviceReceiverSourceOwner == nil else { return }
+            if self.playback.isPersonalQueue { self.saveQueue() }
             await self.playback.play(entries: entries, startingAtIndex: 0, acquisitionResolver: resolver)
         }
         playbackTask = task
@@ -1980,13 +2673,13 @@ final class MacAppModel {
         guard canUseSelectedLibrary else { throw MacPlaybackActionError.noCurrentTrack }
         guard playback.currentEntryID != nil else { throw MacPlaybackActionError.noCurrentTrack }
         musicIntentCommands.admit()
-        guard !playback.isPlaying, playback.phase != .preparing else { return }
+        guard !playback.playbackRequested else { return }
         playback.resume()
     }
 
-    func intentNext(expectedCurrentEntryID: UUID) async throws {
+    func intentNext(expectedCurrentEntryID: UUID, stamp: MacPersonalQueueStamp) async throws {
         guard canUseSelectedLibrary else { throw MacPlaybackActionError.noCurrentTrack }
-        guard playback.currentEntryID == expectedCurrentEntryID else {
+        guard stamp == personalQueueStamp, playback.currentEntryID == expectedCurrentEntryID else {
             throw MacPlaybackActionError.queueChanged
         }
         guard let index = playback.queue.firstIndex(where: { $0.id == expectedCurrentEntryID }),
@@ -1998,19 +2691,15 @@ final class MacAppModel {
     }
 
     func download(_ tracks: [Track]) {
-        guard !tracks.isEmpty else { return }
-        guard !isRemovingDownloads else { return }
-        guard canDownload, let context = captureDownloadedPlaylistContext(), let store else {
-            message = isDemo ? "Sample albums have no audio files to download. Connect to Plex for your music." : "Connect to your music server before downloading."
-            return
-        }
+        guard !tracks.isEmpty, canDownload,
+              let context = captureDownloadedPlaylistContext(), let store else { return }
         var seen: Set<MediaID> = []
         let unique = tracks.filter {
             $0.id.account == context.accountID && $0.id.server == context.serverID && seen.insert($0.id).inserted
         }
         guard !unique.isEmpty else { return }
         do {
-            _ = try startDownloadOperation(context: context, collectionID: nil) { owner in
+            _ = try startDownloadOperation(.originals, context: context, collectionID: nil) { owner in
                 self.activeDownloadIDs = Set(unique.map(\.id))
                 for track in unique {
                     _ = try await self.acquireDownloadedOriginal(track, retentionID: Self.retentionID(for: track.id),
@@ -2058,10 +2747,14 @@ final class MacAppModel {
     }
 
     /// Admission is synchronous. The one handle includes retired work, membership and all nested awaits.
-    private func startDownloadOperation(context: MacDownloadedPlaylistContext, collectionID: String?, isRemoval: Bool = false,
+    private func startDownloadOperation(_ kind: MacOfflineOperation, context: MacDownloadedPlaylistContext, collectionID: String?,
         removalCollectionID: String? = nil,
         operation: @escaping @MainActor (UUID) async throws -> DownloadCollection?) throws -> Task<DownloadCollection?, any Error> {
         try checkDownloadedPlaylistContext(context)
+        guard kind.permitsAcquisitionOrRemoval(canAcquire: canRequestOfflineOriginals) else {
+            throw PlexError.downloadEligibilityUnverified
+        }
+        let isRemoval = kind == .removal
         guard !isBusy, (isRemoval || !isRemovingDownloads), transferTask == nil else { throw MacDownloadedPlaylistError.busy }
         if let collectionID,
            removedDownloadedPlaylists.contains(Self.downloadedPlaylistRemovalKey(account: context.accountID, collectionID: collectionID)) {
@@ -2157,6 +2850,7 @@ final class MacAppModel {
     }
 
     private func retireDownloadedPlaylistContext() {
+        storageWork?.cancel()
         downloadedPlaylistEpoch = UUID()
         retireDownloadOperation()
         downloadedPlaylistReadOwner = nil
@@ -2169,9 +2863,11 @@ final class MacAppModel {
     @discardableResult
     func captureDownloadedPlaylist(_ playlist: MusicPlaylist,
                                    expectedContext context: MacDownloadedPlaylistContext) async throws -> DownloadCollection {
+        try checkDownloadedPlaylistContext(context)
+        guard canRequestOfflineOriginals else { throw PlexError.downloadEligibilityUnverified }
         guard let store, playlist.id.account == context.accountID, playlist.id.server == context.serverID,
               !playlist.id.library.isEmpty, !playlist.id.key.isEmpty else { throw MacDownloadedPlaylistError.unavailable }
-        let task = try startDownloadOperation(context: context, collectionID: nil) { owner in
+        let task = try startDownloadOperation(.capture, context: context, collectionID: nil) { owner in
             self.downloadedPlaylistOperation = .init(id: owner, collectionID: nil, phase: .readingMembership)
             let entries = try await self.plex.playlistEntries(playlist: playlist)
             try self.checkDownloadOperation(owner, context: context)
@@ -2198,7 +2894,7 @@ final class MacAppModel {
     /// Retries the identical persisted copy; it never rereads or replaces remote membership.
     func retryDownloadedPlaylist(_ collectionID: String, expectedContext context: MacDownloadedPlaylistContext) async throws {
         guard let store else { throw MacDownloadedPlaylistError.unavailable }
-        let task = try startDownloadOperation(context: context, collectionID: collectionID) { owner in
+        let task = try startDownloadOperation(.retry, context: context, collectionID: collectionID) { owner in
             self.downloadedPlaylistOperation = .init(id: owner, collectionID: collectionID, phase: .retainingOriginals)
             let snapshots = try await store.downloadedPlaylistSnapshots(account: context.accountID)
             try self.checkDownloadOperation(owner, context: context)
@@ -2235,12 +2931,16 @@ final class MacAppModel {
     private func acquireDownloadedOriginal(_ track: Track, retentionID: String, context: MacDownloadedPlaylistContext,
         owner: UUID, store: LibraryStore, completed: Int, total: Int) async throws -> Bool {
         try checkDownloadOperation(owner, context: context)
+        guard canRequestOfflineOriginals else { throw PlexError.downloadEligibilityUnverified }
+        guard track.id.account == context.accountID, track.id.server == context.serverID else {
+            throw LibraryStoreError.invalidScope
+        }
         var reused = false
         let retained = await store.downloads(account: context.accountID)
         try checkDownloadOperation(owner, context: context)
         let candidates = retained.filter { $0.id == track.id }
         if track.parts.count == 1, candidates.count == 1, let candidate = candidates.first,
-           candidate.track == track, candidate.quality == .original {
+           track.matchesRetainedOriginal(candidate.track, bytes: candidate.bytes), candidate.quality == .original {
             do {
                 let localURL = try await store.localURL(for: track.id)
                 try checkDownloadOperation(owner, context: context)
@@ -2256,7 +2956,7 @@ final class MacAppModel {
         }
         try checkDownloadOperation(owner, context: context)
         if !reused {
-            guard let part = track.parts.first else { throw MusicError.unsupportedMedia }
+            guard track.parts.count == 1, let part = track.parts.first else { throw MusicError.unsupportedMedia }
             let request = try await plex.mediaRequest(track: track, download: true)
             try checkDownloadOperation(owner, context: context)
             let progressOwner = UUID()
@@ -2308,12 +3008,10 @@ final class MacAppModel {
 
     private func refreshDownloadedMusic(context: MacDownloadedPlaylistContext, owner: UUID, store: LibraryStore) async throws {
         try checkDownloadOperation(owner, context: context)
-        let snapshots = try await store.downloadedPlaylistSnapshots(account: context.accountID)
+        let saved = try await MacSavedMusicInventory.read(in: store, account: context.accountID)
         try checkDownloadOperation(owner, context: context)
-        publishDownloadedPlaylists(snapshots, context: context)
-        let ready = await store.downloads(account: context.accountID)
-        try checkDownloadOperation(owner, context: context)
-        downloadedIDs = Set(ready.map(\.id)); downloadedTracks = ready.map(\.track)
+        publishDownloadedPlaylists(saved.playlists, context: context)
+        publishRetainedFiles(saved.retained)
     }
 
     /// This saved-list read is one genuine Store turn and never calls Plex.
@@ -2326,10 +3024,12 @@ final class MacAppModel {
             let retirement = transferRetirement
             await retirement?.value
             try checkDownloadedPlaylistContext(context)
-            let snapshots = try await store.downloadedPlaylistSnapshots(account: context.accountID)
+            let saved = try await MacSavedMusicInventory.read(in: store, account: context.accountID)
             try checkDownloadedPlaylistContext(context)
             guard downloadedPlaylistReadOwner == owner else { throw CancellationError() }
-            publishDownloadedPlaylists(snapshots, context: context); downloadedPlaylistError = nil
+            publishDownloadedPlaylists(saved.playlists, context: context)
+            publishRetainedFiles(saved.retained)
+            downloadedPlaylistError = nil
         } catch {
             if downloadedPlaylistReadOwner == owner, matchesDownloadedPlaylistContext(context) { downloadedPlaylistError = Self.safeMessage(for: error) }
             throw error
@@ -2375,7 +3075,7 @@ final class MacAppModel {
         isRemovingDownloads = true
         let task: Task<DownloadCollection?, any Error>
         do {
-            task = try startDownloadOperation(context: context, collectionID: nil, isRemoval: true, removalCollectionID: collectionID) { owner in
+            task = try startDownloadOperation(.removal, context: context, collectionID: nil, removalCollectionID: collectionID) { owner in
                 let before = try await store.downloadedPlaylistSnapshots(account: context.accountID)
                 try self.checkDownloadOperation(owner, context: context)
                 guard let saved = before.first(where: { $0.id == collectionID }) else { throw LibraryStoreError.missingPlaylist }
@@ -2426,21 +3126,25 @@ final class MacAppModel {
     }
 
     func playDownloadedPlaylist(_ collectionID: String, selectedOccurrenceIDs: Set<UUID>? = nil,
-                                expectedContext context: MacDownloadedPlaylistContext) async throws {
+                                expectedContext context: MacDownloadedPlaylistContext,
+                                stamp: MacPersonalQueueStamp? = nil) async throws {
         try checkDownloadedPlaylistContext(context)
+        guard stamp == nil || stamp == personalQueueStamp else { throw MacDownloadedPlaylistError.contextChanged }
         let command = musicIntentCommands.admit()
+        let capture = queueCommand
         let entries = try await downloadedPlaylistQueueEntries(collectionID, selectedOccurrenceIDs: selectedOccurrenceIDs, expectedContext: context)
         try checkDownloadedPlaylistContext(context)
-        guard musicIntentCommands.isCurrent(command) else { throw MacDownloadedPlaylistError.contextChanged }
+        guard queueCommand == capture, musicIntentCommands.isCurrent(command) else { throw MacDownloadedPlaylistError.contextChanged }
         guard !entries.isEmpty else { throw MacDownloadedPlaylistError.invalidSelection }
         transport.report(nil); playbackTask?.cancel()
         let resolver = sourceResolver(), retirement = retireDeviceReceiverSourceOwner()
         guard matchesDownloadedPlaylistContext(context), deviceReceiverSourceOperation == retirement, deviceReceiverSourceOwner == nil
         else { throw MacDownloadedPlaylistError.contextChanged }
         let task = Task { @MainActor in
-            guard !Task.isCancelled, self.matchesDownloadedPlaylistContext(context),
+            guard !Task.isCancelled, self.matchesDownloadedPlaylistContext(context), self.queueCommand == capture,
                   self.musicIntentCommands.isCurrent(command) else { return }
             self.musicIntentCommands.recordDispatch(command)
+            if self.playback.isPersonalQueue { self.saveQueue() }
             await self.playback.play(entries: entries, acquisitionResolver: resolver)
         }
         playbackTask = task
@@ -2448,25 +3152,47 @@ final class MacAppModel {
     }
 
     func enqueueDownloadedPlaylist(_ collectionID: String, selectedOccurrenceIDs: Set<UUID>? = nil, playNext: Bool = false,
-                                   expectedContext context: MacDownloadedPlaylistContext) async throws {
+                                   expectedContext context: MacDownloadedPlaylistContext,
+                                   stamp: MacPersonalQueueStamp? = nil) async throws {
+        try checkDownloadedPlaylistContext(context)
+        guard canAppendToQueue, stamp == nil || stamp == personalQueueStamp else {
+            throw MacDownloadedPlaylistError.contextChanged
+        }
+        let command = musicIntentCommands.admit()
+        let capture = queueCommand
         let entries = try await downloadedPlaylistQueueEntries(collectionID, selectedOccurrenceIDs: selectedOccurrenceIDs, expectedContext: context)
         try checkDownloadedPlaylistContext(context)
+        guard canAppendToQueue, queueCommand == capture, musicIntentCommands.isCurrent(command) else {
+            throw MacDownloadedPlaylistError.contextChanged
+        }
         guard !entries.isEmpty else { throw MacDownloadedPlaylistError.invalidSelection }
-        musicIntentCommands.admit()
+        musicIntentCommands.recordDispatch(command)
         guard playback.append(entries: entries, playNext: playNext) else { throw MacDownloadedPlaylistError.invalidSelection }
     }
 
-    func removeDownloads(_ tracks: [Track]) {
-        guard let store, let context = captureDownloadedPlaylistContext(), !isRemovingDownloads else { return }
-        let retained = tracks.filter { $0.id.account == context.accountID && downloadedIDs.contains($0.id) }
-        guard !retained.isEmpty else { return }
-        guard transferTask == nil || !activeDownloadIDs.isDisjoint(with: retained.map(\.id)) else {
+    func downloadRemoval(for selection: MacQueueSelection) -> MacDownloadRemoval? {
+        guard !isBusy, !isTransferringDownloads, !isRemovingDownloads, !musicStorageBusy,
+              canUseSelectedLibrary, captureDownloadedPlaylistContext() != nil,
+              isSelectionCurrent(selection) else { return nil }
+        return MacDownloadRemoval(selection, scope: musicSearchScope, retained: retainedMusic)
+    }
+
+    private func acceptsRemoval(_ request: MacDownloadRemoval, confirmation: UUID) -> Bool {
+        isSelectionCurrent(request.selection) &&
+        request.accepts(musicSearchScope, retained: retainedMusic, confirmation: confirmation)
+    }
+
+    func removeDownloads(_ request: MacDownloadRemoval, confirmation: UUID) {
+        guard let store, let context = captureDownloadedPlaylistContext(), !isRemovingDownloads,
+              acceptsRemoval(request, confirmation: confirmation) else { return }
+        guard transferTask == nil, !musicStorageBusy else {
             message = Self.safeMessage(for: MacDownloadedPlaylistError.busy); return
         }
+        let retained = request.tracks
         retireDownloadOperation()
         isRemovingDownloads = true
         do {
-            _ = try startDownloadOperation(context: context, collectionID: nil, isRemoval: true) { owner in
+            _ = try startDownloadOperation(.removal, context: context, collectionID: nil) { owner in
                 self.downloadedPlaylistOperation = nil
                 var artworkOriginals: [MediaID: URL] = [:]
                 if self.artworkStore != nil {
@@ -2475,10 +3201,15 @@ final class MacAppModel {
                         try self.checkDownloadOperation(owner, context: context)
                     }
                 }
-                for track in retained {
-                    try self.checkDownloadOperation(owner, context: context)
-                    try await store.removeRetention(Self.retentionID(for: track.id), account: context.accountID)
-                    try self.checkDownloadOperation(owner, context: context)
+                try self.checkDownloadOperation(owner, context: context)
+                guard self.acceptsRemoval(request, confirmation: confirmation) else { throw CancellationError() }
+                do {
+                    try await request.remove(in: store, current: self.musicSearchScope, confirmation: confirmation)
+                } catch {
+                    // Another owner can change a file while the dialog is open.
+                    // Reconcile only this verified listener's inventory.
+                    try? await self.refreshDownloadedMusic(context: context, owner: owner, store: store)
+                    throw error
                 }
                 try await self.refreshDownloadedMusic(context: context, owner: owner, store: store)
                 if let artworkStore = self.artworkStore {
@@ -2489,8 +3220,8 @@ final class MacAppModel {
                         try self.checkDownloadOperation(owner, context: context)
                     }
                 }
-                if retained.contains(where: { self.downloadedIDs.contains($0.id) }) {
-                    self.message = "These recordings are still retained by another downloaded collection."
+                if retained.contains(where: { self.hasRetainedOriginal(for: $0) }) {
+                    self.message = "Songs saved by a playlist stay available in Downloads."
                 }
                 return nil
             }
@@ -2545,7 +3276,7 @@ final class MacAppModel {
             owner = MacReceiverDeliverySourceOwner(store: store, context: capture,
                 currentContext: { [weak self] in self?.captureDeviceReceiverSourceContext() },
                 currentRecord: { [weak self] mediaID in
-                    self?.localMusicRecords.first { $0.id.mediaID == mediaID }
+                    self?.deviceMusicProjection?.record(for: mediaID)
                 }, currentEntry: { [weak self] in self?.playback.currentEntry })
             guard captureDeviceReceiverSourceContext() == capture, playback.currentEntry == entry else {
                 owner.retire()
@@ -2617,24 +3348,24 @@ final class MacAppModel {
         let localRecord: LocalMusicRecord?
     }
 
-    private func sourceResolver() -> PlaybackQueueEntryAcquisitionResolver {
+    private func sourceResolver(personal binding: MacPersonalPlayback? = nil) -> PlaybackQueueEntryAcquisitionResolver {
         let context = contextID
         return { [weak self] entry in
             guard let self else { throw CancellationError() }
-            return try await self.resolveSource(for: entry, context: context)
+            return try await self.resolveSource(for: entry, context: context, personal: binding)
         }
     }
 
     private func checkPlaybackAcquisition(_ context: PlaybackAcquisitionContext) throws {
         try Task.checkCancellation()
         guard context.presentationID == contextID, context.generation == sourceGeneration,
-              context.profileOperationID == profileOperationID,
-              context.authorizationAccountID == authorizationAccountID, context.accountID == accountID,
+              isUsingDeviceLibrary || (context.profileOperationID == profileOperationID &&
+                  context.authorizationAccountID == authorizationAccountID), context.accountID == accountID,
               context.profileID == currentProfileID, context.serverID == selectedServerID,
               context.libraryID == selectedLibraryID, context.deviceLibraryID == deviceLibraryID,
               context.deviceReceiverOperationID == deviceReceiverSourceOperation,
               context.localCatalogGeneration == localCatalogGeneration,
-              canUseSelectedLibrary, !showProfilePicker, !isSelectingHomeProfile,
+              canUseSelectedLibrary, isUsingDeviceLibrary || (!showProfilePicker && !isSelectingHomeProfile),
               context.storeID == store.map(ObjectIdentifier.init) else { throw CancellationError() }
         if let library = context.deviceLibraryID {
             guard deviceCollection.libraryID == library,
@@ -2645,10 +3376,11 @@ final class MacAppModel {
         }
     }
 
-    private func capturePlaybackLease(_ lease: (id: UUID, url: URL), store: LibraryStore) -> PlaybackSourceAcquisition {
+    private func capturePlaybackLease(_ lease: (id: UUID, url: URL), store: LibraryStore,
+                                      listeningReference: ListeningRecordingReference? = nil) -> PlaybackSourceAcquisition {
         let captureID = UUID()
         playbackLeaseIDs.insert(captureID)
-        return PlaybackSourceAcquisition(source: .local(lease.url)) { [weak self] in
+        return PlaybackSourceAcquisition(source: .local(lease.url), listeningReference: listeningReference) { [weak self] in
             try await store.releasePlaybackLease(lease.id)
             await self?.finishPlaybackLease(captureID)
         }
@@ -2689,7 +3421,8 @@ final class MacAppModel {
         return try store.acquireLocalMusicPlaybackLease(for: current.id, in: library)
     }
 
-    private func resolveSource(for entry: QueueEntry, context: UUID) async throws -> PlaybackSourceAcquisition {
+    private func resolveSource(for entry: QueueEntry, context: UUID,
+                               personal binding: MacPersonalPlayback? = nil) async throws -> PlaybackSourceAcquisition {
         guard contextID == context, !Task.isCancelled else { throw CancellationError() }
         guard canUseSelectedLibrary else { throw MusicError.authenticationRequired }
         // Authorized streaming remains available if local storage could not open.
@@ -2711,6 +3444,21 @@ final class MacAppModel {
         let retirement = transferRetirement, recovery = selectedPlexRecoveryIdentity()
         await retirement?.value
         try checkPlaybackAcquisition(capture)
+        // No implicit conversion to a regular Plex or device entry. The
+        // one controller consumes and eventually closes this exact lease.
+        if binding != nil || entry.listeningReference != nil {
+            guard let binding, let reference = entry.listeningReference, let store,
+                  personal.admits(entry, binding: binding, current: personalPlaylistContext, store: store) else {
+                throw ListeningCollectionError.unavailable
+            }
+            let lease = try await store.acquireListeningLease(for: reference, matching: track, in: binding.access)
+            let acquisition = capturePlaybackLease(lease, store: store, listeningReference: reference)
+            guard personal.admits(entry, binding: binding, current: personalPlaylistContext, store: store) else {
+                try await acquisition.close()
+                throw CancellationError()
+            }
+            return try await admitPlaybackAcquisition(acquisition, context: capture, entry: entry)
+        }
         if let library = capture.deviceLibraryID {
             guard let store, let expected = capture.localRecord else { throw LocalMusicImportError.corruptOriginal }
             let lease: (id: UUID, url: URL)?
@@ -2730,7 +3478,7 @@ final class MacAppModel {
               let recovery, matchesPlexRecoveryIdentity(recovery) else { throw MusicError.authenticationRequired }
         if let store {
             let lease: (id: UUID, url: URL)?
-            do { lease = try await store.acquirePlaybackLease(for: track.id) }
+            do { lease = try await store.acquirePlaybackLease(matching: track) }
             catch {
                 try checkPlaybackAcquisition(capture)
                 throw error
@@ -2752,6 +3500,9 @@ final class MacAppModel {
             try checkPlaybackAcquisition(capture)
             if await recoverLockedPlexProfile(from: error, identity: recovery) { throw CancellationError() }
             try checkPlaybackAcquisition(capture)
+            if (error as? MusicError) == .unsupportedMedia {
+                throw PlaybackSourceResolutionError.directPlayUnavailable
+            }
             throw error
         }
         try checkPlaybackAcquisition(capture)
@@ -2765,17 +3516,31 @@ final class MacAppModel {
     }
 
     private func playbackStateChanged() {
+        personal.lists.cancelVerificationIfQueueChanged(playback.queueRevisionID)
         synchronizeLyrics()
         // Idle retires pending producers; the controller owns all reference drains.
         if playback.phase == .idle { releaseLease() }
-        if playback.currentTrack?.id != lastAtmosphereTrackID {
-            lastAtmosphereTrackID = playback.currentTrack?.id
-            paletteTask?.cancel()
-            if let track = playback.currentTrack {
-                paletteTask = Task { [weak self] in await self?.selectAtmosphere(for: track) }
-            }
-        }
+        if !restoringQueue { scheduleCurrentAtmosphere() }
         saveQueue()
+    }
+
+    /// Restore callbacks can precede profile verification and local registry activation.
+    /// Only an admitted source may start a palette task, with its original offline policy.
+    private func scheduleCurrentAtmosphere() {
+        guard canUseSelectedLibrary else { return }
+        let track = playback.currentTrack, policy = playback.currentEntry?.playbackPolicy
+        guard track?.id != lastAtmosphereTrackID || policy != lastAtmospherePolicy else { return }
+        lastAtmosphereTrackID = track?.id
+        lastAtmospherePolicy = policy
+        paletteTask?.cancel()
+        guard let track else { return }
+        let context = contextID
+        paletteTask = Task { [weak self] in
+            guard let self, !Task.isCancelled, self.contextID == context,
+                  self.playback.currentTrack?.id == track.id,
+                  self.playback.currentEntry?.playbackPolicy == policy else { return }
+            await self.selectAtmosphere(for: track, cacheOnly: policy == .downloadedOnly)
+        }
     }
 
     var currentLyricsRecording: LyricsRecording? {
@@ -2809,7 +3574,8 @@ final class MacAppModel {
     private func configureLyricsLookup() {
         // Opt-in permits attempts; this is a network-use policy, not a reachability assertion.
         _ = lyrics.configureLookup(provider: lyricsProvider, enabled: findsLyricsAutomatically,
-                                   online: findsLyricsAutomatically, context: lyrics.contextID)
+                                   online: findsLyricsAutomatically && playback.currentEntry?.playbackPolicy != .downloadedOnly,
+                                   context: lyrics.contextID)
     }
 
     private func retireLyrics() {
@@ -2829,7 +3595,7 @@ final class MacAppModel {
             mediaStore: store.map(ObjectIdentifier.init),
             lyricsStore: lyricsStore.map(ObjectIdentifier.init), occurrence: playback.currentEntryID,
             recording: currentLyricsRecording, deviceLibrary: deviceLibraryID, account: accountID,
-            authorization: authorizationAccountID, person: currentProfileID, server: selectedServerID,
+            authorization: isUsingDeviceLibrary ? nil : authorizationAccountID, person: currentProfileID, server: selectedServerID,
             library: selectedLibraryID, title: isUsingDeviceLibrary ? local?.metadata.title : track?.title,
             artist: isUsingDeviceLibrary ? local?.metadata.artist : track?.artist,
             album: isUsingDeviceLibrary ? local?.metadata.album : track?.album,
@@ -3017,13 +3783,74 @@ final class MacAppModel {
         try LyricsStore(root: url)
     }
 
+    func playingPersonalReference(for track: Track?) -> ListeningRecordingReference? {
+        guard let entry = playback.currentEntry, entry.track == track,
+              let reference = entry.listeningReference,
+              personal.recording(entry, current: personalPlaylistContext) != nil else { return nil }
+        return reference
+    }
+
+    private func personalLocalArtwork(for track: Track, reference: ListeningRecordingReference,
+                                       in current: PersonalPlaylistContext) async -> (LocalArtworkIdentity, Data)? {
+        guard !Task.isCancelled, personalPlaylistContext == current, let store,
+              personal.lists.access(for: current)?.includes(reference.recordingID) == true,
+              case .device(let local) = reference.recordingID,
+              case .originalContent(let content) = reference.representation.evidence,
+              let record = await store.localMusicRecord(for: track.id, in: local.libraryID),
+              !Task.isCancelled, personalPlaylistContext == current, record.track == track, record.id == local,
+              record.isValid, record.isPlayable, record.bytes == content.bytes,
+              record.originalSHA256 == content.sha256, let art = record.artwork,
+              let identity = LocalArtworkIdentity(libraryID: local.libraryID.rawValue,
+                  recordingID: local.rawValue, artworkRevision: art.sha256),
+              let bytes = try? await store.localMusicArtworkData(for: local, in: local.libraryID),
+              !Task.isCancelled, personalPlaylistContext == current,
+              await store.localMusicRecord(for: track.id, in: local.libraryID) == record,
+              !Task.isCancelled, personalPlaylistContext == current else { return nil }
+        return (identity, bytes)
+    }
+
+    /// The personal shelf has no artwork request authority. Read only
+    /// previously cached covers or the exact verified imported recording.
+    func personalArtwork(for track: Track, reference: ListeningRecordingReference,
+                         in current: PersonalPlaylistContext, pixels: Int) async -> Data? {
+        guard !Task.isCancelled, let artworkStore, personalPlaylistContext == current,
+              personal.lists.access(for: current)?.includes(reference.recordingID) == true,
+              reference.representsRetainedEdition(of: track) else { return nil }
+        let dimension = min(max(pixels, 32), 2_048)
+        let data: Data?
+        switch reference.recordingID {
+        case .plex:
+            data = await artworkStore.imageData(for: track, request: nil, pixelSize: dimension)
+        case .device:
+            guard let (identity, bytes) = await personalLocalArtwork(for: track, reference: reference, in: current)
+            else { return nil }
+            data = await artworkStore.imageData(forLocal: identity, data: bytes, pixelSize: dimension)
+        }
+        guard !Task.isCancelled, personalPlaylistContext == current else { return nil }
+        return data
+    }
+
     /// Atmosphere follows an intentional selection, never an individual thumbnail request.
-    func selectAtmosphere(for track: Track) async {
+    private func requiresCachedArtwork(_ track: Track) -> Bool {
+        playback.currentEntry?.playbackPolicy == .downloadedOnly && playback.currentTrack?.id == track.id
+    }
+
+    func selectAtmosphere(for track: Track, cacheOnly: Bool = false) async {
         guard !Task.isCancelled, canUseSelectedLibrary, let artworkStore else { return }
         let context = contextID
         let recovery = selectedPlexRecoveryIdentity()
         let generation = UUID()
         paletteGeneration = generation
+        if let current = personalPlaylistContext, let reference = playingPersonalReference(for: track),
+           case .device = reference.recordingID {
+            selectedPalette = nil
+            guard let (identity, bytes) = await personalLocalArtwork(for: track, reference: reference, in: current),
+                  paletteGeneration == generation, !Task.isCancelled else { return }
+            let palette = await artworkStore.palette(forLocal: identity, source: track.id, data: bytes)
+            guard personalPlaylistContext == current, paletteGeneration == generation, !Task.isCancelled else { return }
+            selectedPalette = palette
+            return
+        }
         if let library = deviceLibraryID {
             guard let record = await verifiedLocalRecord(for: track, library: library, context: context),
                   contextID == context, paletteGeneration == generation, !Task.isCancelled,
@@ -3054,6 +3881,7 @@ final class MacAppModel {
             return
         }
         guard contextID == context, paletteGeneration == generation, !Task.isCancelled else { return }
+        guard !cacheOnly, !requiresCachedArtwork(track) else { selectedPalette = nil; return }
         let request = await plexArtworkRequest(for: track, recovery: recovery)
         guard contextID == context, paletteGeneration == generation, !Task.isCancelled else { return }
         guard let request else { selectedPalette = nil; return }
@@ -3067,12 +3895,13 @@ final class MacAppModel {
         paletteTask?.cancel()
         paletteTask = nil
         lastAtmosphereTrackID = nil
+        lastAtmospherePolicy = nil
         selectedPalette = nil
     }
 
     /// Returns a bounded native image without exposing authorized URLs to views.
     /// Cache lookup happens before any request, allowing disconnected album browsing.
-    func artwork(for track: Track, maxDimension: Int) async -> NSImage? {
+    func artwork(for track: Track, maxDimension: Int, cacheOnly: Bool = false) async -> NSImage? {
         guard canUseSelectedLibrary, let artworkStore else { return nil }
         let context = contextID
         let recovery = selectedPlexRecoveryIdentity()
@@ -3098,7 +3927,7 @@ final class MacAppModel {
             guard contextID == context, !Task.isCancelled else { return nil }
             return NSImage(data: cached)
         }
-        guard contextID == context, !Task.isCancelled,
+        guard contextID == context, !Task.isCancelled, !cacheOnly, !requiresCachedArtwork(track),
               let request = await plexArtworkRequest(for: track, recovery: recovery) else { return nil }
         let data = await artworkStore.imageData(for: track, request: request, pixelSize: pixels)
         guard contextID == context, !Task.isCancelled, let data else { return nil }
@@ -3115,8 +3944,24 @@ final class MacAppModel {
         return current
     }
 
+    /// A restore publishes while restoringQueue suppresses observer writes.
+    /// Explicitly take ownership so removing the sole song persists an empty
+    /// ordinary queue on both account and device-library paths.
+    private func restoreOrdinaryQueue(_ snapshot: QueueSnapshot, in context: UUID) -> Bool {
+        guard !Task.isCancelled, restoringQueue, context == contextID else { return false }
+        let before = playback.queueRevisionID
+        playback.restore(entries: snapshot, acquisitionResolver: sourceResolver())
+        guard !Task.isCancelled, context == contextID, restoringQueue,
+              personal.ordinaryRestored(snapshot, entries: playback.queue, isPersonalQueue: playback.isPersonalQueue,
+                                        before: before, after: playback.queueRevisionID) else { return false }
+        lastSavedQueue = snapshot
+        return true
+    }
+
     private func saveQueue() {
         guard !restoringQueue, !isDemo, let store else { return }
+        if personal.ownsSave(entries: playback.queue, isPersonalQueue: playback.isPersonalQueue, current: personalPlaylistContext,
+                             capture: { try playback.listeningSession(owner: $0) }) { return }
         let library = deviceLibraryID
         let account = accountID
         guard library != nil || account != nil else { return }
@@ -3167,12 +4012,12 @@ final class MacAppModel {
         pendingLocalPlaylistOperations = []
         servers = []
         libraries = []
-        downloadedIDs = []
-        downloadedTracks = []
+        retainedMusic = .empty
         catalogIsComplete = false
-        selectedServerID = UserDefaults.standard.string(forKey: Self.selectionKey("server", account: account))
-        selectedLibraryID = selectedServerID.flatMap {
-            UserDefaults.standard.string(forKey: Self.selectionKey("library:\($0)", account: account))
+        libraryServerID = nil
+        selectedServerID = libraryDefaults.string(forKey: Self.selectionKey("server", account: account))
+        selectedLibraryID = needsCatalogueReview ? nil : selectedServerID.flatMap {
+            libraryDefaults.string(forKey: Self.selectionKey("library:\($0)", account: account))
         }
         transport.report(nil)
         defer {
@@ -3191,17 +4036,22 @@ final class MacAppModel {
         guard contextID == context else { return nil }
         localPlaylists = Self.sortedLocalPlaylists(savedPlaylists)
         localPlaylistUndoIDs = Set(playlistJournal.map(\.playlistID))
-        let ready = await store.downloads(account: account)
+        let ready: MacRetainedMusic
+        do { ready = try await MacRetainedMusic.read(in: store, account: account) }
+        catch {
+            guard contextID == context else { return nil }
+            downloadedPlaylistError = Self.safeMessage(for: error)
+            ready = .empty
+        }
         guard contextID == context else { return nil }
-        downloadedIDs = Set(ready.map(\.id))
-        downloadedTracks = ready.map(\.track)
+        publishRetainedFiles(ready)
         if let server = selectedServerID, let library = selectedLibraryID {
             let cached = await store.catalog(account: account, server: server, library: library)
             guard contextID == context else { return nil }
             tracks = cached
             catalogIsComplete = !cached.isEmpty
         }
-        if tracks.isEmpty { tracks = ready.map(\.track) }
+        if tracks.isEmpty { tracks = ready.tracks }
         await queueSaveTask?.value
         guard contextID == context else { return nil }
         let snapshot = await store.queue(account: account)
@@ -3209,8 +4059,13 @@ final class MacAppModel {
         let retirement = retireDeviceReceiverSourceOwner()
         guard contextID == context, deviceReceiverSourceOperation == retirement,
               deviceReceiverSourceOwner == nil else { return nil }
-        playback.restore(entries: snapshot, acquisitionResolver: sourceResolver())
-        lastSavedQueue = snapshot
+        if MacCatalogueChoice.canRestore(snapshot, account: account, server: selectedServerID, library: selectedLibraryID) {
+            guard restoreOrdinaryQueue(snapshot, in: context) else { return nil }
+        } else {
+            personal.suppressRetirementSave()
+            playback.restore(entries: .init(), acquisitionResolver: sourceResolver())
+            lastSavedQueue = nil
+        }
         restoringQueue = false
         isRestoringAccount = false
         if let savedContext = captureDownloadedPlaylistContext() {
@@ -3247,18 +4102,8 @@ final class MacAppModel {
         if let operation { finishOperation(operation) }
         isHomeProfileLocked = true
         clearActiveAccountScope()
-        let clearedContext = contextID
-        // Scope clearing cancels the failing operation/artwork task. A fresh task must own the
-        // picker load, with the cleared lifetime captured before another source can be chosen.
-        Task { @MainActor [weak self] in
-            guard let self, self.contextID == clearedContext,
-                  self.profileOperationID == identity.generation,
-                  self.authorizationAccountID == identity.authorizationAccountID,
-                  self.accountID == nil, self.isHomeProfileLocked,
-                  !self.isUsingDeviceLibrary, !self.isLoadingDeviceLibrary, !self.isDemo,
-                  !self.showProfilePicker else { return }
-            await self.presentProfilePicker()
-        }
+        // Recovery stays locked until the listener requests it in Settings.
+        serviceError = "Your profile needs to be unlocked again."
         return true
     }
 
@@ -3280,7 +4125,8 @@ final class MacAppModel {
         let attempt = UUID()
         operationID = attempt
         isBusy = true
-        message = nil
+        connectionStage = .connected
+        serviceError = nil
         operationTask = Task {
             await retirement?.value
             do {
@@ -3292,7 +4138,7 @@ final class MacAppModel {
                 if !(error is CancellationError) {
                     let explanation = connectionFailureMessage(for: error)
                     connectionStage = .failed
-                    message = explanation
+                    serviceError = explanation
                 }
             }
             finishOperation(attempt)
@@ -3306,6 +4152,7 @@ final class MacAppModel {
         isSigningIn = false
         if connectionStage != .failed && connectionStage != .cancelled {
             connectionStage = signedIn && !isDemo ? .connected : .idle
+            serviceError = nil
         }
     }
 
@@ -3315,53 +4162,94 @@ final class MacAppModel {
     }
 
     private func discoverAndLoad(attempt: UUID) async throws {
+        try checkOperation(attempt)
+        let visit = catalogueVisit
         showConnectionStage(.findingServers)
         let found = try await plex.servers()
         try checkOperation(attempt)
+        guard visit == catalogueVisit else { throw CancellationError() }
         servers = found
-        guard let server = found.first(where: { $0.id == selectedServerID }) ?? found.first else {
-            message = "No Plex music servers are available for this account. Your retained downloads remain on this Mac."
-            return
+        switch MacCatalogueChoice.resolve(selected: selectedServerID, candidates: found.map(\.id),
+                                          review: needsCatalogueReview) {
+        case .missing:
+            leaveCatalogue(server: nil, available: [])
+            connectionStage = .failed
+            serviceError = "The selected server is no longer listed. Refresh or choose another server in Connected Services."
+        case .empty:
+            connectionStage = .failed
+            serviceError = "No Plex music servers are available. Your saved originals remain on this Mac."
+        case .choose:
+            connectionStage = .connected
+            serviceError = nil
+        case .selected(let id):
+            guard let server = found.first(where: { $0.id.utf8.elementsEqual(id.utf8) }) else {
+                throw PlexError.incompatibleResponse
+            }
+            selectedServerID = server.id
+            try await loadLibraries(server: server, attempt: attempt)
         }
-        selectedServerID = server.id
-        try await loadLibraries(server: server, attempt: attempt)
     }
 
     private func loadLibraries(server: PlexServer, attempt: UUID) async throws {
+        try checkOperation(attempt)
+        guard server.id == selectedServerID, servers.contains(server) else { throw CancellationError() }
+        let visit = catalogueVisit
         showConnectionStage(.loadingLibraries)
         let found = try await plex.libraries(server: server)
         try checkOperation(attempt)
+        guard visit == catalogueVisit, server.id == selectedServerID else { throw CancellationError() }
+        libraryServerID = server.id
         libraries = found
-        guard let accountID else { throw MusicError.authenticationRequired }
-        let saved = UserDefaults.standard.string(forKey: Self.selectionKey("library:\(server.id)", account: accountID))
-        guard let library = found.first(where: { $0.id == saved }) ?? found.first else {
-            message = "This server has no available music libraries."
-            return
+        switch MacCatalogueChoice.resolve(selected: selectedLibraryID, candidates: found.map(\.id),
+                                          review: needsCatalogueReview) {
+        case .missing:
+            leaveCatalogue(server: server, available: found)
+            connectionStage = .failed
+            serviceError = "The selected music library is no longer listed. Refresh or choose another library in Connected Services."
+        case .empty:
+            connectionStage = .failed
+            serviceError = "This server has no available music libraries."
+        case .choose:
+            connectionStage = .connected
+            serviceError = nil
+        case .selected(let id):
+            guard let library = found.first(where: { $0.id.utf8.elementsEqual(id.utf8) }) else {
+                throw PlexError.incompatibleResponse
+            }
+            selectedLibraryID = library.id
+            try await loadLibrary(server: server, library: library, attempt: attempt)
         }
-        selectedLibraryID = library.id
-        try await loadLibrary(server: server, library: library, attempt: attempt)
     }
 
     private func loadLibrary(server: PlexServer, library: MusicLibrary, attempt: UUID) async throws {
+        let visit = catalogueVisit
+        func checkCatalogue() throws {
+            try checkOperation(attempt)
+            guard visit == catalogueVisit, selectedServerID == server.id, libraryServerID == server.id,
+                  selectedLibraryID == library.id, libraries.contains(library), servers.contains(server)
+            else { throw CancellationError() }
+        }
+        try checkCatalogue()
         retireRemotePlaylistContext()
         let retirement = transferRetirement
         await retirement?.value
-        try checkOperation(attempt)
+        try checkCatalogue()
         guard let accountID else { throw MusicError.authenticationRequired }
         showConnectionStage(.loadingMusic)
         if let savedContext = captureDownloadedPlaylistContext() {
             do { try await refreshDownloadedPlaylists(expectedContext: savedContext) }
             catch { if matchesDownloadedPlaylistContext(savedContext) { downloadedPlaylistError = Self.safeMessage(for: error) } }
-            try checkOperation(attempt)
+            try checkCatalogue()
         }
-        UserDefaults.standard.set(server.id, forKey: Self.selectionKey("server", account: accountID))
-        UserDefaults.standard.set(library.id, forKey: Self.selectionKey("library:\(server.id)", account: accountID))
+        libraryDefaults.set(server.id, forKey: Self.selectionKey("server", account: accountID))
+        libraryDefaults.set(library.id, forKey: Self.selectionKey("library:\(server.id)", account: accountID))
+        libraryDefaults.removeObject(forKey: Self.selectionKey("reviewLibrary", account: accountID))
         if let store {
             let cached = await store.catalog(account: accountID, server: server.id, library: library.id)
-            try checkOperation(attempt)
+            try checkCatalogue()
             if !cached.isEmpty { tracks = cached; catalogIsComplete = true }
             let cachedLists = await store.remotePlaylists(account: accountID, server: server.id, library: library.id)
-            try checkOperation(attempt)
+            try checkCatalogue()
             if !cachedLists.isEmpty { playlists = cachedLists }
         }
         let hadCatalog = !tracks.isEmpty
@@ -3371,10 +4259,12 @@ final class MacAppModel {
         var expectedTotal: Int?
         repeat {
             let page = try await plex.tracks(server: server, library: library, start: offset, count: 500)
-            try checkOperation(attempt)
+            try checkCatalogue()
             if let expectedTotal, page.total != expectedTotal { throw PlexError.paginationChanged }
             expectedTotal = page.total
             for track in page.items {
+                guard track.id.account == accountID, track.id.server == server.id, track.id.library == library.id
+                else { throw PlexError.incompatibleResponse }
                 guard seen.insert(track.id).inserted else { throw PlexError.paginationChanged }
                 collected.append(track)
             }
@@ -3389,19 +4279,19 @@ final class MacAppModel {
         } while true
         if let store {
             try await store.saveCatalog(collected, account: accountID, server: server.id, library: library.id)
-            try checkOperation(attempt)
+            try checkCatalogue()
         }
         tracks = collected
         catalogIsComplete = true
         message = nil
         let remoteContext = await activateRemotePlaylistContext()
-        try checkOperation(attempt)
+        try checkCatalogue()
         let lists = try await plex.playlists(server: server, library: library)
-        try checkOperation(attempt)
+        try checkCatalogue()
         playlists = lists
         if let remoteContext, let store, matchesRemotePlaylistContext(remoteContext) {
             try await store.macSaveRemotePlaylistIndex(lists, context: remoteContext, admission: remotePlaylistAdmission)
-            try checkOperation(attempt)
+            try checkCatalogue()
         }
     }
 
@@ -3445,7 +4335,7 @@ final class MacAppModel {
 
     func captureRemotePlaylistQueue() -> MacRemotePlaylistAdditionRequest? {
         let captured = playback.queue
-        guard let context = remotePlaylistContext,
+        guard captured.allSatisfy({ $0.listeningReference == nil }), let context = remotePlaylistContext,
               isGenuineRemotePlaylistSelection(captured.map(\.track), context: context) else { return nil }
         return .init(context: context, tracks: captured.map(\.track), queueEntryIDs: captured.map(\.id))
     }
@@ -3876,7 +4766,7 @@ final class MacAppModel {
 
     private func showConnectionStage(_ stage: MacConnectionStage) {
         connectionStage = stage
-        message = switch stage {
+        serviceError = switch stage {
         case .restoringSession: "Checking this Mac’s Plex connection…"
         case .openingBrowser: "Opening Plex in your browser…"
         case .waitingForAuthorization: "Waiting for Plex authorization for this Mac."
@@ -3908,13 +4798,12 @@ final class MacAppModel {
     }
 
     private static func retentionID(for id: MediaID) -> String {
-        // A stable local retention reason contains identity only, never a media URL.
-        let identity = [id.account, id.server, id.library, id.key]
-        return "mac-manual:" + ((try? JSONEncoder().encode(identity).base64EncodedString()) ?? "")
+        MacRetainedMusic.retentionID(for: id)
     }
 
     private static func safeMessage(for error: any Error) -> String {
         if let error = error as? MacDownloadedPlaylistError { return error.localizedDescription }
+        if let error = error as? MacDownloadRemovalError { return error.localizedDescription }
         if let error = error as? LocalMusicImportError { return error.localizedDescription }
         if let error = error as? MusicError { return error.localizedDescription }
         if let error = error as? LibraryStoreError { return error.localizedDescription }
@@ -3985,11 +4874,6 @@ private enum MacConnectionError: LocalizedError {
         case .invalidBrowserDestination: "The Plex sign-in page could not be verified. Try connecting again."
         }
     }
-}
-
-enum MacConnectionStage: String {
-    case idle, restoringSession, openingBrowser, waitingForAuthorization
-    case findingServers, loadingLibraries, loadingMusic, connected, failed, cancelled
 }
 
 /// Changes only the product label in Plex's hosted authorization fragment.

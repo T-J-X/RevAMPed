@@ -1,17 +1,24 @@
+import Foundation
+import RevAMPedDomain
+#if canImport(AVFoundation)
 import AVFoundation
 import CryptoKit
 import Darwin
-import Foundation
-import RevAMPedDomain
 import UniformTypeIdentifiers
+#else
+import Crypto
+import Glibc
+#endif
 
 /// A native byte adapter for one managed original. Only a generated URL and
 /// independently allocated chunks reach AVFoundation; the original path never does.
 @MainActor
-final class ManagedLocalMediaLoader: NSObject, @preconcurrency AVAssetResourceLoaderDelegate, PlaybackSourceByteBorrower {
+final class ManagedLocalMediaLoader: NSObject, PlaybackSourceByteBorrower {
     private let assetURL = URL(string: "revamped-local://asset/\(UUID().uuidString)")!
     private var file: ManagedLocalMediaFile?
+    #if canImport(AVFoundation)
     private var contentType = UTType.data.identifier
+    #endif
     private var isRetired = false
     private var isPreparing = false
     private var activeOperations = 0
@@ -40,7 +47,9 @@ final class ManagedLocalMediaLoader: NSObject, @preconcurrency AVAssetResourceLo
         defer { isPreparing = false; finishOperation() }
         let opened = try await ManagedLocalMediaFile.open(fileURL, readCompletionHook: readCompletionHook, beforeReadHook: beforeReadHook)
         file = opened
+        #if canImport(AVFoundation)
         contentType = UTType(filenameExtension: fileURL.pathExtension)?.identifier ?? UTType.data.identifier
+        #endif
         do {
             try opened.validateOpening()
             if let expectedContent { try await opened.validateOriginalContent(expectedContent) }
@@ -49,6 +58,7 @@ final class ManagedLocalMediaLoader: NSObject, @preconcurrency AVAssetResourceLo
         catch { opened.retire(); throw error }
     }
 
+    #if canImport(AVFoundation)
     func makeAsset() throws -> AVURLAsset {
         try checkAdmission { false }
         guard file != nil, !isPreparing else { throw PlaybackSourceAcquisitionError.invalidLocalFile }
@@ -56,6 +66,7 @@ final class ManagedLocalMediaLoader: NSObject, @preconcurrency AVAssetResourceLo
         asset.resourceLoader.setDelegate(self, queue: .main)
         return asset
     }
+    #endif
 
     func retire() {
         isRetired = true
@@ -141,6 +152,10 @@ final class ManagedLocalMediaLoader: NSObject, @preconcurrency AVAssetResourceLo
         }
     }
 
+}
+
+#if canImport(AVFoundation)
+extension ManagedLocalMediaLoader: @preconcurrency AVAssetResourceLoaderDelegate {
     func resourceLoader(_ resourceLoader: AVAssetResourceLoader,
                         shouldWaitForLoadingOfRequestedResource request: AVAssetResourceLoadingRequest) -> Bool {
         guard !isRetired, !request.isCancelled, request.request.url == assetURL, file != nil else { return false }
@@ -209,6 +224,8 @@ final class ManagedLocalMediaLoader: NSObject, @preconcurrency AVAssetResourceLo
     }
 }
 
+#endif
+
 /// NSLock owns admission/count/close status; one serial queue exclusively reads
 /// and closes the FD. Captured queue jobs retain the instance until IO completes.
 private final class ManagedLocalMediaFile: @unchecked Sendable {
@@ -239,8 +256,13 @@ private final class ManagedLocalMediaFile: @unchecked Sendable {
         let changedNanoseconds: Int
         init(_ value: stat) {
             device = value.st_dev; inode = value.st_ino; mode = value.st_mode; size = value.st_size
+            #if canImport(Darwin)
             modifiedSeconds = value.st_mtimespec.tv_sec; modifiedNanoseconds = value.st_mtimespec.tv_nsec
             changedSeconds = value.st_ctimespec.tv_sec; changedNanoseconds = value.st_ctimespec.tv_nsec
+            #else
+            modifiedSeconds = value.st_mtim.tv_sec; modifiedNanoseconds = value.st_mtim.tv_nsec
+            changedSeconds = value.st_ctim.tv_sec; changedNanoseconds = value.st_ctim.tv_nsec
+            #endif
         }
     }
     private init(descriptor: Int32, identity: FileIdentity?, readCompletionHook: (@Sendable (Data) throws -> Void)?,
@@ -254,7 +276,7 @@ private final class ManagedLocalMediaFile: @unchecked Sendable {
     deinit {
         // No queued IO can outlive self (each job retains it). Never retry an
         // uncertain close: an FD number may have been reused after that attempt.
-        if !closeAttempted { _ = Darwin.close(descriptor) }
+        if !closeAttempted { _ = close(descriptor) }
     }
 
     @concurrent
@@ -264,7 +286,11 @@ private final class ManagedLocalMediaFile: @unchecked Sendable {
         guard url.isFileURL, !url.path.utf8.contains(0) else { throw PlaybackSourceAcquisitionError.invalidLocalFile }
         let descriptor = url.withUnsafeFileSystemRepresentation { path in
             guard let path else { return Int32(-1) }
+            #if canImport(Darwin)
             return Darwin.open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
+            #else
+            return Glibc.open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
+            #endif
         }
         guard descriptor >= 0 else { throw PlaybackSourceAcquisitionError.invalidLocalFile }
         var value = stat()
@@ -363,7 +389,7 @@ private final class ManagedLocalMediaFile: @unchecked Sendable {
             // All admitted jobs were enqueued while holding this same lock, so
             // close is ordered after each actual read and cancelled queued job.
             queue.async { [self] in
-                let result = Darwin.close(descriptor)
+                let result = close(descriptor)
                 let completion: CheckedContinuation<Void, any Error>? = lock.withLock {
                     closeAttempted = true
                     closed = result == 0

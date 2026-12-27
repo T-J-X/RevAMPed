@@ -1,6 +1,9 @@
+#if canImport(CryptoKit)
 import CryptoKit
+#else
+import Crypto
+#endif
 import Foundation
-import os
 import RevAMPedDomain
 
 extension LibraryStore {
@@ -21,12 +24,25 @@ extension LibraryStore {
 
     public func localMusic(in library: DeviceLibraryID) -> [LocalMusicRecord] {
         guard validateDeviceLibrary(library), let state = manifest.deviceMusic else { return [] }
-        return state.records.filter { $0.availability != .removed }.map { availableRecord($0, state: state) }.sorted { $0.addedAt > $1.addedAt }
+        // validateDeviceLibrary guarantees unique artifact IDs. Address each
+        // retained logical owner directly, even when two share physical bytes.
+        let owners = Dictionary(uniqueKeysWithValues: state.originals.indices.lazy.compactMap {
+            state.originals[$0].retained ? (state.originals[$0].artifactID, $0) : nil
+        })
+        var rows = [LocalMusicRecord]()
+        rows.reserveCapacity(state.records.count)
+        for record in state.records where record.availability != .removed {
+            let original = owners[record.artifactID].map { state.originals[$0] }
+            rows.append(availableRecord(record, original: original))
+        }
+        rows.sort { $0.addedAt > $1.addedAt }
+        return rows
     }
     public func localMusicRecord(for mediaID: MediaID, in library: DeviceLibraryID) -> LocalMusicRecord? {
         guard validateDeviceLibrary(library), let state = manifest.deviceMusic,
               let record = state.records.first(where: { $0.id.mediaID == mediaID }) else { return nil }
-        return availableRecord(record, state: state)
+        let original = state.originals.first { $0.retained && $0.artifactID == record.artifactID }
+        return availableRecord(record, original: original)
     }
     public func localMusicImportBatches(in library: DeviceLibraryID) -> [LocalMusicImportBatch] {
         guard validateDeviceLibrary(library) else { return [] }
@@ -38,7 +54,8 @@ extension LibraryStore {
                                  progress: (@Sendable (LocalMusicImportProgress) -> Void)? = nil) async throws -> LocalMusicImportBatch {
         guard validateDeviceLibrary(library) else { throw LocalMusicImportError.invalidLibrary }
         guard policy.isValid else { throw LocalMusicImportError.invalidPolicy }
-        guard !sources.isEmpty, sources.count <= policy.maximumFiles, sources.allSatisfy(\.isFileURL),
+        guard sources.count <= policy.maximumFiles else { throw LocalMusicImportError.tooManyFiles }
+        guard !sources.isEmpty, sources.allSatisfy(\.isFileURL),
               activeLocalMusicImport == nil,
               manifest.deviceMusic?.batches.contains(where: { $0.id == batchID }) == false else { throw LocalMusicImportError.invalidBatch }
         try Task.checkCancellation()
@@ -73,7 +90,7 @@ extension LibraryStore {
             for index in sources.indices {
                 if (try? control.check()) == nil { break }
                 let itemID = batch.outcomes[index].id
-                let observed = OSAllocatedUnfairLock(initialState: Int64(0))
+                let observed = StoreStateLock(initialState: Int64(0))
                 var candidate: ManagedOriginal?
                 do {
                     guard consumed < policy.maximumBatchBytes else { throw LocalMusicImportError.tooLarge }
@@ -108,7 +125,9 @@ extension LibraryStore {
                         }
                     }
                     let inspected = try await localMusicInspector.inspect(original.url, control: control)
+                    let possible = await inspectExistingOriginal(for: original, in: .device(library), control: control)
                     try await original.validate(control: control)
+                    let shared = currentExistingOriginal(possible)
                     try control.check()
                     guard activeLocalMusicImport?.id == batchID, validateDeviceLibrary(library),
                           manifest.deviceMusic?.batches.first(where: { $0.id == batchID })?.state == .running else { throw LocalMusicImportError.cancelled }
@@ -125,15 +144,18 @@ extension LibraryStore {
                     current.deviceMusic?.records.append(record)
                     if var state = current.deviceMusic {
                         for item in state.originals.indices where state.originals[item].recordingID == recordingID { state.originals[item].retained = false }
-                        state.originals.append(.init(artifactID: original.artifactID, recordingID: recordingID, filename: original.filename,
-                                                     sha256: original.sha256, bytes: original.bytes, verifiedModificationDate: original.modificationDate, retained: true))
+                        state.originals.append(.init(artifactID: original.artifactID, recordingID: recordingID,
+                            filename: shared?.filename ?? original.filename, sharedAssetID: shared?.fileID,
+                            sha256: original.sha256, bytes: original.bytes,
+                            verifiedModificationDate: shared == nil ? original.modificationDate : nil, retained: true))
                         state.queue.entries = state.queue.entries.map { $0.track.id == recordingID.mediaID ? .init(id: $0.id, track: record.track) : $0 }
                         current.deviceMusic = state
                     }
                     try setImportItem(&current, batchID: batchID, itemID: itemID, disposition: .imported, recording: recordingID)
                     try control.check()
                     do { try commit(current) } catch { throw LocalMusicImportError.storageFailure }
-                    candidate = nil // The committed manifest now owns this protected original.
+                    if shared != nil { discardManagedOriginal(original) }
+                    candidate = nil // The committed manifest now owns its verified file.
                     try? collectUnretained()
                 } catch {
                     if let candidate { discardManagedOriginal(candidate) }
@@ -178,7 +200,8 @@ extension LibraryStore {
         validateDeviceLibrary(library) ? manifest.deviceMusic!.queue : .init()
     }
     public func saveLocalMusicQueue(_ queue: QueueSnapshot, in library: DeviceLibraryID) throws {
-        guard validateDeviceLibrary(library), Set(queue.entries.map(\.id)).count == queue.entries.count,
+        guard validateDeviceLibrary(library), queue.entries.allSatisfy({ $0.listeningReference == nil }),
+              Set(queue.entries.map(\.id)).count == queue.entries.count,
               queue.position.isFinite, queue.position >= 0,
               queue.currentID == nil || queue.entries.contains(where: { $0.id == queue.currentID }) else { throw LocalMusicImportError.invalidLibrary }
         var canonical = queue
@@ -190,6 +213,7 @@ extension LibraryStore {
         do { try commit(next) } catch { throw LocalMusicImportError.storageFailure }
     }
     public func acquireLocalMusicPlaybackLease(for id: LocalMusicID, in library: DeviceLibraryID) throws -> (id: UUID, url: URL)? {
+        try requireCurrentManifest()
         guard validateDeviceLibrary(library), id.libraryID == library else { throw LocalMusicImportError.invalidLibrary }
         guard let state = manifest.deviceMusic, let record = state.records.first(where: { $0.id == id && $0.availability != .removed }),
               let original = state.originals.first(where: { $0.artifactID == record.artifactID && $0.retained }) else { return nil }
@@ -232,14 +256,15 @@ extension LibraryStore {
               latest.artifactID == expectedArtifact, latest.availability != .removed else { throw LocalMusicImportError.cancelled }
         return result
     }
-    private func availableRecord(_ record: LocalMusicRecord, state: DeviceMusicLibraryState) -> LocalMusicRecord {
+    private func availableRecord(_ record: LocalMusicRecord, original: DeviceOriginalRecord?) -> LocalMusicRecord {
         guard record.availability != .removed else { return record }
         var result = record
-        if let original = state.originals.first(where: { $0.artifactID == record.artifactID && $0.retained }), (try? listedLocalMusicURL(original)) != nil { result.availability = .ready }
+        if let original, (try? listedLocalMusicURL(original)) != nil { result.availability = .ready }
         else { result.availability = .missing }
         return result
     }
     func discardManagedOriginal(_ original: ManagedOriginal) {
+        guard !manifestRequiresReopen else { return }
         // Never follow a changed Media directory when discarding an uncommitted candidate.
         guard let url = try? safeMediaURL(original.filename), url == original.url else { return }
         try? FileManager.default.removeItem(at: url)
@@ -253,7 +278,7 @@ extension LibraryStore {
             return url
         } catch { throw LocalMusicImportError.corruptOriginal }
     }
-    private func listedLocalMusicURL(_ original: DeviceOriginalRecord) throws -> URL {
+    func listedLocalMusicURL(_ original: DeviceOriginalRecord) throws -> URL {
         let url = try safeMediaURL(original.filename)
         let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey])
         guard values.isRegularFile == true, values.isSymbolicLink != true, Int64(values.fileSize ?? -1) == original.bytes else { throw LocalMusicImportError.corruptOriginal }

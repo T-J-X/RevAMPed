@@ -4,6 +4,7 @@ import SwiftUI
 /// A window over the application's existing playback authority; it owns no audio engine.
 struct MacEqualizerView: View {
     let model: MacAppModel
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @State private var namingAction: MacEQNamingAction?
     @State private var presetToDelete: MacEqualizerPreset?
 
@@ -41,7 +42,14 @@ struct MacEqualizerView: View {
             .disabled(!canEdit)
         }
         .id(model.libraryPresentationID)
-        .background { MacEqualizerWindowAppearance().ignoresSafeArea() }
+        .background {
+            ZStack {
+                // Retain the AppKit chrome owner when accessibility settings change.
+                MacEqualizerWindowAppearance()
+                if reduceTransparency { Color(nsColor: .windowBackgroundColor) }
+            }
+            .ignoresSafeArea()
+        }
         .containerBackground(.clear, for: .window)
         .frame(minWidth: 560, minHeight: 620)
         .navigationTitle("Equalizer")

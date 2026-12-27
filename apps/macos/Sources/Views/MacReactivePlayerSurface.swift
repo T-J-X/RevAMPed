@@ -8,6 +8,7 @@ struct MacReactiveEqualizerHost<Controls: View>: View {
     @ViewBuilder let controls: () -> Controls
     @Environment(\.openWindow) private var openWindow
     @AppStorage("animateArtworkBackgrounds") private var animateArtworkBackgrounds = true
+    @AppStorage("useArtworkColors") private var useArtworkColors = true
     @State private var requesterID = UUID()
     @State private var showsOutput = false
 
@@ -19,8 +20,8 @@ struct MacReactiveEqualizerHost<Controls: View>: View {
     var body: some View {
         ReactiveEqualizerSurface(
             subtitle: model.transport.currentTrack?.title,
-            colors: MacReactivePlayerPresentation.colors(model.selectedPalette),
-            reactionEnabled: animateArtworkBackgrounds && !showsOutput,
+            colors: MacReactivePlayerPresentation.colors(useArtworkColors ? model.selectedPalette : nil),
+            reactionEnabled: animateArtworkBackgrounds && !showsOutput && model.transport.isActivelyPlaying,
             showsMeasuredLevels: !showsOutput,
             readSignal: { MacReactivePlayerPresentation.signal(model) },
             setLevelDemand: { model.setVisualizationEnabled($0, requester: requesterID) },
@@ -37,14 +38,15 @@ struct MacReactiveEqualizerHost<Controls: View>: View {
 struct MacReactiveMiniBackdrop: View {
     let model: MacAppModel
     @AppStorage("animateArtworkBackgrounds") private var animateArtworkBackgrounds = true
+    @AppStorage("useArtworkColors") private var useArtworkColors = true
     @State private var requesterID = UUID()
     @State private var window = EQOwnWindowController()
 
     var body: some View {
         ReactiveMiniPlayerBackdrop(
-            colors: MacReactivePlayerPresentation.colors(model.selectedPalette),
+            colors: MacReactivePlayerPresentation.colors(useArtworkColors ? model.selectedPalette : nil),
             windowController: window,
-            reactionEnabled: animateArtworkBackgrounds,
+            reactionEnabled: animateArtworkBackgrounds && model.transport.isActivelyPlaying,
             readSignal: { MacReactivePlayerPresentation.signal(model) },
             setLevelDemand: { model.setVisualizationEnabled($0, requester: requesterID) }
         )

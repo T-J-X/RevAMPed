@@ -1,6 +1,9 @@
+#if canImport(CryptoKit)
 import CryptoKit
+#else
+import Crypto
+#endif
 import Foundation
-import os
 import RevAMPedDomain
 import Testing
 @testable import LibraryStore
@@ -22,7 +25,7 @@ private struct ReceiverFixtureInspector: LocalMusicInspecting {
 
 private final class ReceiverFixtureWriter: Sendable {
     struct State: Sendable { var fail = false; var writes = 0 }
-    let state = OSAllocatedUnfairLock(initialState: State())
+    let state = StoreStateLock(initialState: State())
     func write(_ data: Data, to url: URL) throws {
         let fail = state.withLock { $0.writes += 1; return $0.fail }
         if fail { throw LibraryStoreError.invalidManifest }

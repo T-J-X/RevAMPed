@@ -1,5 +1,7 @@
 import AudioDSP
+#if canImport(AudioToolbox)
 import AudioToolbox
+#endif
 import Foundation
 import Testing
 #if REVPCM_ALLOCATION_GUARD

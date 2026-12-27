@@ -1,0 +1,48 @@
+{
+  "version": 1,
+  "scope": {
+    "device": ["libraryID"],
+    "plex": ["bootstrapAccountID", "verifiedPersonID", "serverID", "sectionID"],
+    "study": ["studyID"],
+    "retireOn": ["lock", "disconnect", "changePerson", "changeLibrary", "grantLoss", "replacedRegistration"]
+  },
+  "recording": {
+    "key": ["scope", "recordingID"],
+    "representation": ["partID", "partPathStamp", "byteCount", "contentVersion"],
+    "versionEvidence": ["managedContentDigest", "strongEntityTag"],
+    "quality": ["sourceReported", "storedInspected", "rendered", "routeObserved"]
+  },
+  "queue": {
+    "key": "occurrenceID",
+    "fields": ["occurrenceID", "recording", "sourceIntent"],
+    "sourceIntents": ["automatic", "downloadedOnly"],
+    "restore": "paused",
+    "positionUnit": "ms",
+    "restorePositionFor": ["scope", "occurrenceID", "recording", "representation"],
+    "networkAllowedForDownloadedOnly": false,
+    "repeat": ["off", "all", "one"],
+    "sleep": ["off", "duration", "endOfTrack", "endOfAlbum"]
+  },
+  "history": {
+    "default": "off",
+    "scope": "privateToThisDeviceAndPerson",
+    "secondsThreshold": 240,
+    "durationFraction": 0.5,
+    "oncePerPass": true,
+    "qualifyingRule": "minimum",
+    "ignore": ["seek", "buffering", "pause", "backgroundSilence", "repeatedCallback"],
+    "maxDays": 365,
+    "maxEvents": 10000,
+    "upload": false
+  },
+  "recommendation": {
+    "function": "prism_recommend_v1",
+    "row": ["ordinal", "artistOrdinal", "albumOrdinal", "genreOrdinal", "year", "flags", "plays", "daysSincePlay"],
+    "result": ["rowIndex", "reason", "evidenceRowIndex", "score"],
+    "flags": {"favourite": 1, "seed": 2, "exclude": 4, "localReady": 8, "unavailable": 16, "disliked": 32},
+    "options": {"offline": 1, "playlist": 2, "utcDayShift": 2, "utcDayMask": 65535},
+    "reasons": {"sameArtist": 1, "sameAlbum": 2, "sameGenre": 3, "favourite": 4, "rediscover": 5},
+    "maximumRows": 250000,
+    "maximumPicks": 50
+  }
+}

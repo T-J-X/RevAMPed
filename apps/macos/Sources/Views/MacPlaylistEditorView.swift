@@ -8,6 +8,8 @@ import UniformTypeIdentifiers
 @MainActor @Observable
 final class MacPlaylistPresentation {
     var request: MacPlaylistRequest?
+    var songMix: MacSongMixPresentation?
+    var downloadRemoval: MacDownloadRemoval?
 
     func presentAdd(_ tracks: [Track]) {
         guard !tracks.isEmpty else { return }
@@ -617,6 +619,7 @@ struct MacLocalPlaylistView: View {
     let model: MacAppModel
     let playlistID: UUID
     @State private var selection: Set<String> = []
+    @State private var filtered = MacLocalPlaylistFilter()
     @State private var query = ""
     @State private var page = "songs"
     @State private var showsMusicPicker = false
@@ -627,13 +630,24 @@ struct MacLocalPlaylistView: View {
 
     private var playlist: LocalPlaylist? { model.localPlaylists.first { $0.id == playlistID } }
 
+    /// Invalidate a stale keyboard or menu target in the *same* input event,
+    /// even if SwiftUI coalesces several keystrokes before the next render.
+    private var playlistQuery: Binding<String> {
+        Binding(get: { query }, set: { next in
+            guard next != query else { return }
+            query = next
+            guard let playlist else { filtered.retire(); return }
+            filtered.update(playlist, query: next) { ids in selection.formIntersection(ids) }
+        })
+    }
+
     var body: some View {
         Group {
             if let playlist {
                 VStack(spacing: 0) {
                     MacLocalPlaylistHeader(model: model, playlist: playlist, addMusic: { showsMusicPicker = true })
                     MacLocalPlaylistToolbar(
-                        model: model, playlist: playlist, page: $page, query: $query,
+                        model: model, playlist: playlist, page: $page, query: playlistQuery,
                         isExporting: isExporting,
                         undo: { perform { try await model.undoLocalPlaylistEdit(id: playlistID) } },
                         export: { export(playlist) }, delete: { showsDeleteConfirmation = true }
@@ -656,7 +670,7 @@ struct MacLocalPlaylistView: View {
                     if page == "suggestions" {
                         MacPlaylistSuggestionsView(model: model, playlist: playlist, addMusic: { showsMusicPicker = true })
                     } else {
-                        MacPlaylistEntries(model: model, playlist: playlist, query: query, selection: $selection, addMusic: { showsMusicPicker = true }, reportError: { errorMessage = $0 })
+                        MacPlaylistEntries(model: model, playlist: playlist, filtered: filtered, query: $query, selection: $selection, addMusic: { showsMusicPicker = true }, reportError: { errorMessage = $0 })
                     }
                 }
                 .sheet(isPresented: $showsMusicPicker) {
@@ -789,16 +803,16 @@ private struct MacLocalPlaylistHeader: View {
             HStack(alignment: .top, spacing: 20) {
                 MacPlaylistArtwork(model: model, tracks: playlist.entries.map(\.track), seed: playlist.id.uuidString, size: 104)
                     .accessibilityHidden(true)
-                MacLocalPlaylistHeaderCopy(model: model, title: playlist.title, tracks: playlist.entries.map(\.track), addMusic: addMusic)
+                MacLocalPlaylistHeaderCopy(model: model, playlist: playlist, addMusic: addMusic)
                     .frame(minWidth: 250, maxWidth: .infinity, alignment: .leading)
             }
             HStack(alignment: .top, spacing: 16) {
                 MacPlaylistArtwork(model: model, tracks: playlist.entries.map(\.track), seed: playlist.id.uuidString, size: 72)
                     .accessibilityHidden(true)
-                MacLocalPlaylistHeaderCopy(model: model, title: playlist.title, tracks: playlist.entries.map(\.track), addMusic: addMusic)
+                MacLocalPlaylistHeaderCopy(model: model, playlist: playlist, addMusic: addMusic)
                     .frame(minWidth: 180, maxWidth: .infinity, alignment: .leading)
             }
-            MacLocalPlaylistHeaderCopy(model: model, title: playlist.title, tracks: playlist.entries.map(\.track), addMusic: addMusic)
+            MacLocalPlaylistHeaderCopy(model: model, playlist: playlist, addMusic: addMusic)
         }
         .padding(20)
     }
@@ -806,8 +820,7 @@ private struct MacLocalPlaylistHeader: View {
 
 private struct MacLocalPlaylistHeaderCopy: View {
     let model: MacAppModel
-    let title: String
-    let tracks: [Track]
+    let playlist: LocalPlaylist
     let addMusic: () -> Void
 
     var body: some View {
@@ -815,15 +828,15 @@ private struct MacLocalPlaylistHeaderCopy: View {
             Label("On This Mac", systemImage: "desktopcomputer")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
-            Text(title)
+            Text(playlist.title)
                 .font(.system(.title, design: .rounded).weight(.bold))
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityAddTraits(.isHeader)
-                .help(title)
-            Text("\(tracks.count) songs · Saved locally")
+                .help(playlist.title)
+            Text("\(playlist.entries.count) songs · Local playlist")
                 .font(.callout)
                 .foregroundStyle(.secondary)
-            MacLocalPlaylistHeaderActions(model: model, tracks: tracks, addMusic: addMusic)
+            MacLocalPlaylistHeaderActions(model: model, playlist: playlist, addMusic: addMusic)
             if model.isEditingLocalPlaylists {
                 ProgressView("Saving playlist changes…")
                     .controlSize(.small)
@@ -834,17 +847,17 @@ private struct MacLocalPlaylistHeaderCopy: View {
 
 private struct MacLocalPlaylistHeaderActions: View {
     let model: MacAppModel
-    let tracks: [Track]
+    let playlist: LocalPlaylist
     let addMusic: () -> Void
 
     var body: some View {
         GlassEffectContainer(spacing: 10) {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 10) {
-                    MacLocalPlaylistHeaderButtons(model: model, tracks: tracks, addMusic: addMusic)
+                    MacLocalPlaylistHeaderButtons(model: model, playlist: playlist, addMusic: addMusic)
                 }
                 VStack(alignment: .leading, spacing: 10) {
-                    MacLocalPlaylistHeaderButtons(model: model, tracks: tracks, addMusic: addMusic)
+                    MacLocalPlaylistHeaderButtons(model: model, playlist: playlist, addMusic: addMusic)
                 }
             }
         }
@@ -852,15 +865,32 @@ private struct MacLocalPlaylistHeaderActions: View {
 }
 
 private struct MacLocalPlaylistHeaderButtons: View {
+    @Environment(\.macPlaybackPolicy) private var policy
+    @Environment(\.macSearchAdmission) private var search
     let model: MacAppModel
-    let tracks: [Track]
+    let playlist: LocalPlaylist
     let addMusic: () -> Void
 
     var body: some View {
+        let choice = MacLocalPlaylistAdmission.whole(playlist)?.selection(
+            policy: policy, presentation: model.libraryPresentationID, search: search)
+        let available = choice.map { model.canQueue($0) } ?? false
         Group {
-            Button("Play", systemImage: "play.fill") { model.play(tracks) }
+            Button("Play", systemImage: "play.fill") {
+                if let choice { model.play(choice) }
+            }
                 .buttonStyle(.glassProminent)
-                .disabled(tracks.isEmpty)
+                .contextMenu {
+                    if let choice { MacTrackActions(model: model, selection: choice) }
+                }
+                .accessibilityActions {
+                    if let choice { MacLibraryPlaybackCommands(model: model, selection: choice, includePlay: false) }
+                }
+                .accessibilityLabel("Play entire playlist")
+                .help(!available && policy == .downloadedOnly
+                    ? "Some originals are missing. Select saved songs to play them."
+                    : "Play the entire playlist in its saved order")
+                .disabled(!available)
                 .accessibilityIdentifier("local-playlist-play")
             Button("Add Music", systemImage: "plus", action: addMusic)
                 .buttonStyle(.glass)
@@ -1008,47 +1038,68 @@ private func macPlaylistError(_ error: any Error) -> String {
     (error as? any LocalizedError)?.errorDescription ?? "This change couldn’t be saved. Your playlist is unchanged. Try again."
 }
 
-private struct MacNumberedPlaylistEntry: Identifiable {
-    let entry: PlaylistEntry
-    let number: Int
-    var id: String { entry.id }
-}
-
 private struct MacPlaylistEntries: View {
+    @Environment(\.macPlaybackPolicy) private var policy
+    @Environment(\.macSearchAdmission) private var search
     let model: MacAppModel
     let playlist: LocalPlaylist
-    let query: String
+    let filtered: MacLocalPlaylistFilter
+    @Binding var query: String
     @Binding var selection: Set<String>
     let addMusic: () -> Void
     let reportError: (String) -> Void
-    @State private var visibleEntries: [MacNumberedPlaylistEntry] = []
+    private var visibleEntries: [MacNumberedPlaylistEntry] { filtered.rows }
 
-    private var selectedTracks: [Track] {
-        playlist.entries.filter { selection.contains($0.id) }.map(\.track)
+    private func action(_ ids: Set<String>) -> MacLocalPlaylistAdmission? {
+        guard !model.isEditingLocalPlaylists,
+              let current = model.localPlaylists.first(where: { $0.id == playlist.id }), current == playlist else { return nil }
+        return filtered.capture(ids, in: current, query: query)
+    }
+
+    private func queue(_ target: MacLocalPlaylistAdmission, presentation: UUID) -> MacQueueSelection {
+        target.selection(policy: policy, presentation: presentation, search: search)
     }
 
     var body: some View {
+        let context = model.libraryPresentationID
+        let chosen = action(selection)
+        let canEdit = model.canEditLocalPlaylists && !model.isEditingLocalPlaylists
+        let reorderable = canEdit && query.isEmpty && filtered.isCurrent(playlist, query: query)
+        let focus = chosen.map { MacSelectionActions(model: model,
+            selection: queue($0, presentation: context), enabled: !model.isDemo) }
         VStack(spacing: 0) {
             MacPlaylistEntryControls(
-                selectionCount: selection.count, isSearching: !query.isEmpty,
-                canMoveEarlier: canMoveEarlier, canMoveLater: canMoveLater,
-                canRemove: !selection.isEmpty && !model.isEditingLocalPlaylists,
-                moveEarlier: { moveSelection(later: false) }, moveLater: { moveSelection(later: true) },
-                remove: { remove(selection) }
+                selectionCount: chosen?.ids.count ?? 0, isSearching: !query.isEmpty,
+                canMoveEarlier: canEdit && chosen != nil && canMoveEarlier,
+                canMoveLater: canEdit && chosen != nil && canMoveLater,
+                canRemove: canEdit && chosen != nil,
+                moveEarlier: { if let chosen { moveSelection(chosen, later: false) } },
+                moveLater: { if let chosen { moveSelection(chosen, later: true) } },
+                remove: { if let chosen, selection == chosen.ids { edit(chosen, .remove) } }
             )
             .controlSize(.small)
             .padding(.horizontal, 20)
             .padding(.vertical, 10)
             List(selection: $selection) {
                 ForEach(visibleEntries) { row in
+                    let target = action([row.id])
                     MacPlaylistOccurrenceRow(model: model, row: row)
                         .tag(row.id)
+                        .accessibilityActions {
+                            if let target {
+                                MacLibraryPlaybackCommands(model: model, selection: queue(target, presentation: context))
+                                if canEdit {
+                                    Button("Remove from This Playlist", role: .destructive) { edit(target, .remove) }
+                                }
+                            }
+                        }
                 }
                 .reorderable()
             }
             .listStyle(.inset)
-            .reorderContainer(for: MacNumberedPlaylistEntry.self, isEnabled: query.isEmpty && !model.isEditingLocalPlaylists) { difference in
+            .reorderContainer(for: MacNumberedPlaylistEntry.self, isEnabled: reorderable) { difference in
                 let moving = Set(difference.sources)
+                guard let target = action(moving), target.allowsReordering else { return }
                 let remaining = playlist.entries.filter { !moving.contains($0.id) }
                 let anchor: String?
                 switch difference.destination.position {
@@ -1059,22 +1110,26 @@ private struct MacPlaylistEntries: View {
                     anchor = remaining.last?.id
                 @unknown default: return
                 }
-                move(moving, after: anchor)
+                edit(target, .move(after: anchor))
             }
             .contextMenu(forSelectionType: String.self) { ids in
-                MacTrackActions(model: model, tracks: playlist.entries.filter { ids.contains($0.id) }.map(\.track))
-                Divider()
-                Button("Move to Beginning") { move(ids, after: nil) }
-                    .disabled(ids.isEmpty || !query.isEmpty || model.isEditingLocalPlaylists)
-                Button("Move to End") { move(ids, after: playlist.entries.last { !ids.contains($0.id) }?.id) }
-                    .disabled(ids.isEmpty || !query.isEmpty || model.isEditingLocalPlaylists)
-                Button("Remove from This Playlist", role: .destructive) { remove(ids) }
-                    .disabled(ids.isEmpty || model.isEditingLocalPlaylists)
+                if let target = action(ids) {
+                    MacTrackActions(model: model, selection: queue(target, presentation: context))
+                    Divider()
+                    Button("Move to Beginning") { edit(target, .move(after: nil)) }
+                        .disabled(!canEdit || !target.allowsReordering)
+                    Button("Move to End") {
+                        edit(target, .move(after: playlist.entries.last { !ids.contains($0.id) }?.id))
+                    }
+                    .disabled(!canEdit || !target.allowsReordering)
+                    Button("Remove from This Playlist", role: .destructive) { edit(target, .remove) }
+                        .disabled(!canEdit)
+                }
             } primaryAction: { ids in
-                let tracks = playlist.entries.filter { ids.contains($0.id) }.map(\.track)
-                if !tracks.isEmpty { model.play(tracks) }
+                guard let target = action(ids) else { return }
+                model.play(queue(target, presentation: context))
             }
-            .onDeleteCommand { remove(selection) }
+            .onDeleteCommand(perform: deleteCommand(chosen))
             .overlay {
                 if playlist.entries.isEmpty {
                     ContentUnavailableView {
@@ -1087,15 +1142,19 @@ private struct MacPlaylistEntries: View {
                             .disabled(!model.canEditLocalPlaylists || model.isEditingLocalPlaylists)
                             .accessibilityIdentifier("empty-playlist-add-music")
                     }
+                } else if filtered.isSearching {
+                    ProgressView("Searching…")
                 } else if visibleEntries.isEmpty {
                     MacEmptyState(title: "No matching songs", symbol: "magnifyingglass", message: "Try another title, album, or artist in the playlist search.")
                 }
             }
             .accessibilityIdentifier("local-playlist-entries")
         }
-        .focusedSceneValue(\.macSelection, MacSelectionActions(model: model, tracks: selectedTracks, enabled: !model.isDemo))
-        .onChange(of: playlist.entries, initial: true) { _, _ in updateEntries() }
-        .onChange(of: query) { _, _ in updateEntries() }
+        .focusedSceneValue(\.macSelection, focus)
+        .onChange(of: playlist, initial: true) { _, updated in
+            filtered.update(updated, query: query) { ids in selection.formIntersection(ids) }
+        }
+        .onDisappear { filtered.retire() }
     }
 
     private var canMoveEarlier: Bool {
@@ -1110,36 +1169,30 @@ private struct MacPlaylistEntries: View {
         return index < playlist.entries.count - 1
     }
 
-    private func updateEntries() {
-        visibleEntries = playlist.entries.enumerated().compactMap { index, entry in
-            let matches = query.isEmpty || [entry.track.title, entry.track.artist, entry.track.album].contains { $0.localizedStandardContains(query) }
-            return matches ? MacNumberedPlaylistEntry(entry: entry, number: index + 1) : nil
-        }
-        selection.formIntersection(Set(visibleEntries.map(\.id)))
-    }
-
-    private func moveSelection(later: Bool) {
-        guard later ? canMoveLater : canMoveEarlier else { return }
+    private func moveSelection(_ target: MacLocalPlaylistAdmission, later: Bool) {
+        guard target.ids == selection, target.allowsReordering,
+              later ? canMoveLater : canMoveEarlier else { return }
         let entries = playlist.entries
         if later, let last = entries.lastIndex(where: { selection.contains($0.id) }) {
-            move(selection, after: entries[last + 1].id)
+            edit(target, .move(after: entries[last + 1].id))
         } else if let first = entries.firstIndex(where: { selection.contains($0.id) }) {
-            move(selection, after: first > 1 ? entries[first - 2].id : nil)
+            edit(target, .move(after: first > 1 ? entries[first - 2].id : nil))
         }
     }
 
-    private func move(_ ids: Set<String>, after anchor: String?) {
-        guard !ids.isEmpty, query.isEmpty, !model.isEditingLocalPlaylists else { return }
-        Task {
-            do { try await model.moveLocalPlaylistEntries(id: playlist.id, entryIDs: ids, after: anchor) }
-            catch { reportError(macPlaylistError(error)) }
+    private func deleteCommand(_ target: MacLocalPlaylistAdmission?) -> (() -> Void)? {
+        guard let target, model.canEditLocalPlaylists else { return nil }
+        return {
+            guard selection == target.ids else { return }
+            edit(target, .remove)
         }
     }
 
-    private func remove(_ ids: Set<String>) {
-        guard !ids.isEmpty, !model.isEditingLocalPlaylists else { return }
+    private func edit(_ target: MacLocalPlaylistAdmission, _ operation: MacLocalPlaylistAdmission.Edit) {
+        guard action(target.ids) == target, model.canEditLocalPlaylists else { return }
         Task {
-            do { try await model.removeLocalPlaylistEntries(id: playlist.id, entryIDs: ids) }
+            guard action(target.ids) == target else { return }
+            do { try await model.editVisibleLocalPlaylist(target, edit: operation) }
             catch { reportError(macPlaylistError(error)) }
         }
     }
@@ -1225,6 +1278,7 @@ private struct MacPlaylistEntryButtons: View {
 }
 
 private struct MacPlaylistOccurrenceRow: View {
+    @Environment(\.macPlaybackPolicy) private var policy
     let model: MacAppModel
     let row: MacNumberedPlaylistEntry
 
@@ -1232,18 +1286,26 @@ private struct MacPlaylistOccurrenceRow: View {
         HStack(spacing: 12) {
             Text(row.number, format: .number.grouping(.never))
                 .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                .frame(width: 28, alignment: .trailing)
+                .frame(minWidth: 28, alignment: .trailing)
+                .accessibilityLabel("Playlist position \(row.number)")
             MacTrackArtwork(model: model, track: row.entry.track, size: 38).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
                 Text(row.entry.track.title).fontWeight(.medium).lineLimit(1)
                 Text(row.entry.track.artist).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                MacSongLabelLine(model: model, track: row.entry.track, compact: true)
             }
             Spacer(minLength: 16)
             Text(row.entry.track.album).font(.callout).foregroundStyle(.secondary).lineLimit(1)
                 .frame(maxWidth: 180, alignment: .leading)
+            if policy == .downloadedOnly {
+                Image(systemName: model.hasRetainedOriginal(for: row.entry.track)
+                    ? "checkmark.circle.fill" : "icloud.slash")
+                    .accessibilityLabel(model.hasRetainedOriginal(for: row.entry.track)
+                        ? "Saved original available" : "Saved original missing")
+            }
             Text(row.entry.track.duration.map(MacTime.string) ?? "—")
                 .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                .frame(width: 44, alignment: .trailing)
+                .fixedSize(horizontal: true, vertical: false)
         }
         .padding(.vertical, 5)
         .accessibilityElement(children: .combine)
@@ -1376,7 +1438,7 @@ private struct MacPlaylistSuggestionAddButton: View {
     }
 }
 
-private struct MacMusicPickerCollection: Identifiable {
+private struct MacMusicPickerCollection: Identifiable, Sendable {
     enum ID: Hashable {
         case album(MediaID)
         case local(UUID)
@@ -1396,9 +1458,11 @@ private struct MacPlaylistMusicPicker: View {
     @State private var mode = "songs"
     @State private var query = ""
     @State private var allTracks: [Track] = []
-    @State private var visibleTracks: [Track] = []
+    @State private var filtered = MacOrderedSearch<Track>()
+    private var visibleTracks: [Track] { filtered.rows }
     @State private var allCollections: [MacMusicPickerCollection] = []
-    @State private var visibleCollections: [MacMusicPickerCollection] = []
+    @State private var filteredCollections = MacOrderedSearch<MacMusicPickerCollection>()
+    private var visibleCollections: [MacMusicPickerCollection] { filteredCollections.rows }
     @State private var selectedTracks: Set<MediaID> = []
     @State private var selectedCollections: Set<MacMusicPickerCollection.ID> = []
     @State private var skipExisting = false
@@ -1475,7 +1539,8 @@ private struct MacPlaylistMusicPicker: View {
         .onChange(of: model.downloadedTracks) { _, _ in updateMusic() }
         .onChange(of: model.localPlaylists) { _, _ in updateMusic() }
         .onChange(of: model.playlists) { _, _ in updateMusic() }
-        .onChange(of: query) { _, _ in updateMusic() }
+        .onChange(of: query) { _, _ in filterMusic() }
+        .onDisappear { filtered.retire(); filteredCollections.retire() }
         .onChange(of: mode) { _, _ in
             selectedTracks = []
             selectedCollections = []
@@ -1483,10 +1548,18 @@ private struct MacPlaylistMusicPicker: View {
         }
     }
 
+    private func filterMusic() {
+        filtered.update(allTracks, term: query, accepts: { track, query in query.matches(track) })
+        filteredCollections.update(allCollections, term: query, accepts: { row, query in
+            if case .album = row.id { return row.tracks.contains { query.matches($0) } }
+            return query.matches(playlistTitle: row.title)
+        })
+    }
+
     private func updateMusic() {
         var seen: Set<MediaID> = []
         allTracks = (model.tracks + model.downloadedTracks).filter { seen.insert($0.id).inserted }
-        visibleTracks = allTracks.filter { query.isEmpty || [$0.title, $0.artist, $0.album].contains { $0.localizedStandardContains(query) } }
+
         if mode == "albums" {
             allCollections = MacAlbum.grouped(allTracks).map { MacMusicPickerCollection(id: .album($0.id), title: $0.title, subtitle: $0.artist, tracks: $0.tracks, seed: $0.id.key) }
         } else {
@@ -1494,7 +1567,7 @@ private struct MacPlaylistMusicPicker: View {
             let remote = model.playlists.filter { !$0.entries.isEmpty && $0.totalCount == $0.entries.count }.map { MacMusicPickerCollection(id: .plex($0.id), title: $0.title, subtitle: "From Plex", tracks: $0.entries.map(\.track), seed: $0.id.key) }
             allCollections = local + remote
         }
-        visibleCollections = allCollections.filter { query.isEmpty || $0.title.localizedStandardContains(query) || $0.subtitle.localizedStandardContains(query) }
+        filterMusic()
         selectedTracks.formIntersection(Set(allTracks.map(\.id)))
         selectedCollections.formIntersection(Set(allCollections.map(\.id)))
     }

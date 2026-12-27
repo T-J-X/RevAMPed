@@ -6,10 +6,12 @@ import UIKit
 final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate, CPTabBarTemplateDelegate {
     private let bridge = IntegrationBridge.shared
     private weak var interfaceController: CPInterfaceController?
-    private var libraryTemplate: CPListTemplate?
-    private var downloadsTemplate: CPListTemplate?
-    private var playlistsTemplate: CPListTemplate?
-    private var nowPlayingTemplate: CPListTemplate?
+    private var templates = [CarPlayNavigation.Tab: CPListTemplate]()
+    private var navigation: CarPlayNavigation?
+    private var sceneID = UUID()
+    private var cachedPage: IntegrationBridge.BrowsePage?
+    private var displayedSections = [CarPlayNavigation.Tab: [CarPlayNavigation.Section]]()
+    private var activeTabs: CPTabBarTemplate?
     private var observerID: UUID?
     private var preparationTask: Task<Void, Never>?
     private var selectionTask: Task<Void, Never>?
@@ -19,33 +21,44 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         didConnect interfaceController: CPInterfaceController
     ) {
         clearScene()
+        let connection = sceneID
         self.interfaceController = interfaceController
-        let library = makeList(title: String(localized: "Library"), symbol: "music.note.list")
-        let playlists = makeList(title: String(localized: "Playlists"), symbol: "music.note.list")
-        let downloads = makeList(title: String(localized: "Downloads"), symbol: "arrow.down.circle")
-        let nowPlaying = makeList(title: String(localized: "Now Playing"), symbol: "play.circle")
-        libraryTemplate = library
-        playlistsTemplate = playlists
-        downloadsTemplate = downloads
-        nowPlayingTemplate = nowPlaying
+        templates = [
+            .listen: makeList(title: String(localized: "Listen"), symbol: "music.note"),
+            .downloads: makeList(title: String(localized: "Downloads"), symbol: "arrow.down.circle"),
+            .playlists: makeList(title: String(localized: "Playlists"), symbol: "music.note.list"),
+            .nowPlaying: makeList(title: String(localized: "Now Playing"), symbol: "play.circle")
+        ]
         refreshLists()
-        let templates = [library, playlists, downloads, nowPlaying]
-        let tabs = CPTabBarTemplate(templates: Array(templates.prefix(CPTabBarTemplate.maximumTabCount)))
-        tabs.delegate = self
-        interfaceController.setRootTemplate(tabs, animated: false) { [weak self] success, _ in
-            if !success, self?.interfaceController === interfaceController { self?.clearScene() }
+        guard let navigation, let first = templates[.listen] else { clearScene(); return }
+        let root: CPTemplate
+        if CPTabBarTemplate.maximumTabCount > 0 {
+            let tabs = CPTabBarTemplate(templates: navigation.tabs.compactMap { templates[$0] })
+            activeTabs = tabs
+            tabs.delegate = self
+            root = tabs
+        } else {
+            root = first
         }
-        observerID = bridge.observeLibrary { [weak self] in self?.refreshLists() }
+        interfaceController.setRootTemplate(root, animated: false) { [weak self] success, _ in
+            if !success, self?.sceneID == connection, self?.interfaceController === interfaceController { self?.clearScene() }
+        }
+        observerID = bridge.observeLibrary { [weak self] in
+            guard let self, self.sceneID == connection else { return }
+            self.refreshLists()
+        }
         preparationTask = Task { [weak self] in
             guard let self else { return }
             do {
                 try await bridge.prepare()
                 try Task.checkCancellation()
+                guard sceneID == connection else { return }
                 refreshLists()
             } catch is CancellationError {
                 return
             } catch {
-                libraryTemplate?.emptyViewTitleVariants = [String(localized: "Library unavailable")]
+                guard !Task.isCancelled, sceneID == connection else { return }
+                refreshLists()
             }
         }
     }
@@ -54,10 +67,12 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         _ templateApplicationScene: CPTemplateApplicationScene,
         didDisconnectInterfaceController interfaceController: CPInterfaceController
     ) {
+        guard self.interfaceController === interfaceController else { return }
         clearScene()
     }
 
     func tabBarTemplate(_ tabBarTemplate: CPTabBarTemplate, didSelect selectedTemplate: CPTemplate) {
+        guard activeTabs === tabBarTemplate else { return }
         refreshLists()
     }
 
@@ -65,71 +80,169 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         let template = CPListTemplate(title: title, sections: [])
         template.tabTitle = title
         template.tabImage = UIImage(systemName: symbol)
-        template.emptyViewTitleVariants = [String(localized: "No music available")]
-        template.emptyViewSubtitleVariants = [String(localized: "Open RevAMPed on your iPhone when safely parked.")]
         return template
     }
 
     private func refreshLists() {
-        libraryTemplate?.updateSections(trackSections(bridge.tracks, offlineOnly: false))
-        downloadsTemplate?.updateSections(trackSections(bridge.offlineTracks, offlineOnly: true))
-        downloadsTemplate?.emptyViewTitleVariants = [String(localized: "No downloaded tracks")]
-        let playlists = bridge.playlists.prefix(CPListTemplate.maximumItemCount).map { playlist in
-            let item = CPListItem(text: playlist.title, detailText: String(localized: "\(playlist.trackCount) tracks"))
-            item.isEnabled = playlist.trackCount > 0
-            item.handler = { [weak self] _, completion in
-                guard let self else { completion(); return }
-                self.runSelection(completion: completion) { [bridge = self.bridge] in
-                    try await bridge.playPlaylist(id: playlist.id)
-                }
+        // A scene installed with a single list root cannot grow a tab bar
+        // without replacing the root. Keep its fallback choices together.
+        let singleListRoot = navigation != nil && activeTabs == nil
+        let next = CarPlayNavigation(maximumTabs: singleListRoot ? 1 : CPTabBarTemplate.maximumTabCount,
+                                     maximumItems: CPListTemplate.maximumItemCount,
+                                     maximumSections: CPListTemplate.maximumSectionCount)
+        let page = bridge.browse(limit: next.maximumItems)
+        guard cachedPage != page || navigation != next else { return }
+        let scopeChanged = cachedPage?.scope != page?.scope
+        cachedPage = page
+        navigation = next
+        if let tabs = activeTabs {
+            let nextTemplates = next.tabs.compactMap { templates[$0] }
+            if tabs.templates.count != nextTemplates.count { tabs.updateTemplates(nextTemplates) }
+        }
+        for (tab, list) in templates {
+            let sections = next.sections(for: tab, page: page)
+            let empty = emptyMessage(for: tab, page: page)
+            list.emptyViewTitleVariants = [empty.title]
+            list.emptyViewSubtitleVariants = [empty.hint]
+            // Preserve focus when only a different list changed. Even equal
+            // titles need new handlers when the user or session changes.
+            guard scopeChanged || displayedSections[tab] != sections else { continue }
+            displayedSections[tab] = sections
+            guard let scope = page?.scope else {
+                list.updateSections([])
+                continue
             }
-            return item
+            list.updateSections(sections.map { section in
+                let items: [any CPListTemplateItem] = section.choices.map {
+                    makeItem($0, scope: scope, merged: section.shelf == nil)
+                }
+                let label = sections.count > 1 || section.shelf == .recent ||
+                    section.shelf == .favourites || section.shelf == .saved ? header(for: section.shelf) : nil
+                return CPListSection(items: items, header: label, sectionIndexTitle: nil)
+            })
         }
-        playlistsTemplate?.updateSections(playlists.isEmpty ? [] : [CPListSection(items: playlists)])
-        let nowPlaying = CPListItem(
-            text: String(localized: "Now Playing"),
-            detailText: bridge.hasQueue ? String(localized: "Open playback controls") : String(localized: "Choose music to start listening")
-        )
-        nowPlaying.isEnabled = bridge.hasQueue
-        nowPlaying.handler = { [weak self] _, completion in
-            self?.showNowPlaying()
-            completion()
-        }
-        nowPlayingTemplate?.updateSections([CPListSection(items: [nowPlaying])])
     }
 
-    private func trackSections(_ tracks: [IntegrationTrack], offlineOnly: Bool) -> [CPListSection] {
-        let items = tracks.prefix(CPListTemplate.maximumItemCount).map { track in
-            let item = CPListItem(text: track.title, detailText: track.artist)
-            item.handler = { [weak self] _, completion in
-                guard let self else { completion(); return }
-                self.runSelection(completion: completion) { [bridge = self.bridge] in
-                    try await bridge.playTrack(id: track.id, offlineOnly: offlineOnly)
-                }
+    private func emptyMessage(for tab: CarPlayNavigation.Tab,
+                              page: IntegrationBridge.BrowsePage?) -> (title: String, hint: String) {
+        let parked = String(localized: "Check your library when safely parked.")
+        guard page != nil else { return (String(localized: "Library unavailable"), parked) }
+        switch tab {
+        case .listen:
+            if navigation?.tabs.contains(.downloads) == true, hasDownloads {
+                return (String(localized: "No songs available"), String(localized: "Choose music in Downloads."))
             }
-            return item
+            return (String(localized: "No songs available"), parked)
+        case .downloads:
+            if bridge.selectedDeviceContextID != nil {
+                return (String(localized: "Your music is on this device"), String(localized: "Choose a song in Listen."))
+            }
+            return (String(localized: "No downloads available"), parked)
+        case .playlists:
+            return (String(localized: "No playlists available"), String(localized: "Choose a song in Listen."))
+        case .nowPlaying:
+            return (String(localized: "Nothing playing"), String(localized: "Choose a song to start listening."))
         }
-        return items.isEmpty ? [] : [CPListSection(items: items)]
     }
 
-    private func runSelection(
-        completion: @escaping () -> Void,
-        operation: @escaping @MainActor () async throws -> Void
-    ) {
+    private var hasDownloads: Bool {
+        guard let rows = cachedPage?.rows else { return false }
+        return !rows.offline.isEmpty || rows.saved.contains { $0.availableCount > 0 }
+    }
+
+    private func header(for shelf: CarPlayNavigation.Shelf?) -> String? {
+        switch shelf {
+        case .recent: String(localized: "Recently played")
+        case .favourites: String(localized: "Favourites")
+        case .songs: String(localized: "Songs")
+        case .saved: String(localized: "Downloaded playlists")
+        case .offline: String(localized: "Downloaded songs")
+        case .playlists: String(localized: "Playlists")
+        case .nowPlaying, nil: nil
+        }
+    }
+
+    private func makeItem(_ choice: CarPlayNavigation.Choice, scope: IntegrationBridge.BrowseScope,
+                          merged: Bool) -> CPListItem {
+        let connection = sceneID
+        let item: CPListItem
+        switch choice {
+        case .song(let track, let source):
+            let detail: String
+            switch source {
+            case .recent where merged: detail = String(localized: "Recently played · \(track.artist)")
+            case .favourites where merged: detail = String(localized: "Favourite · \(track.artist)")
+            case .offline where merged: detail = String(localized: "Downloaded · \(track.artist)")
+            default: detail = track.artist
+            }
+            item = CPListItem(text: track.title, detailText: detail)
+        case .playlist(let playlist):
+            let count = playlist.trackCount
+            let detail = count == 1 ? String(localized: "1 song") : String(localized: "\(count) songs")
+            item = CPListItem(text: playlist.title, detailText: detail)
+            item.isEnabled = count > 0
+        case .saved(let saved):
+            let detail = saved.availableCount > 0
+                ? String(localized: "\(saved.availableCount) of \(saved.totalCount) available offline")
+                : String(localized: "No songs available offline")
+            item = CPListItem(text: saved.title, detailText: detail)
+            item.isEnabled = saved.availableCount > 0
+        case .nowPlaying:
+            item = CPListItem(text: String(localized: "Now Playing"), detailText: String(localized: "Playback controls"))
+        }
+        item.handler = { [weak self] _, completion in
+            guard let self, self.sceneID == connection else {
+                completion()
+                return
+            }
+            guard scope == self.bridge.browseScope else {
+                self.refreshLists()
+                completion()
+                return
+            }
+            if case .nowPlaying = choice {
+                self.showNowPlaying()
+                completion()
+                return
+            }
+            self.runSelection(choice, in: scope, completion: completion)
+        }
+        return item
+    }
+
+    private func runSelection(_ choice: CarPlayNavigation.Choice, in scope: IntegrationBridge.BrowseScope,
+                              completion: @escaping () -> Void) {
+        let connection = sceneID
         selectionTask?.cancel()
-        selectionTask = Task { [weak self] in
+        selectionTask = Task { [weak self, bridge] in
             defer { completion() }
             do {
-                try await operation()
                 try Task.checkCancellation()
-                self?.showNowPlaying()
+                switch choice {
+                case .song(let track, let source): try await bridge.playTrack(id: track.id, from: source, in: scope)
+                case .playlist(let playlist): try await bridge.playPlaylist(id: playlist.id, in: scope)
+                case .saved(let saved): try await bridge.playSavedPlaylist(saved, in: scope)
+                case .nowPlaying: return
+                }
+                try Task.checkCancellation()
+                guard let self, self.sceneID == connection, bridge.browseScope == scope else { return }
+                self.showNowPlaying()
             } catch is CancellationError {
                 return
             } catch {
-                guard !Task.isCancelled else { return }
-                let message = (error as? IntegrationError)?.localizedStringResource
-                    ?? IntegrationError.playbackUnavailable.localizedStringResource
-                self?.showFailure(message)
+                guard !Task.isCancelled, let self, self.sceneID == connection else { return }
+                self.refreshLists()
+                guard bridge.browseScope == scope else { return }
+                switch choice {
+                case .saved, .song(_, .offline):
+                    self.showFailure("Download unavailable. Choose other music.")
+                default:
+                    if self.navigation?.tabs.contains(.downloads) == true, self.hasDownloads {
+                        self.showFailure("Music unavailable. Try Downloads.")
+                    } else {
+                        self.showFailure("Music unavailable. Choose another song.")
+                    }
+                }
             }
         }
     }
@@ -142,7 +255,9 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
 
     private func showFailure(_ message: LocalizedStringResource) {
         guard let interfaceController, interfaceController.presentedTemplate == nil else { return }
+        let connection = sceneID
         let dismiss = CPAlertAction(title: String(localized: "OK"), style: .default) { [weak self] _ in
+            guard self?.sceneID == connection else { return }
             self?.interfaceController?.dismissTemplate(animated: true) { _, _ in }
         }
         let alert = CPAlertTemplate(titleVariants: [String(localized: message)], actions: [dismiss])
@@ -150,6 +265,11 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     }
 
     private func clearScene() {
+        sceneID = UUID()
+        cachedPage = nil
+        displayedSections.removeAll()
+        activeTabs?.delegate = nil
+        activeTabs = nil
         preparationTask?.cancel()
         preparationTask = nil
         selectionTask?.cancel()
@@ -157,9 +277,8 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         if let observerID { bridge.removeObserver(observerID) }
         observerID = nil
         interfaceController = nil
-        libraryTemplate = nil
-        playlistsTemplate = nil
-        downloadsTemplate = nil
-        nowPlayingTemplate = nil
+        navigation = nil
+        for list in templates.values { list.updateSections([]) }
+        templates.removeAll()
     }
 }

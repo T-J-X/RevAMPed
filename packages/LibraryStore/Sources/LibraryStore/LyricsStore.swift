@@ -1,5 +1,13 @@
+#if canImport(CryptoKit)
 import CryptoKit
+#else
+import Crypto
+#endif
+#if canImport(Darwin)
 import Darwin
+#else
+import Glibc
+#endif
 import Foundation
 import RevAMPedDomain
 
@@ -134,34 +142,44 @@ public actor LyricsStore {
     @concurrent public static func readImportData(from url: URL) async throws -> Data {
         try Task.checkCancellation()
         guard url.isFileURL else { throw LyricsStoreError.unsafeFile }
+        #if canImport(Darwin)
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        #endif
         // Reject a supplied link before a coordinator can resolve it to its target.
         var information = stat()
         if lstat(url.path, &information) == 0 {
             guard information.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG) else { throw LyricsStoreError.unsafeFile }
         }
+        #if canImport(Darwin)
         var coordinationError: NSError?
         var result: Result<Data, any Error>?
         let coordinator = NSFileCoordinator(filePresenter: nil)
         coordinator.coordinate(readingItemAt: url, options: .withoutChanges, error: &coordinationError) { coordinatedURL in
-            result = Result {
-                try Task.checkCancellation()
-                guard coordinatedURL.isFileURL else { throw LyricsStoreError.unsafeFile }
-                let descriptor = open(coordinatedURL.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
-                guard descriptor >= 0 else {
-                    throw errno == ELOOP ? LyricsStoreError.unsafeFile : LyricsStoreError.readFailure
-                }
-                defer { close(descriptor) }
-                do {
-                    try validateFile(descriptor, maximumBytes: LyricsParser.maximumInputBytes)
-                    return try readBounded(descriptor, LyricsParser.maximumInputBytes)
-                } catch LyricsStoreError.documentTooLarge { throw LyricsError.inputTooLarge }
-            }
+            result = Result { try readCheckedImport(coordinatedURL) }
         }
         try Task.checkCancellation()
         guard coordinationError == nil, let result else { throw LyricsStoreError.readFailure }
         return try result.get()
+        #else
+        let data = try readCheckedImport(url)
+        try Task.checkCancellation()
+        return data
+        #endif
+    }
+
+    private static func readCheckedImport(_ coordinatedURL: URL) throws -> Data {
+        try Task.checkCancellation()
+        guard coordinatedURL.isFileURL else { throw LyricsStoreError.unsafeFile }
+        let descriptor = open(coordinatedURL.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard descriptor >= 0 else {
+            throw errno == ELOOP ? LyricsStoreError.unsafeFile : LyricsStoreError.readFailure
+        }
+        defer { close(descriptor) }
+        do {
+            try validateFile(descriptor, maximumBytes: LyricsParser.maximumInputBytes)
+            return try readBounded(descriptor, LyricsParser.maximumInputBytes)
+        } catch LyricsStoreError.documentTooLarge { throw LyricsError.inputTooLarge }
     }
 
     // Internal URL access is solely for file-failure fixtures; no location is persisted.

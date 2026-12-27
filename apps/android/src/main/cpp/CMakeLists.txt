@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.18)
+project(revamped LANGUAGES C)
+set(PRISM "${CMAKE_CURRENT_SOURCE_DIR}/../../../../../packages/RevAMPedDomain/Sources/PrismCore")
+add_library(prismcore SHARED prism_jni.c "${PRISM}/PrismCore.c")
+target_compile_features(prismcore PRIVATE c_std_99)
+target_include_directories(prismcore PRIVATE "${PRISM}/include")
+target_compile_options(prismcore PRIVATE -fvisibility=hidden)
+target_link_options(prismcore PRIVATE -Wl,-z,max-page-size=16384)

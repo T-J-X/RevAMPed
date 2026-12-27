@@ -1,6 +1,8 @@
 import Foundation
 import RevAMPedDomain
+#if canImport(SwiftUI)
 import SwiftUI
+#endif
 import Testing
 @testable import DesignSystem
 
@@ -154,6 +156,7 @@ import Testing
         }
     }
 
+    #if canImport(SwiftUI) && canImport(MetalKit)
     @Test @MainActor func existingAndStyledViewInitializersCompileWithoutCreatingARenderer() {
         _ = PrismVisualizerView(palette: nil, rms: nil, peak: nil, quality: .standard,
                                 isActive: false, status: .constant(PrismVisualizerStatus()))
@@ -161,4 +164,5 @@ import Testing
                                 style: .polarFlame, colors: PrismVisualizerColors(artworkPalette: palette()),
                                 isActive: false, status: .constant(PrismVisualizerStatus(quality: .fourK)))
     }
+    #endif
 }

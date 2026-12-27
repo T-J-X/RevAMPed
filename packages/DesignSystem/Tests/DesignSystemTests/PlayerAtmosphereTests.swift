@@ -1,5 +1,7 @@
 import Foundation
+#if canImport(CoreGraphics)
 import CoreGraphics
+#endif
 import RevAMPedDomain
 import Testing
 @testable import DesignSystem
@@ -25,6 +27,19 @@ struct PlayerAtmosphereTests {
         func decode(_ component: Double) -> Double { component <= 0.04045 ? component / 12.92 : pow((component + 0.055) / 1.055, 2.4) }
         return 0.2126 * decode(color.red) + 0.7152 * decode(color.green) + 0.0722 * decode(color.blue)
     }
+    @Test(arguments: [false, true], [false, true])
+    func artworkTintCanBeDisabledWithoutDiscardingExplicitVisualizerColors(dark: Bool, contrast: Bool) {
+        let selected = palette(.init(red: 0, green: 1, blue: 0))
+        let seed = PlayerAtmosphereStyle(palette: nil, dark: dark, increasedContrast: contrast)
+        let tinted = PlayerAtmosphereStyle(palette: selected, dark: dark, increasedContrast: contrast)
+        let off = PlayerAtmosphereStyle(palette: selected, dark: dark, increasedContrast: contrast, useArtworkColors: false)
+        let explicit = PlayerAtmosphereStyle(palette: nil, dark: dark, increasedContrast: contrast,
+                                              colors: PrismVisualizerColors(artworkPalette: selected), useArtworkColors: false)
+        #expect(off == seed)
+        #expect(tinted != seed)
+        #expect(explicit == tinted)
+    }
+
     @Test func missingArtworkHasVisibleDistinctAzureOrchidAmberInBothAppearances() {
         for dark in [false, true] {
             let field = PlayerAtmosphereStyle(palette: nil, dark: dark, increasedContrast: false)
@@ -69,6 +84,83 @@ struct PlayerAtmosphereTests {
             }
         }
     }
+    #if os(macOS) || os(Linux)
+    // Host-side source test. The installed app still needs measurements of
+    // resolved foregrounds on composited materials at intermediate frames.
+    private struct TintAsset: Decodable {
+        struct Variant: Decodable {
+            struct Appearance: Decodable { let value: String }
+            struct Color: Decodable { let components: [String: String] }
+            let appearances: [Appearance]?
+            let color: Color
+        }
+        let colors: [Variant]
+    }
+
+    private func tint(_ name: String, dark: Bool, high: Bool) throws -> ArtworkColor {
+        let package = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        let path = package.appendingPathComponent("Sources/DesignSystem/Resources/Prism.xcassets")
+            .appendingPathComponent("\(name).colorset/Contents.json")
+        let variants = try JSONDecoder().decode(TintAsset.self, from: Data(contentsOf: path)).colors
+        let matches = variants.filter { variant in
+            let values = variant.appearances?.map(\.value) ?? []
+            return values.contains("dark") == dark && values.contains("high") == high
+        }
+        try #require(matches.count == 1)
+        let components = try #require(matches.first?.color.components)
+        func channel(_ key: String) throws -> Double {
+            try #require(components[key].flatMap(Double.init))
+        }
+        return try ArtworkColor(red: channel("red"), green: channel("green"), blue: channel("blue"))
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func actionContrastOnLibraryAndPlayerFields(dark: Bool, high: Bool) throws {
+        let library = luminance(try tint("ActionTint", dark: dark, high: high))
+        let player = luminance(try tint("PlayerActionTint", dark: dark, high: high))
+        func ratio(_ ink: Double, _ field: Double) -> Double {
+            (max(ink, field) + 0.05) / (min(ink, field) + 0.05)
+        }
+        let extremes = (0..<8).map { code in
+            ArtworkColor(red: Double((code >> 2) & 1), green: Double((code >> 1) & 1), blue: Double(code & 1))
+        }
+        var minLibrary = 21.0
+        var minPlayer = 21.0
+        for color in extremes {
+            for source in [nil, high ? nil : palette(color)] {
+                for stop in PrismAtmosphere.backgroundSwatches(source, dark: dark) {
+                    minLibrary = min(minLibrary, ratio(library, luminance(stop)))
+                }
+            }
+        }
+        // All 512 RGB-corner palettes. Compare the 9 actual stops and each
+        // pairwise gradient, including the ribbon across complementary hues.
+        for a in extremes {
+            for b in extremes {
+                for c in extremes {
+                    let field = PlayerAtmosphereStyle(palette: palette(a, b, c), dark: dark, increasedContrast: high)
+                    let stops = high ? [field.swatches[0]] : field.swatches
+                    for (i, start) in stops.enumerated() {
+                        minPlayer = min(minPlayer, ratio(player, luminance(start)))
+                        for end in stops.dropFirst(i + 1) {
+                            for step in 1..<100 {
+                                let t = Double(step) / 100
+                                let point = ArtworkColor(red: start.red + (end.red - start.red) * t,
+                                    green: start.green + (end.green - start.green) * t,
+                                    blue: start.blue + (end.blue - start.blue) * t)
+                                minPlayer = min(minPlayer, ratio(player, luminance(point)))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        #expect(minLibrary >= (high ? 7 : 4.5))
+        #expect(minPlayer >= (high ? 7 : 4.5))
+    }
+    #endif
+
     @Test func actualPaletteHueInfluencesAtmosphereWithoutReplacingCoverOrSemanticColor() {
         let green = ArtworkColor(red: 0.1, green: 0.9, blue: 0.2)
         let field = PlayerAtmosphereStyle(palette: palette(green), dark: false, increasedContrast: false)
@@ -171,9 +263,11 @@ struct PlayerAtmosphereTests {
         #expect(!permits(enabled: false))
         #expect(PlayerAtmosphereMotion.refreshInterval >= 1.0 / 12)
     }
-    @Test func finiteSubnormalArtworkChannelsCannotOverflowOrBreakContrast() {
-        let sources: [ArtworkColor] = [.init(red: 0, green: 1e-310, blue: 0), .init(red: 1e-310, green: 0, blue: 0),
-            .init(red: 0, green: 0, blue: 1e-310), .init(red: 1e-310, green: 2e-310, blue: 3e-310),
+    @Test func finiteSubnormalArtworkChannelsCannotOverflowOrBreakContrast() throws {
+        let tiny = try #require(Double("1e-310"))
+        #expect(tiny.isSubnormal)
+        let sources: [ArtworkColor] = [.init(red: 0, green: tiny, blue: 0), .init(red: tiny, green: 0, blue: 0),
+            .init(red: 0, green: 0, blue: tiny), .init(red: tiny, green: tiny * 2, blue: tiny * 3),
             .init(red: Double.leastNonzeroMagnitude, green: 0, blue: 0), .init(red: Double.leastNormalMagnitude, green: 0, blue: 0)]
         for source in sources {
             for dark in [false, true] {
@@ -241,11 +335,16 @@ struct PlayerAtmosphereTests {
                 #expect((0.28...0.35).contains(lower.y - upper.y))
             }
             for size in sizes {
+                let vertices = try #require(geometry.vertices(in: size))
+                #expect(vertices.upper[0].x < 0 && vertices.lower[3].x > size.width)
+                #expect(zip(vertices.upper, vertices.lower).allSatisfy { $0.x == $1.x && $0.y < $1.y })
+                #if canImport(SwiftUI)
                 let path = try #require(geometry.path(in: size))
                 let bounds = path.boundingRect
                 #expect(bounds.minX.isFinite && bounds.maxX.isFinite && bounds.minY.isFinite && bounds.maxY.isFinite)
                 #expect(bounds.minX < 0 && bounds.maxX > size.width)
                 #expect(path.contains(CGPoint(x: size.width * 0.5, y: size.height * 0.5)))
+                #endif
             }
         }
     }
@@ -265,7 +364,10 @@ struct PlayerAtmosphereTests {
         for elapsed: Double in [-1, .nan, .infinity, -.infinity] { #expect(start == PlayerAtmosphereMotion.ribbon(elapsed: elapsed)) }
         for size in [CGSize.zero, CGSize(width: -1, height: 2), CGSize(width: CGFloat.nan, height: 2),
                      CGSize(width: 2, height: CGFloat.infinity), CGSize(width: CGFloat.greatestFiniteMagnitude, height: 2)] {
+            #expect(start.vertices(in: size) == nil)
+            #if canImport(SwiftUI)
             #expect(start.path(in: size) == nil)
+            #endif
         }
     }
 }

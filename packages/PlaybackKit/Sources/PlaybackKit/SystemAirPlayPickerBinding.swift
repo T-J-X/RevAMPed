@@ -1,5 +1,7 @@
-#if os(macOS)
+#if os(macOS) || os(Linux)
+#if canImport(AVKit)
 import AVKit
+#endif
 import Foundation
 import RevAMPedDomain
 
@@ -70,6 +72,7 @@ public enum SystemAirPlayPickerPresentationState: Equatable, Sendable {
     case retiredAwaitingEnd
 }
 
+#if canImport(AVKit)
 /// Capability implemented only by the existing PlaybackController.
 /// Synchronous MainActor operations cannot cross an await between admission and binding.
 /// No mutable player, media address or route setter escapes this capability.
@@ -118,6 +121,8 @@ public protocol SystemAirPlayPickerBinding: AnyObject {
         presentation: SystemAirPlayPickerPresentationReceipt
     ) -> Bool
 }
+
+#endif
 
 /// Receipt-held identity proof; the native picker and its player are never retained here.
 @MainActor

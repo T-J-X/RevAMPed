@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 import RevAMPedDomain
 import Synchronization
 import Testing
@@ -232,6 +235,57 @@ struct PlexDiagnosticsTests {
         if action == .reset || action == .signOut { #expect(receipts.isEmpty) }
         if action != .reset { #expect(await fixture.client.activeProfileSession() == nil) }
         #expect(await fixture.transport.requests.count == 3)
+    }
+
+    @Test func connectionChecksShowSelectionAndVerificationAsSeparateSteps() async throws {
+        let fixture = try DiagnosticsFixture([.directory, .switchResult(), .verification(status: 401)])
+        _ = try await fixture.client.homeMembers()
+        let previous = await fixture.client.connectionChecks()
+        await #expect(throws: PlexError.homeProfileVerificationFailed) {
+            try await fixture.client.selectHomeMember(id: "71", pin: "1234")
+        }
+        let current = await fixture.client.connectionChecks()
+        #expect(current.id != previous.id)
+        #expect(current.stepCount == 3 && current.operations.count == 2)
+        let selection = try #require(current.operations.first)
+        #expect(selection.steps.map(\.checkName) == ["Select profile", "Verify listener"])
+        #expect(selection.steps.map(\.outcome) == ["Accepted", "Declined"])
+        #expect(selection.steps.map(\.status) == [201, 401])
+        #expect(selection.guidance?.contains("locked") == true)
+        #expect(!selection.startsMidway)
+        #expect(Mirror(reflecting: current).children.isEmpty)
+        let messages = current.operations.flatMap { operation in
+            [operation.guidance ?? ""] + operation.steps.flatMap { [$0.checkName, $0.outcome] }
+        }.joined(separator: " ")
+        for sentinel in ["SENTINEL", "1234", "plex.tv", "/api/", "http:", "https:"] {
+            #expect(!messages.contains(sentinel))
+        }
+        #expect(await fixture.client.clearConnectionChecks(previous) == current)
+        let cleared = await fixture.client.clearConnectionChecks(current)
+        #expect(cleared.id != current.id && cleared.operations.isEmpty && cleared.stepCount == 0)
+        #expect(await fixture.transport.requests.count == 3)
+        #expect(await fixture.client.activeProfileSession() == nil)
+    }
+
+    @Test func inspectionOrdersInterleavedOperationsAndMarksTruncation() throws {
+        var journal = PlexDiagnosticJournal()
+        let first = UUID(), second = UUID()
+        for ordinal in 1...66 {
+            let separate = ordinal == 65
+            journal.append(.init(operationID: separate ? second : first, ordinal: separate ? 1 : UInt64(ordinal),
+                stage: .serverRead, originKind: .plexServer, status: 200,
+                schema: .notChecked, identity: .notChecked, disposition: .accepted))
+        }
+        let view = journal.snapshot
+        #expect(view.stepCount == 64)
+        #expect(view.operations.map(\.id) == [first, second])
+        let newest = try #require(view.operations.first)
+        #expect(newest.startsMidway && newest.steps.first?.ordinal == 3)
+        #expect(newest.steps.last?.ordinal == 66 && newest.guidance == nil)
+        #expect(view.operations.last?.startsMidway == false)
+        #expect(view == journal.snapshot)
+        journal.reset()
+        #expect(journal.snapshot.id != view.id && journal.snapshot.operations.isEmpty)
     }
 
     @Test func diagnosticResetChangesNoCredentialOrHomeAuthority() async throws {

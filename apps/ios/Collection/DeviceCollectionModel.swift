@@ -19,7 +19,7 @@ final class DeviceCollectionModel {
 
     @ObservationIgnored private let store: LibraryStore?
     @ObservationIgnored private var registryValidated = false
-    @ObservationIgnored private var recordsByTrack: [MediaID: LocalMusicRecord] = [:]
+    @ObservationIgnored private var recordsByTrack: [MediaID: LocalMusicID] = [:]
     @ObservationIgnored private var availableRecords: [LocalMusicRecord] = []
     @ObservationIgnored private var pendingRecords: [LocalMusicRecord]?
     @ObservationIgnored private var readID = UUID()
@@ -154,7 +154,7 @@ final class DeviceCollectionModel {
         let request: UUID
     }
     private struct State: Sendable {
-        let records: [LocalMusicRecord]
+        let recordsByTrack: [MediaID: LocalMusicID]
         let playlists: [DevicePlaylist]
         let journal: [DevicePlaylistOperation]
     }
@@ -196,11 +196,11 @@ final class DeviceCollectionModel {
     private func recordingIDs(_ tracks: [Track], context: Context) -> [LocalMusicID]? {
         var ids: [LocalMusicID] = []
         for track in tracks {
-            guard let record = recordsByTrack[track.id], record.id.libraryID == context.library else {
+            guard let record = recordsByTrack[track.id], record.libraryID == context.library else {
                 error = DevicePlaylistError.missingRecording.errorDescription
                 finish(context); return nil
             }
-            ids.append(record.id)
+            ids.append(record)
         }
         return ids
     }
@@ -264,7 +264,7 @@ final class DeviceCollectionModel {
     private func publish(_ state: State) {
         playlists = state.playlists; journal = state.journal
         undoablePlaylistIDs = Set(state.journal.map(\.playlistID))
-        recordsByTrack = Dictionary(state.records.map { ($0.id.mediaID, $0) }, uniquingKeysWith: { first, _ in first })
+        recordsByTrack = state.recordsByTrack
     }
     private func report(_ error: any Error, read context: Context) {
         if isCurrentRead(context), !(error is CancellationError) { self.error = safeMessage(error) }
@@ -278,7 +278,9 @@ final class DeviceCollectionModel {
         guard store.validateDeviceLibrary(library) else { throw DevicePlaylistError.invalidLibrary }
         let requested = Set(records.filter { $0.id.libraryID == library }.map(\.id))
         let current = store.localMusic(in: library).filter { requested.contains($0.id) }
-        return .init(records: current, playlists: try store.devicePlaylists(in: library), journal: try store.devicePlaylistJournal(in: library))
+        let index = Dictionary(current.lazy.map { ($0.id.mediaID, $0.id) }, uniquingKeysWith: { first, _ in first })
+        return .init(recordsByTrack: index, playlists: try store.devicePlaylists(in: library),
+                     journal: try store.devicePlaylistJournal(in: library))
     }
 
     private static func commit(_ mutation: Mutation, store: isolated LibraryStore, library: DeviceLibraryID, records: [LocalMusicRecord]) throws -> Outcome {

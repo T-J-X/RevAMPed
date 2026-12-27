@@ -126,7 +126,7 @@ final class PreparedPlaybackAssetFactory {
             let owner = ManagedPlaybackAssetBorrower(bytes: .local(local), receipt: claim.receipt,
                                                      budget: residencyBudget, headRequest: headRequest)
             try claim.acquisition.register(owner, receipt: claim.receipt)
-            try await local.prepare(fileURL: url)
+            try await local.prepare(fileURL: url, expectedContent: claim.acquisition.expectedOriginal)
             try Task.checkCancellation()
             guard isCurrent(), claim.acquisition.state == .consumed else { throw CancellationError() }
             return PreparedPlaybackAsset(asset: try local.makeAsset(), owner: owner,

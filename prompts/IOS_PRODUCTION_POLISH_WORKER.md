@@ -1,4 +1,11 @@
 # RevAMPed — iOS production-polish working chat
+## Current cloud brief
+
+Use the current [worker role](PRODUCTION_POLISH_WORKER.md), [iOS contract](../apps/ios/AGENTS.md) and [active board](../docs/POLISH_WORK_QUEUE.md). Test iPhone and adaptive iPad flows with the assigned source revision. Follow [shared playback and CarPlay evidence](../docs/cloud/CARPLAY.md). Verify the current queue and one process-wide player. Leave native, entitlement and physical-device results open where the cloud host lacks support.
+
+## Original local brief · historical reference only
+
+The earlier machine paths, model defaults, runtime access and assignments below are archival. Use the current cloud contract for execution.
 
 Use this brief in the existing iOS chat rooted at `/Users/terry/Documents/ChatGPT/RevAMPed`. Continue authorized local implementation; do not stop after setup, suggestions or a compile-only baseline.
 

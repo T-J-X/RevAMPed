@@ -21,8 +21,10 @@ public enum PlexError: Error, LocalizedError, Equatable, Sendable {
     case pinExpired, credentialStorage, rateLimited, incompatibleResponse, paginationChanged, serverAccessRejected
     case homeProfileSelectionRequired, homePINRequired, homeUnlockRejected, homeUnlockUnsupported, homeDiscoveryUnavailable
     case homeProfileVerificationFailed, homeProfileIdentityMismatch
+    case downloadEligibilityUnverified
     public var errorDescription: String? {
         switch self {
+        case .downloadEligibilityUnverified: "Plex download eligibility could not be verified. Use Add Music in your device library to keep files you own offline."
         case .pinExpired: "This sign-in attempt expired. Start a new Plex sign-in."
         case .credentialStorage: "Your Plex credentials could not be saved securely. Try again after unlocking this device."
         case .rateLimited: "Plex is receiving too many requests. Wait a moment before trying again."
@@ -47,7 +49,14 @@ enum JSONValue: Codable, Sendable, Equatable {
         let container = try decoder.singleValueContainer()
         if container.decodeNil() { self = .null }
         else if let value = try? container.decode(Bool.self) { self = .bool(value) }
-        else if let value = try? container.decode(Int64.self) { self = .integer(value) }
+        else if let value = try? container.decode(Int64.self) {
+            // Never turn an inexact catalogue identifier into the nearest
+            // edition. Preserve the historical numeric section spellings.
+            if decoder.codingPath.last?.stringValue == "id",
+               let exact = try? container.decode(Decimal.self), exact != Decimal(value) {
+                self = .decimal(NSDecimalNumber(decimal: exact).doubleValue)
+            } else { self = .integer(value) }
+        }
         else if let value = try? container.decode(Double.self) { self = .decimal(value) }
         else if let value = try? container.decode(String.self) { self = .string(value) }
         else if let value = try? container.decode([String: JSONValue].self) { self = .object(value) }
@@ -116,6 +125,17 @@ enum PlexWire {
         guard !value.isEmpty, value.utf8.allSatisfy({ (48...57).contains($0) }) else { throw MusicError.invalidResponse }
         return value
     }
+    /// A missing Media.id is supported on legacy rows. A supplied ID
+    /// names a particular version and must survive refresh unchanged.
+    static func mediaVersionID(_ version: WireObject) throws -> String? {
+        guard let value = version["id"] else { return nil }
+        guard let id = value.string, (1...19).contains(id.utf8.count),
+              id.utf8.first != 48, id.utf8.allSatisfy({ (48...57).contains($0) }) else {
+            throw PlexError.incompatibleResponse
+        }
+        return id
+    }
+
     static func track(_ item: WireObject, account: String, server: String, library: String) throws -> Track {
         guard item.text("type").map({ $0 == "track" }) ?? true else { throw PlexError.incompatibleResponse }
         let key = try identifier(item.text("ratingKey"))
@@ -124,9 +144,22 @@ enum PlexWire {
         func relatedID(_ key: String) -> MediaID? {
             item.text(key).map { MediaID(account: account, server: server, library: section, key: $0) }
         }
-        let media = item.objects("Media")
-        let parts: [MediaPart] = try media.flatMap { version in
-            try version.objects("Part").map { part in
+        // An unselectable primary stays metadata-only. Compacting a sparse
+        // array first would turn a different edition into the queue default.
+        let versions = item["Media"]?.array ?? []
+        let primary = versions.first?.object?["Part"]?.array
+        let media = primary?.count == 1 && primary?.first?.object != nil ? versions : []
+        let parts: [MediaPart] = try media.enumerated().flatMap { index, row -> [MediaPart] in
+            guard let version = row.object else { return [] }
+            let versionID: String?
+            do { versionID = try mediaVersionID(version) }
+            catch {
+                // A malformed alternative must neither replace the first
+                // selection nor prevent a valid album from being listed.
+                guard index > 0 else { throw error }
+                return []
+            }
+            return try version.objects("Part").map { part in
                 let stream = part.objects("Stream").first { $0.number("streamType") == 2 }
                 let quality = AudioQuality(codec: stream?.text("codec") ?? version.text("audioCodec"),
                     container: part.text("container") ?? version.text("container"),
@@ -134,7 +167,8 @@ enum PlexWire {
                     bitDepth: stream?.number("bitDepth"), channels: stream?.number("channels") ?? version.number("audioChannels"),
                     bitrateKbps: stream?.number("bitrate") ?? version.number("bitrate"))
                 return MediaPart(id: try identifier(part.text("id")), path: try identifier(part.text("key")),
-                                 size: part.number("size").flatMap { $0 >= 0 ? Int64($0) : nil }, quality: quality)
+                                 size: part.text("size").flatMap(Int64.init).flatMap { $0 >= 0 ? $0 : nil },
+                                 quality: quality, mediaVersionID: versionID)
             }
         }
         let rating = item["userRating"]?.double.flatMap { raw -> Rating? in
@@ -149,20 +183,37 @@ enum PlexWire {
                      discNumber: item.number("parentIndex"), trackNumber: item.number("index"), year: item.number("year"),
                      genres: item.objects("Genre").compactMap { $0.text("tag") },
                      artworkPath: item.text("thumb") ?? item.text("parentThumb") ?? item.text("grandparentThumb"),
-                     parts: parts, rating: rating)
+                     parts: parts, rating: rating, advisory: ContentAdvisory(declaredText: item.text("contentRating")))
     }
 
-    static func pagination(container: WireObject, headers: [String: String], requestedStart: Int, count: Int) throws -> (total: Int?, next: Int?) {
-        let offset = container.number("offset") ?? headers["x-plex-container-start"].flatMap(Int.init)
-        let total = container.number("totalSize") ?? headers["x-plex-container-total-size"].flatMap(Int.init)
-        guard requestedStart >= 0, count >= 0, offset.map({ $0 == requestedStart }) ?? (requestedStart == 0),
-              total.map({ $0 >= requestedStart + count }) ?? true else { throw PlexError.paginationChanged }
-        if let declaredCount = container.number("size"), declaredCount != count { throw MusicError.invalidResponse }
+    static func pagination(container: WireObject, headers: [String: String], requestedStart: Int, count: Int,
+                           requestedCount: Int? = nil) throws -> (total: Int?, next: Int?) {
+        func marker(_ field: String, header: String) throws -> Int? {
+            let raw = container[field]
+            let reported = raw?.int
+            let text = headers[header]
+            let fromHeader = text.flatMap(Int.init)
+            guard raw == nil || reported != nil, text == nil || fromHeader != nil,
+                  reported == nil || fromHeader == nil || reported == fromHeader else {
+                throw PlexError.paginationChanged
+            }
+            return reported ?? fromHeader
+        }
+        let offset = try marker("offset", header: "x-plex-container-start")
+        let total = try marker("totalSize", header: "x-plex-container-total-size")
+        let end = requestedStart.addingReportingOverflow(count)
+        guard requestedStart >= 0, count >= 0, !end.overflow,
+              requestedCount.map({ $0 > 0 && count <= $0 }) ?? true,
+              offset.map({ $0 == requestedStart }) ?? (requestedStart == 0),
+              total.map({ $0 >= end.partialValue }) ?? true else { throw PlexError.paginationChanged }
+        if container["size"] != nil, container.number("size") != count { throw MusicError.invalidResponse }
         if let total {
             guard count > 0 || requestedStart >= total else { throw PlexError.paginationChanged }
-            return (total, requestedStart + count < total ? requestedStart + count : nil)
+            return (total, end.partialValue < total ? end.partialValue : nil)
         }
-        // No pagination marker means the server returned an unpaginated collection.
-        return (nil, offset != nil && count > 0 ? requestedStart + count : nil)
+        // A full first page with no markers is ambiguous. Request proof of
+        // continuation. A repeated first page cannot pass the next offset check.
+        let mayContinue = offset != nil || requestedCount == count
+        return (nil, mayContinue && count > 0 ? end.partialValue : nil)
     }
 }

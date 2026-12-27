@@ -1,12 +1,11 @@
 import Foundation
-import os
 import RevAMPedDomain
 import Testing
 @testable import LibraryStore
 
 private final class FavouriteWriter: Sendable {
     struct State: Sendable { var writes = 0; var reject = false }
-    let state = OSAllocatedUnfairLock(initialState: State())
+    let state = StoreStateLock(initialState: State())
     func write(_ data: Data, _ url: URL) throws {
         let reject = state.withLock { value in value.writes += 1; return value.reject }
         if reject { throw LibraryStoreError.invalidManifest }

@@ -129,7 +129,7 @@ enum MacMusicDropNotice: Equatable {
         switch self {
         case .unavailable: Text("This drop no longer belongs to the displayed library. Try again in On This Mac.")
         case .busy: Text("Your music library is not ready to receive this drop. View Import for details.")
-        case .tooMany: Text("Drop up to 256 files at a time, or use Add Music.")
+        case .tooMany: Text("Add Music and drag and drop each accept up to 256 files at a time. Split larger selections into smaller groups.")
         case .unsupported: Text("This drop does not supply file URLs. Use Add Music to choose the files.")
         case .cancelled: Text("Reading dropped files was cancelled.")
         case .unreadable: Text("These dropped files could not be read. Use Add Music to try again.")

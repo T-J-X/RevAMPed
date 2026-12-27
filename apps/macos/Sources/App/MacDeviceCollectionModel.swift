@@ -24,7 +24,8 @@ final class MacDeviceCollectionModel {
 
     typealias StateReader = @Sendable (LibraryStore, DeviceLibraryID) async throws -> StoredState
     @ObservationIgnored private var store: LibraryStore?
-    @ObservationIgnored private var recordingIDs: [MediaID: LocalMusicID] = [:]
+    @ObservationIgnored private var catalog: DeviceMusicProjection?
+    @ObservationIgnored private var catalogRequest = UUID()
     @ObservationIgnored private var readID = UUID()
     @ObservationIgnored private var publicationID = UUID()
     @ObservationIgnored private var operationID: UUID?
@@ -59,7 +60,8 @@ final class MacDeviceCollectionModel {
     func deactivate() {
         librarySessionID = UUID()
         libraryID = nil
-        recordingIDs = [:]
+        catalog = nil
+        catalogRequest = UUID()
         playlists = []
         journal = []
         undoablePlaylistIDs = []
@@ -82,10 +84,31 @@ final class MacDeviceCollectionModel {
         await refresh(records: records)
     }
 
-    /// Catalog reloads preserve the library lifetime and any accepted edit.
+    /// The app publishes this exact projection to search, playback and
+    /// playlists. Direct record readers prepare with the same off-main API.
+    func activate(library: DeviceLibraryID, projection: DeviceMusicProjection) async {
+        if libraryID != library {
+            deactivate()
+            libraryID = library
+        }
+        await refresh(projection: projection)
+    }
+
     func refresh(records: [LocalMusicRecord]) async {
         guard let library = libraryID else { return }
-        updateRecordingIndex(records, library: library)
+        let generation = UUID()
+        catalogRequest = generation
+        let result = try? await DeviceMusicProjection.prepare(library: library, records: records)
+        guard libraryID == library, catalogRequest == generation, !Task.isCancelled else { return }
+        await refresh(projection: result)
+    }
+
+    /// Catalog reloads preserve the library lifetime and any accepted edit.
+    func refresh(projection: DeviceMusicProjection?) async {
+        guard let library = libraryID else { return }
+        catalogRequest = UUID()
+        catalog = projection?.libraryID == library ? projection : nil
+        isCatalogValid = catalog != nil
         guard let store else {
             error = "Music storage is unavailable. Saved playlists and originals have been preserved."
             return
@@ -269,28 +292,12 @@ final class MacDeviceCollectionModel {
         undoablePlaylistIDs = Set(state.journal.map(\.playlistID))
     }
 
-    private func updateRecordingIndex(_ records: [LocalMusicRecord], library: DeviceLibraryID) {
-        var index: [MediaID: LocalMusicID] = [:]
-        for record in records {
-            guard record.id.libraryID == library, record.isValid else { recordingIDs = [:]; isCatalogValid = false; return }
-            if record.availability == .removed { continue }
-            guard index.updateValue(record.id, forKey: record.id.mediaID) == nil else { recordingIDs = [:]; isCatalogValid = false; return }
-        }
-        recordingIDs = index
-        isCatalogValid = true
-    }
-
     private func resolve(_ tracks: [Track]) -> [LocalMusicID]? {
-        var result: [LocalMusicID] = []
-        result.reserveCapacity(tracks.count)
-        for track in tracks {
-            guard let recording = recordingIDs[track.id] else {
-                error = DevicePlaylistError.missingRecording.localizedDescription
-                return nil
-            }
-            result.append(recording)
+        guard let selected = catalog?.playlistIDs(for: tracks, in: libraryID) else {
+            error = DevicePlaylistError.missingRecording.localizedDescription
+            return nil
         }
-        return result
+        return tracks.compactMap { selected[$0.id] }
     }
 
     private func accepts(_ expectedSessionID: UUID?) -> Bool {
@@ -305,5 +312,21 @@ final class MacDeviceCollectionModel {
         if let error = error as? DevicePlaylistError { return error.localizedDescription }
         if error is CancellationError { return "The playlist task was cancelled. Saved music remains available." }
         return "The playlist task could not finish. Saved playlists and originals have been preserved."
+    }
+}
+
+extension DeviceMusicProjection {
+    /// Query only the selected songs. Missing registered rows remain valid
+    /// playlist members but never qualify for playback. Preserve repetitions
+    /// by walking the chosen sequence after this membership check.
+    func playlistIDs(for tracks: [Track], in library: DeviceLibraryID?) -> [MediaID: LocalMusicID]? {
+        guard libraryID == library else { return nil }
+        var selected: [MediaID: LocalMusicID] = [:]
+        for track in tracks {
+            guard let record = record(for: track.id), (playableTrack(for: track.id) ?? record.track) == track
+            else { return nil }
+            selected[track.id] = record.id
+        }
+        return selected
     }
 }

@@ -11,6 +11,12 @@ public final class PlaybackSourceAcquisition {
     public nonisolated let id = UUID()
     /// Ephemeral resolved source. This value is never included in queue persistence.
     public nonisolated let source: PlaybackSource
+    /// Set only after the Store has admitted the exact typed occurrence.
+    public nonisolated let listeningReference: ListeningRecordingReference?
+    nonisolated var expectedOriginal: VerifiedOriginalContentID? {
+        guard case .originalContent(let content) = listeningReference?.representation.evidence else { return nil }
+        return content
+    }
     /// Terminal release status remains observable even when the controller retires it.
     public private(set) var state: PlaybackSourceAcquisitionState = .available
     /// A failed release is retained and never automatically retried.
@@ -22,17 +28,23 @@ public final class PlaybackSourceAcquisition {
     @ObservationIgnored private(set) var isByteDrainComplete = false
 
     /// Creates one managed reference. Use a new instance for every genuine acquire.
-    public init(source: PlaybackSource, release: @escaping @Sendable () async throws -> Void) {
+    public init(source: PlaybackSource, listeningReference: ListeningRecordingReference? = nil,
+                release: @escaping @Sendable () async throws -> Void) {
         self.source = source
+        self.listeningReference = listeningReference
         self.release = release
     }
 
     private init(unmanaged source: PlaybackSource) {
         self.source = source
+        listeningReference = nil
         release = nil
     }
 
     var isManaged: Bool { release != nil }
+    func holdsManagedClaim(_ claim: PlaybackSourceClaim) -> Bool {
+        claim.acquisition === self && isManaged && state == .consumed && receipt == claim.receipt
+    }
     static func unmanaged(_ source: PlaybackSource) -> PlaybackSourceAcquisition { .init(unmanaged: source) }
 
     /// Closes an unused reference, or awaits its already started close. A consumed
@@ -56,7 +68,8 @@ public final class PlaybackSourceAcquisition {
         let originalClaim = try claim()
         do {
             try Task.checkCancellation()
-            guard isManaged, case .local(let url) = source else {
+            guard isManaged, case .local(let url) = source,
+                  listeningReference == nil || expectedOriginal == expectedContent else {
                 throw PlaybackOriginalByteReaderError.requiresManagedLocalAcquisition
             }
             try register(loader, receipt: originalClaim.receipt)
@@ -219,8 +232,9 @@ final class PlaybackSourceLifecycle {
                         body: @MainActor (PlaybackSourceClaim) async throws -> Value) async throws -> (PlaybackSourceClaim, Value) {
         let context = contextID
         try await waitUntilAvailable(context: context)
-        let acquisition = try await PlaybackSourceResolutionPolicy.acquire(ticket: ticket, using: resolver,
-                                                                           currentTicket: currentTicket)
+        let acquisition = try await PlaybackSourceResolutionPolicy.acquire(
+            ticket: ticket, using: resolver, onReleaseFailure: { self.lastReleaseFailure = $0 },
+            currentTicket: currentTicket)
         var admitted: PlaybackSourceClaim?
         do {
             try Task.checkCancellation()

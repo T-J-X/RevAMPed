@@ -97,7 +97,7 @@ struct AppIconSettingsView: View {
 }
 
 /// A stable cell owns one bounded thumbnail; controller changes do not re-read the PNG.
-private struct AppIconPreview: View {
+struct AppIconPreview: View {
     let resourceName: String
     let bundle: Bundle
     @State private var thumbnail: CGImage?

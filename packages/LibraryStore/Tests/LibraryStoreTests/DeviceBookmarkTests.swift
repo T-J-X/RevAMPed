@@ -1,5 +1,4 @@
 import Foundation
-import os
 import RevAMPedDomain
 import Testing
 @testable import LibraryStore
@@ -11,13 +10,13 @@ private struct DeviceBookmarkFixture {
     let library: DeviceLibraryID
     let records: [LocalMusicRecord]
     let source: URL
-    let writer: OSAllocatedUnfairLock<WriterState>
+    let writer: StoreStateLock<WriterState>
     var storeRoot: URL { root.appendingPathComponent("Store", isDirectory: true) }
     var manifestURL: URL { storeRoot.appendingPathComponent("library-v1.json") }
 
     static func make(keepBoth: Bool = true) async throws -> Self {
         let root = try LocalMusicFixtures.directory()
-        let writer = OSAllocatedUnfairLock(initialState: WriterState())
+        let writer = StoreStateLock(initialState: WriterState())
         let store = try LibraryStore(root: root.appendingPathComponent("Store"), manifestWriter: { data, url in
             let state = writer.withLock { value in value.writes += 1; return value }
             if state.fail { throw LibraryStoreError.invalidManifest }

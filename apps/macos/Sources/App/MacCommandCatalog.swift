@@ -4,7 +4,7 @@ import SwiftUI
 /// Native entry points shared by menus and Command Search; playback stays in MacAppModel.
 enum MacCommandCatalog: CaseIterable, Hashable {
     case addMusic, nowPlaying, equalizer, visualizer, miniPlayer
-    case playPause, next, previous, refresh, profile, settings, commandSearch
+    case playPause, next, previous, refresh, connectedServices, settings, commandSearch
 
     var title: LocalizedStringResource {
         switch self {
@@ -17,7 +17,7 @@ enum MacCommandCatalog: CaseIterable, Hashable {
         case .next: "Next Track"
         case .previous: "Previous Track"
         case .refresh: "Refresh Library"
-        case .profile: "Choose Plex Profile"
+        case .connectedServices: "Connected Services"
         case .settings: "Settings"
         case .commandSearch: "Command Search"
         }
@@ -30,7 +30,7 @@ enum MacCommandCatalog: CaseIterable, Hashable {
         case .nowPlaying: "Now Playing…"
         case .equalizer: "Equalizer…"
         case .visualizer: "Visualizer…"
-        case .profile: "Choose Plex Profile…"
+        case .connectedServices: "Connected Services…"
         case .commandSearch: "Command Search…"
         case .playPause: model.transport.isPlaying ? "Pause" : "Play"
         default: title
@@ -48,7 +48,7 @@ enum MacCommandCatalog: CaseIterable, Hashable {
         case .next: "forward.end"
         case .previous: "backward.end"
         case .refresh: "arrow.clockwise"
-        case .profile: "person.crop.circle"
+        case .connectedServices: "link"
         case .settings: "gearshape"
         case .commandSearch: "command"
         }
@@ -57,14 +57,13 @@ enum MacCommandCatalog: CaseIterable, Hashable {
     @MainActor
     func isAvailable(in model: MacAppModel) -> Bool {
         switch self {
-        case .addMusic: model.canImportMusic
+        case .addMusic: !model.isLoadingDeviceLibrary && !model.isImportingMusic
         case .playPause:
             if let track = model.transport.currentTrack, model.canUseSelectedLibrary {
                 model.transport.isPlaying || model.canPlay(track)
             } else { false }
         case .next, .previous: model.canUseSelectedLibrary && model.transport.currentTrack != nil
         case .refresh: model.canUseSelectedLibrary && !model.isBusy && !model.isDemo
-        case .profile: model.hasLinkedPlexAccount && !model.isSelectingHomeProfile
         default: true
         }
     }
@@ -92,10 +91,7 @@ enum MacCommandCatalog: CaseIterable, Hashable {
             if !model.canUseSelectedLibrary { return "Choose an available music library to refresh." }
             if model.isBusy { return "Wait for the library to finish loading." }
             return model.isUsingDeviceLibrary ? "Check originals in On this Mac" : "Check Plex for your music"
-        case .profile:
-            if !model.hasLinkedPlexAccount { return "Connect your Plex account to choose a profile." }
-            if model.isSelectingHomeProfile { return "A Plex profile is still being selected." }
-            return "Select or unlock your own Plex Home profile"
+        case .connectedServices: return "Manage Plex, profiles and music libraries in Settings"
         case .settings: return "Appearance and your music library"
         case .commandSearch: return "Find loaded songs, device albums, playlists and app commands"
         }
@@ -119,15 +115,9 @@ enum MacCommandCatalog: CaseIterable, Hashable {
         case .refresh: model.refresh()
         case .settings: openSettings()
         case .commandSearch: openWindow(id: "command-search")
-        case .profile:
-            // This explicitly requested flow can itself change the library context.
-            // Its native presenter owns progress and sanitized errors after navigation.
-            Task {
-                guard model.libraryPresentationID == expectedContextID, isAvailable(in: model),
-                      !Task.isCancelled else { return }
-                await model.presentProfilePicker()
-                if model.showProfilePicker { openWindow(id: "plex-profile") }
-            }
+        case .connectedServices:
+            model.settingsCategory = .connectedServices
+            openSettings()
         }
         return true
     }
@@ -153,5 +143,22 @@ struct MacCommandMenuButton: View {
         }
         .disabled(!command.isAvailable(in: model))
         .help(command.detail(in: model))
+    }
+}
+
+/// Opens the native Settings scene, including when the window has never been shown.
+struct MacConnectedServicesLink: View {
+    let model: MacAppModel
+    @Environment(\.openSettings) private var openSettings
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        let context = model.libraryPresentationID
+        Button("Connected Services…", systemImage: "gearshape") {
+            MacCommandCatalog.connectedServices.perform(in: model, expectedContextID: context,
+                openWindow: openWindow, openSettings: openSettings)
+        }
+        .help("Open Connected Services in Settings")
+        .accessibilityIdentifier("open-connected-services")
     }
 }

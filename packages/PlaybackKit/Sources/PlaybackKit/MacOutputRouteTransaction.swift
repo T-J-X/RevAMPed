@@ -1,4 +1,4 @@
-#if os(macOS)
+#if os(macOS) || os(Linux)
 import Foundation
 
 /// A snapshot from the sole transport owner. Source and route epochs fence retained playback intent.

@@ -1,6 +1,27 @@
 import AudioDSP
+#if canImport(AudioToolbox)
 import AudioToolbox
+#endif
 import Foundation
+import RevAMPedDomain
+
+/// Every accepted boundary fact, including occurrence values rather than only IDs.
+/// Position is deliberately excluded: ordinary elapsed time does not supersede a
+/// boundary. Seek supplies a fresh completion cycle. No URLs or tokens are stored.
+struct PlaybackLookaheadCapture: Equatable, Sendable {
+    let generation: UUID
+    let registrationID: UUID
+    let queueRevision: UInt64
+    let queueRevisionID: UUID
+    let completionCycle: UUID
+    let outgoing: QueueEntry
+    let incoming: QueueEntry
+    let repeatMode: RepeatMode
+    let outputGeneration: UUID
+    let routeGeneration: UUID
+    let routeContext: UUID?
+    var sourceTicket: PlaybackSourceResolutionTicket { .init(generation: generation, entry: incoming) }
+}
 
 /// Actual native decoder output, independent of the encoded source and endpoint.
 struct PreparedPCMFormat: Equatable, Sendable {
@@ -78,6 +99,16 @@ struct PreparedPCMWindow: Sendable {
         self.observedDecodedEndFrame = observedDecodedEndFrame; self.reservation = reservation
     }
 
+    @MainActor
+    func sharesBudget(with other: Self) -> Bool { reservation.budget === other.reservation.budget }
+
+    /// Only the control side may request a second, aligned render copy.
+    /// The original remains pinned independently for any retained window.
+    @MainActor
+    func makeRenderCopyReservation(bytes: Int) -> PCMRenderCopyReservation? {
+        reservation.renderCopy(bytes: bytes)
+    }
+
     var copiedBytes: Int { chunks.reduce(0) { $0 + $1.bytes.count } }
     var qualifiesPostTrimTimeline: Bool { coordinates == .verifiedLinearPCM }
 }
@@ -129,16 +160,36 @@ final class PreparedPCMResidencyBudget {
 
 @MainActor
 final class PreparedPCMReservation {
-    private let budget: PreparedPCMResidencyBudget
+    fileprivate let budget: PreparedPCMResidencyBudget
     private let maximumBytes: Int
+    private weak var copy: PCMRenderCopyReservation?
     private(set) var bytes = 0
 
     init(budget: PreparedPCMResidencyBudget, maximumBytes: Int) {
         self.budget = budget; self.maximumBytes = maximumBytes
     }
     func reserve(_ count: Int) -> Bool {
-        guard count > 0, count <= maximumBytes - bytes, budget.reserve(count) else { return false }
+        guard copy == nil, count > 0, count <= maximumBytes - bytes, budget.reserve(count) else { return false }
         bytes += count; return true
     }
+    fileprivate func renderCopy(bytes count: Int) -> PCMRenderCopyReservation? {
+        guard copy == nil, count > 0, count == bytes,
+              count <= min(32 * 1_024 * 1_024, maximumBytes) - bytes, budget.reserve(count) else { return nil }
+        let pin = PCMRenderCopyReservation(parent: self, bytes: count)
+        copy = pin
+        return pin
+    }
     isolated deinit { budget.release(bytes) }
+}
+
+@MainActor
+final class PCMRenderCopyReservation {
+    private let parent: PreparedPCMReservation
+    private let bytes: Int
+
+    fileprivate init(parent: PreparedPCMReservation, bytes: Int) {
+        self.parent = parent
+        self.bytes = bytes
+    }
+    isolated deinit { parent.budget.release(bytes) }
 }

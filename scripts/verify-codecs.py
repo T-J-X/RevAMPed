@@ -1,0 +1,684 @@
+#!/usr/bin/env python3
+"""Exercise offline reference codecs and RevAMPed's portable DSP on generated test data.
+
+No media paths, URLs, playback devices or credentials are accepted. Details and
+limits of these checks are in docs/cloud/CODECS.md. Only the JSON receipt persists.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import math
+import os
+import platform
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+from dataclasses import dataclass
+from fractions import Fraction
+from functools import lru_cache
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+DSP = ROOT / "packages/PlaybackKit/Sources/AudioDSP"
+HARNESS = ROOT / "tests/NativeCodecs/BoundaryProbe.c"
+RATES = (44100, 48000, 88200, 96000, 192000)
+LENGTHS = (8191, 11027)  # Neither side aligns to decoder or render block sizes.
+TITLE = "RevAMPed Ω"
+ALLOW = ("-protocol_whitelist", "file,pipe")
+FFMPEG = ("ffmpeg", "-v", "error", "-nostdin", "-threads", "1", "-filter_threads", "1", *ALLOW)
+CHILD_ENV = {"PATH": os.defpath, "LC_ALL": "C.UTF-8"}
+
+
+class Failure(Exception):
+    """Only fixed, non-sensitive codes may appear in the receipt."""
+
+
+def require(ok, code):
+    if not ok:
+        raise Failure(code)
+
+
+def run(*args, data=b"", allow_rejection=False):
+    try:
+        process = subprocess.run(args, input=data, capture_output=True, timeout=30,
+                                 env=CHILD_ENV, check=False)
+    except subprocess.TimeoutExpired:
+        raise Failure("timeout") from None
+    if process.returncode:
+        require(process.returncode > 0, "terminated-by-signal")
+        if allow_rejection:
+            return None
+        raise Failure("process-" + Path(args[0]).name + "-" + str(process.returncode))
+    return process.stdout
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def tool_facts(name):
+    version = run(name, "-version" if name != "cc" else "--version")
+    first = version.splitlines()[0].decode("ascii", errors="replace")
+    number = re.search(r"\d+\.\d+[\w.\-+]*", first)
+    return {"version": number.group() if number else "unknown",
+            "versionReportSHA256": sha(version)}
+
+
+@dataclass(frozen=True)
+class Case:
+    container: str
+    codec: str
+    rate: int
+    depth: int
+    channels: int = 2
+    encoder: str = ""
+
+    @property
+    def lossless(self):
+        return self.codec not in {"mp3", "aac", "vorbis", "opus"}
+
+    @property
+    def name(self):
+        return f"{self.container}-{self.codec}-{self.rate}-{self.depth}-{self.channels}"
+
+
+def matrix():
+    for rate in RATES:
+        for depth in (16, 24):
+            yield Case("flac", "flac", rate, depth)
+            yield Case("m4a", "alac", rate, depth)
+            yield Case("wav", f"pcm_s{depth}le", rate, depth)
+            yield Case("aiff", f"pcm_s{depth}be", rate, depth)
+    for channels, depth in ((1, 16), (2, 32)):
+        yield Case("wav", f"pcm_s{depth}le", 48000, depth, channels)
+        yield Case("aiff", f"pcm_s{depth}be", 48000, depth, channels)
+    yield Case("flac", "flac", 44100, 24, 1)
+    yield Case("m4a", "alac", 44100, 24, 1)
+    yield Case("ogg", "flac", 96000, 24)
+    yield Case("caf", "alac", 48000, 24)
+    yield Case("wv", "wavpack", 48000, 24)
+    yield Case("tta", "tta", 48000, 24)
+    for rate in (44100, 48000):
+        yield Case("mp3", "mp3", rate, 24, encoder="libmp3lame")
+        yield Case("m4a", "aac", rate, 24)
+        yield Case("ogg", "vorbis", rate, 24, encoder="libvorbis")
+    yield Case("ogg", "opus", 48000, 24, encoder="libopus")
+
+
+@lru_cache(maxsize=8)
+def signal(depth, channels):
+    """One deterministic, non-periodic noise trace across both sides of the cut.
+
+    Include sparser passages, authored zeros and impulses. Distinct generators
+    per channel catch swaps. Build canonical signed 32-bit words independently
+    of the input byte packing and the demuxer.
+    """
+    source, canonical = bytearray(), bytearray()
+    seeds = [1937, 314159]
+    history = [[0] * 5 for _ in range(channels)]
+    for i in range(sum(LENGTHS)):
+        for ch in range(channels):
+            seeds[ch] = (48271 * seeds[ch]) % 2147483647
+            history[ch][i % 5] = seeds[ch] - (1 << 30)
+            value = sum(history[ch]) // 5
+            if 2731 <= i < 2860 or 12257 <= i < 12386:
+                value = 0
+            elif i in (3629 + ch, 14723 + ch):
+                value = (1 if ch else -1) * (1 << 30)
+            elif 4100 <= i < 5000:
+                value //= 128
+            sample = value >> (32 - depth)
+            source.extend(sample.to_bytes(depth // 8, "little", signed=True))
+            canonical.extend(struct.pack("<i", sample << (32 - depth)))
+    return bytes(source), bytes(canonical)
+
+
+def encode(case, path, source, *, flac_block=None):
+    options = [] if flac_block is None else ["-frame_size", str(flac_block)]
+    if case.codec == "alac":
+        options += ["-sample_fmt", "s16p" if case.depth == 16 else "s32p"]
+    if case.container == "m4a":
+        # Avoid millisecond rounding of the MP4 presentation timeline.
+        options += ["-movie_timescale", str(case.rate), "-movflags", "+faststart"]
+    if not case.lossless:
+        options += ["-b:a", "192k"]
+    muxer = "ipod" if case.container == "m4a" else case.container
+    run(*FFMPEG, "-f", f"s{case.depth}le", "-ar", str(case.rate), "-ac", str(case.channels),
+        "-i", "pipe:0", "-threads", "1", "-fflags", "+bitexact", "-map_metadata", "-1",
+        "-metadata", "title=" + TITLE, "-c:a", case.encoder or case.codec, *options,
+        "-f", muxer, *ALLOW, path, data=source)
+
+
+def inspect(case, path):
+    # Files have a generic extension. Read actual headers and packet side data.
+    meta = json.loads(run("ffprobe", "-v", "error", *ALLOW, "-show_packets", "-show_streams",
+                          "-show_format", "-of", "json", path))
+    require(len(meta["streams"]) == 1 and meta["packets"], "unexpected-stream-count")
+    stream, fmt = meta["streams"][0], meta["format"]
+    require(case.container in fmt["format_name"].split(","), "container")
+    require(stream["codec_type"] == "audio" and stream["codec_name"] == case.codec, "codec")
+    if case.codec == "aac":
+        require(stream.get("profile") == "LC", "aac-profile")
+    require(int(stream["sample_rate"]) == case.rate, "unexpected-resampling")
+    require(stream["channels"] == case.channels, "channels")
+    layout = stream.get("channel_layout")
+    require(layout in (None, "mono" if case.channels == 1 else "stereo"), "channel-layout")
+    require(TITLE in [row.get("tags", {}).get("title") for row in (stream, fmt)], "title")
+    bits = int(stream.get("bits_per_raw_sample") or stream.get("bits_per_sample") or 0)
+    if case.lossless:
+        require(bits == case.depth or (case.codec == "wavpack" and bits == 32), "sample-width")
+    frames = int(stream["duration_ts"]) * Fraction(stream["time_base"]) * case.rate
+    require(frames.denominator == 1, "fractional-presentation")
+    side = [x for p in meta["packets"] for x in p.get("side_data_list", [])]
+    return {"sampleFormat": stream["sample_fmt"], "bits": bits or None, "layout": layout,
+            "profile": stream.get("profile"),
+            "duration": int(frames), "skip": sum(x.get("skip_samples", 0) for x in side),
+            "discard": sum(x.get("discard_padding", 0) for x in side)}
+
+
+def decode(path=None, *, data=b"", seek=None, from_start=False, allow_rejection=False):
+    options = [] if seek is None else ["-ss", f"{seek:.6f}"]
+    before, after = ([], options) if from_start else (options, [])
+    return run(*FFMPEG, *before, "-i", path or "pipe:0", *after, "-map", "0:a:0", "-threads", "1",
+               "-c:a", "pcm_s32le", "-f", "s32le", *ALLOW, "pipe:1",
+               data=data, allow_rejection=allow_rejection)
+
+
+def check_timing(case, frames, facts, raw):
+    duration = facts["duration"]
+    if case.codec == "mp3":
+        require(facts["skip"] > 0 and duration - facts["skip"] - facts["discard"] == frames,
+                "mp3-delay-or-padding")
+    elif case.codec == "opus":
+        require(facts["skip"] > 0 and duration - facts["skip"] == frames, "opus-pre-skip")
+    elif case.container == "caf":
+        # CAF may describe whole packets even where the final ALAC frame is partial.
+        require(frames <= duration < frames + 4096, "caf-bounds")
+    else:
+        require(duration == frames, "presentation-count")
+    if case.codec in ("aac", "vorbis"):
+        # Use only this generated file's verified presentation duration. No
+        # second subtraction of packet skip or discard, no silence heuristic.
+        require(duration <= raw < duration + 1024, "unexpected-decoder-tail")
+    else:
+        require(raw == frames, "decoded-count")
+
+
+def presentation(case, frames, facts, decoded):
+    require(len(decoded) % (4 * case.channels) == 0, "partial-sample")
+    raw = len(decoded) // (4 * case.channels)
+    check_timing(case, frames, facts, raw)
+    decoded = decoded[:frames * case.channels * 4]
+    facts.update(raw=raw, tail=raw - frames)
+    return decoded
+
+
+def fidelity(case, reference, decoded):
+    require(len(reference) == len(decoded), "sample-count")
+    if case.lossless:
+        require(reference == decoded, "sample-mismatch")
+        return None
+    original, actual = ([x[0] for x in struct.iter_unpack("<i", buf)] for buf in (reference, decoded))
+    worst = math.inf
+    for channel in range(case.channels):
+        x, y = original[channel::case.channels], actual[channel::case.channels]
+        require(max(map(abs, y)) < 2147483647, "lossy-clipped")
+        for start, stop in ((1, len(x)-1), (1, 513), (len(x)-513, len(x)-1)):
+            power = sum(v * v for v in x[start:stop])
+            errors = [sum((x[i] - y[i + k]) ** 2 for i in range(start, stop)) for k in (-1, 0, 1)]
+            require(0 < errors[1] < min(errors[0], errors[2]), "lossy-shift")
+            worst = min(worst, 10 * math.log10(power / errors[1]))
+    require(worst > 3, "lossy-snr")
+    return round(worst, 3)
+
+
+def controls():
+    """Make sure the comparison detects swaps, low-bit loss and timing errors."""
+    lossless = Case("wav", "pcm_s24le", 48000, 24)
+    lossy = Case("m4a", "aac", 48000, 24)
+    length = LENGTHS[0]
+    ref = signal(24, 2)[1][:length * 8]
+    swapped = b"".join(ref[i+4:i+8] + ref[i:i+4] for i in range(0, len(ref), 8))
+    altered = ref[:21] + bytes([ref[21] ^ 1]) + ref[22:]
+    checks = [
+        ("sample-mismatch", fidelity, lossless, ref, swapped),
+        ("sample-mismatch", fidelity, lossless, ref, altered),
+        ("sample-count", fidelity, lossless, ref, ref[:-8]),
+        ("sample-count", fidelity, lossless, ref, ref + bytes(8)),
+        ("lossy-shift", fidelity, lossy, ref, swapped),
+        ("lossy-shift", fidelity, lossy, ref, ref[8:] + ref[:8]),
+        ("lossy-shift", fidelity, lossy, ref, bytes(len(ref))),
+        ("partial-sample", presentation, lossless, length, {"duration": length}, ref[:-1]),
+        ("unexpected-decoder-tail", presentation, lossy, length, {"duration": length}, ref[:-8]),
+        ("unexpected-decoder-tail", presentation, lossy, length, {"duration": length}, ref + bytes(8192)),
+        ("presentation-count", presentation, lossy, length, {"duration": length+1}, ref),
+    ]
+    for code, function, *args in checks:
+        try:
+            function(*args)
+        except Failure as error:
+            require(str(error) == code, "wrong-control-failure")
+        else:
+            raise Failure("missed-control")
+    return len(checks)
+
+
+def lossy_seek(case, path, reference, sequential_raw):
+    """Observe raw input seeks independently of verified sequential playback."""
+    stride = case.channels * 4
+    position = (case.rate // 25) * stride
+    expected = reference[position:]
+    result = decode(path, seek=0.04, allow_rejection=True)
+    facts = {"status": "FAILED", "targetFrames": len(expected) // stride}
+    if result is None:
+        facts["reason"] = "rejected"
+        return facts
+    facts["returnedFrames"] = len(result) // stride
+    if len(result) < len(expected):
+        facts["reason"] = "short"
+        return facts
+    # Probe whether a seek changed the decoder origin. Never hide an unwanted
+    # shift by selecting the best offset before comparison.
+    tail = sequential_raw[position:]
+    extra = len(result) - len(tail)
+    if extra >= 0 and result[extra:] == tail:
+        facts["exactSuffixOffset"] = extra // stride
+    if len(result) % stride or len(result) != len(tail):
+        facts["reason"] = "unexpected-presentation-length"
+        return facts
+    try:
+        facts["minimumSNRdB"] = fidelity(case, expected, result[:len(expected)])
+    except Failure as error:
+        facts["reason"] = str(error)
+    else:
+        facts["status"] = "PASS"
+    return facts
+
+
+def forward_only(case, path, raw, timing):
+    """Read again without random access. Preserve any trim or open failure."""
+    encoded = path.read_bytes()
+    short = decode(data=encoded[:len(encoded)//2], allow_rejection=True)
+    require(short is None or len(short) < len(raw), "truncation-undetected")
+    piped = decode(data=encoded, allow_rejection=True)
+    facts = {"truncated": "rejected" if short is None else "incomplete",
+             "pipe": "PASS" if piped == raw else "FAILED"}
+    if piped != raw:
+        if case.container == "caf" and piped is None:
+            facts["reason"] = "rejected"
+        elif case.codec == "mp3" and piped is not None:
+            # Check the discrepancy against the seekable file's packet evidence.
+            # Do not assume a standalone pipe knows this trim, or use it as-is.
+            require(piped.startswith(raw) and len(piped) == len(raw) +
+                    timing["discard"] * case.channels * 4, "mp3-pipe-padding")
+            facts["untrimmedFrames"] = timing["discard"]
+        else:
+            raise Failure("pipe-round-trip")
+    return facts
+
+
+def edge_positions(case):
+    # One stereo 24-bit case per lossless container, including Ogg FLAC
+    # at its actual fixture rate. Keep the repeated 40 ms seek last.
+    if case.lossless and case.channels == 2 and case.depth == 24 and (
+            case.rate == 48000 or case.container == "ogg"):
+        return (0, LENGTHS[0] - 7, LENGTHS[0], LENGTHS[0] + 2000, case.rate // 25)
+    return ()
+
+
+def lossless_seek(case, path, source, reference):
+    stride = 4 * case.channels
+    expected = reference[(case.rate // 25) * stride:]
+    result = decode(path, seek=0.04, allow_rejection=True)
+    facts = {"seek40ms": "PASS" if result == expected else "FAILED"}
+    target = path
+    if case.container == "flac":
+        # Keep a second real layout. A short default-block FLAC can return
+        # no samples on input-side seek, even with a successful exit.
+        target = path.with_name("small-block.bin")
+        encode(case, target, source, flac_block=512)
+        facts["smallBlockSHA256"] = sha(target.read_bytes())
+        require(decode(target) == reference, "small-block-round-trip")
+        require(decode(target, seek=0.04) == expected, "small-block-seek")
+        facts["seek512Block"] = "PASS"
+    if positions := edge_positions(case):
+        for frame in positions:
+            require(decode(target, seek=frame / case.rate) == reference[frame * stride:], "seek-edge")
+        facts["edgeSeeks"] = len(positions)
+    if result != expected:
+        require(case.container == "flac", "seek")
+        facts["returnedFrames"] = None if result is None else len(result) // stride
+        require(decode(path, seek=0.04, from_start=True) == expected, "decode-from-start")
+        facts["decodeFromStart40ms"] = "PASS"
+    return facts
+
+
+def render(exe, rate, channels, joined, lengths=LENGTHS):
+    receipt = json.loads(run(exe, str(rate), str(channels), *map(str, lengths), data=joined))
+    require(receipt["frames"] == sum(lengths), "render-count")
+    return receipt
+
+
+def verify_pair(case, directory, exe):
+    source, canonical = signal(case.depth, case.channels)
+    row = {"codec": case.codec, "container": case.container, "encoder": case.encoder or case.codec,
+           "sourceBits": case.depth, "channels": case.channels, "rate": case.rate,
+           "sourceSHA256": sha(source), "lossless": case.lossless, "parts": []}
+    start, joined = 0, bytearray()
+    for index, length in enumerate(LENGTHS):
+        stop = start + length * case.channels
+        stride = case.depth // 8
+        pcm = source[start*stride:stop*stride]
+        reference = canonical[start*4:stop*4]
+        path = directory / f"generated-{index}.bin"
+        encode(case, path, pcm)
+        facts = inspect(case, path)
+        raw = decode(path)
+        decoded = presentation(case, length, facts, raw)
+        facts["encodedSHA256"] = sha(path.read_bytes())
+        snr = fidelity(case, reference, decoded)
+        if snr is not None:
+            facts["minimumSNRdB"] = snr
+        if index == 0:
+            row["transport"] = forward_only(case, path, raw, facts)
+            if not case.lossless:
+                row["lossySeek"] = lossy_seek(case, path, reference, raw)
+            else:
+                row["losslessSeek"] = lossless_seek(case, path, pcm, reference)
+        row["parts"].append(facts)
+        joined.extend(decoded)
+        start = stop
+    row["decodedSHA256"] = sha(joined)
+    row["render"] = render(exe, case.rate, case.channels, joined)
+    return row, bytes(joined)
+
+
+def special_pairs(exe, decoded):
+    result = {}
+    for rate in RATES:
+        a = decoded[Case("flac", "flac", rate, 16)]
+        b = decoded[Case("m4a", "alac", rate, 24)]
+        cut = LENGTHS[0] * 8
+        result[f"flac16-alac24-{rate}"] = render(exe, rate, 2, a[:cut] + b[cut:])
+    for rate in (44100, 48000):
+        a = decoded[Case("mp3", "mp3", rate, 24, encoder="libmp3lame")]
+        b = decoded[Case("m4a", "aac", rate, 24)]
+        first = a[:LENGTHS[0] * 8]
+        result[f"mp3-aac-{rate}"] = render(exe, rate, 2, first + b[len(first):])
+        result[f"mp3-repeat-{rate}"] = render(exe, rate, 2, first * 2, (LENGTHS[0],) * 2)
+    result["tiny"] = render(exe, 48000, 1, struct.pack("<iii", 0, -1, 1), (1, 2))
+    coherent = struct.pack("<ii", (1 << 31)-1, -(1 << 31)) * sum(LENGTHS)
+    result["coherentFullScale"] = render(exe, 48000, 2, coherent)
+    return result
+
+
+def summarize(rows, special):
+    pipes = [v["transport"] for v in rows.values()]
+    pipe_failed = sum(t["pipe"] == "FAILED" for t in pipes)
+    stats = [v["losslessSeek"] for v in rows.values() if "losslessSeek" in v]
+    lossy = [v["lossySeek"] for v in rows.values() if "lossySeek" in v]
+    missing_seek = sum(t["seek40ms"] == "FAILED" for t in stats)
+    lossy_failed = sum(t["status"] == "FAILED" for t in lossy)
+    return {
+        "losslessPairs": sum(v["lossless"] for v in rows.values()),
+        "lossyPairs": sum(not v["lossless"] for v in rows.values()),
+        "otherBoundaries": len(special),
+        "pipePassed": len(pipes) - pipe_failed,
+        "pipeFailed": pipe_failed,
+        "truncatedRejected": sum(t["truncated"] == "rejected" for t in pipes),
+        "truncatedIncomplete": sum(t["truncated"] == "incomplete" for t in pipes),
+        "losslessInputSeekPassed": len(stats) - missing_seek,
+        "losslessInputSeekFailed": missing_seek,
+        "lossyInputSeekPassed": len(lossy) - lossy_failed,
+        "lossyInputSeekFailed": lossy_failed,
+        "edgeSeeks": sum(t.get("edgeSeeks", 0) for t in stats),
+        "decodedFromStart": sum("decodeFromStart40ms" in t for t in stats),
+        "smallBlockSeekPassed": sum("seek512Block" in t for t in stats),
+    }
+
+
+def source_hashes():
+    files = (Path(__file__).resolve(), HARNESS, DSP / "AudioDSP.c", DSP / "include/AudioDSP.h")
+    return {str(p.relative_to(ROOT)): sha(p.read_bytes()) for p in files}
+
+
+def valid_hash(value):
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value)
+
+
+def check_render(result, lengths=LENGTHS):
+    limit = min(lengths) // 2
+    smart = limit * 2 // 3
+    require(result == {"frames": sum(lengths), "manualOverlap": limit if limit >= 2 else 0,
+                       "smartOverlap": smart if smart >= 2 else 0}, "render-boundary")
+
+
+def check_measurement(value, minimum, maximum):
+    require(type(value) in (int, float) and math.isfinite(value) and minimum <= value < maximum,
+            "invalid-measurement")
+
+
+def check_lossy_seek(case, seek, tail):
+    # A rejected process has no samples. All other outcomes report a count,
+    # even when the decoder returned zero frames with a successful exit.
+    target = LENGTHS[0] - case.rate // 25
+    require(type(seek["targetFrames"]) is int and seek["targetFrames"] == target, "seek-target")
+    if seek["status"] == "FAILED" and seek.get("reason") == "rejected":
+        require(set(seek) == {"status", "targetFrames", "reason"}, "rejected-seek")
+        return
+    returned = seek["returnedFrames"]
+    require(type(returned) is int and returned >= 0, "seek-count")
+    raw = target + tail
+    if "exactSuffixOffset" in seek:
+        offset = seek["exactSuffixOffset"]
+        require(type(offset) is int and offset == returned - raw >= 0, "seek-offset")
+    if seek["status"] == "PASS":
+        require("reason" not in seek and returned == raw, "lossy-suffix")
+        check_measurement(seek["minimumSNRdB"], 3, math.inf)
+        return
+    require(seek["status"] == "FAILED" and "minimumSNRdB" not in seek, "lossy-seek")
+    # Mirror the order of lossy_seek. Only a full raw suffix reaches fidelity().
+    if returned < target:
+        require(seek["reason"] == "short", "short-seek")
+    elif returned != raw:
+        require(seek["reason"] == "unexpected-presentation-length", "seek-length")
+    else:
+        require(seek["reason"] in {"lossy-clipped", "lossy-shift", "lossy-snr"}, "seek-fidelity")
+
+
+def check_pair(case, row):
+    metadata = {"codec": case.codec, "container": case.container, "encoder": case.encoder or case.codec,
+                "sourceBits": case.depth, "channels": case.channels, "rate": case.rate, "lossless": case.lossless}
+    require(all(type(row[k]) is type(v) and row[k] == v for k, v in metadata.items()), "case-mismatch")
+    source, canonical = signal(case.depth, case.channels)
+    require(row["sourceSHA256"] == sha(source) and valid_hash(row["decodedSHA256"]), "signal-hash")
+    if case.lossless:
+        require(row["decodedSHA256"] == sha(canonical), "lossless-hash")
+    check_render(row["render"])
+    parts = row["parts"]
+    require(len(parts) == len(LENGTHS), "missing-part")
+    for part, length in zip(parts, LENGTHS):
+        require(valid_hash(part["encodedSHA256"]) and part["sampleFormat"]
+                and part["layout"] in (None, "mono" if case.channels == 1 else "stereo"), "stream-facts")
+        require(all(type(part[key]) is int and part[key] >= 0
+                    for key in ("raw", "duration", "skip", "discard", "tail")), "timing-facts")
+        check_timing(case, length, part, part["raw"])
+        require(part["tail"] == part["raw"] - length, "presentation-tail")
+        if case.lossless:
+            require(part["bits"] == case.depth or case.codec == "wavpack" and part["bits"] == 32, "sample-width")
+        else:
+            # The producer checks > 3 before rounding to three decimal places.
+            check_measurement(part["minimumSNRdB"], 3, math.inf)
+            require(case.codec != "aac" or part["profile"] == "LC", "aac-profile")
+    transport = row["transport"]
+    require(transport["truncated"] in ("rejected", "incomplete"), "truncation-check")
+    if transport["pipe"] == "PASS":
+        require(set(transport) == {"truncated", "pipe"}, "contradictory-pipe")
+    elif case.container == "caf":
+        require(transport["pipe"] == "FAILED" and set(transport) == {"truncated", "pipe", "reason"}
+                and transport["reason"] == "rejected", "caf-pipe")
+    else:
+        require(transport["pipe"] == "FAILED" and case.codec == "mp3"
+                and set(transport) == {"truncated", "pipe", "untrimmedFrames"}
+                and type(transport["untrimmedFrames"]) is int
+                and transport["untrimmedFrames"] == parts[0]["discard"] > 0, "mp3-pipe")
+    require(("losslessSeek" in row) == case.lossless and ("lossySeek" in row) != case.lossless, "seek-kind")
+    if case.lossless:
+        seek = row["losslessSeek"]
+        edges = seek.get("edgeSeeks", 0)
+        require(type(edges) is int and edges == len(edge_positions(case)), "edge-seeks")
+        if case.container == "flac":
+            require(seek["seek512Block"] == "PASS" and valid_hash(seek["smallBlockSHA256"]), "small-block")
+        if seek["seek40ms"] == "PASS":
+            require("decodeFromStart40ms" not in seek and "returnedFrames" not in seek, "contradictory-seek")
+        else:
+            returned = seek["returnedFrames"]
+            require(seek["seek40ms"] == "FAILED" and case.container == "flac"
+                    and (returned is None or type(returned) is int and returned >= 0)
+                    and seek["decodeFromStart40ms"] == "PASS", "lossless-seek")
+    else:
+        check_lossy_seek(case, row["lossySeek"], parts[0]["tail"])
+
+
+def validate_receipt(data):
+    """Check a successful baseline against this source tree, including partial path results.
+
+    A missing probe must never count as a passed path. Validate the expected
+    matrix independently of the rows present, then derive the totals and gates.
+    This checks consistency, not whether an external report is authentic.
+    """
+    try:
+        require(data["schema"] == 1 and data["scope"] == "synthetic-offline-codec-harness"
+                and data["status"] == "PASS" and data["failures"] == {} and "error" not in data
+                and all(data[k] == "NOT RUN" for k in ("nativeApp", "physicalOutput", "plex")), "scope")
+        require(data["fixture"] == {"generator": "filtered-noise-impulses-v1", "sourceFrames": list(LENGTHS),
+                                    "canonical": "left-aligned s32le", "render": "interleaved float64"}, "fixture")
+        require(data["sources"] == source_hashes(), "source-version")
+        for tool in ("ffmpeg", "ffprobe", "cc"):
+            facts = data["tools"][tool]
+            require(facts["version"] and valid_hash(facts["versionReportSHA256"]), "tool-facts")
+        require(data["negativeControls"] == 11 and set(data["eq"]) == {str(rate) for rate in RATES}, "controls")
+        for result in data["eq"].values():
+            require(result["bands"] == 10, "eq-bands")
+            check_measurement(result["maxErrorDB"], 0, 0.001)
+        rows, special = data["pairs"], data["specialPairs"]
+        cases = list(matrix())
+        require(len(rows) == len(cases) == 57 and set(rows) == {case.name for case in cases}, "pair-coverage")
+        for case in cases:
+            check_pair(case, rows[case.name])
+        expected = {f"flac16-alac24-{rate}": LENGTHS for rate in RATES}
+        for rate in (44100, 48000):
+            expected[f"mp3-aac-{rate}"] = LENGTHS
+            expected[f"mp3-repeat-{rate}"] = (LENGTHS[0],) * 2
+        expected.update(tiny=(1, 2), coherentFullScale=LENGTHS)
+        require(set(special) == set(expected), "special-coverage")
+        for key, lengths in expected.items():
+            check_render(special[key], lengths)
+        summary = summarize(rows, special)
+        require(data["summary"] == summary and all(type(v) is int for v in data["summary"].values())
+                and summary["losslessPairs"] == 50 and summary["lossyPairs"] == 7
+                and summary["edgeSeeks"] == 40 and summary["smallBlockSeekPassed"] == 11, "coverage-totals")
+        bad_seek = summary["losslessInputSeekFailed"] + summary["lossyInputSeekFailed"]
+        require(data["directSeek"] == ("FAILED" if bad_seek else "PASS")
+                and data["forwardOnly"] == ("FAILED" if summary["pipeFailed"] else "PASS"), "path-status")
+        require(type(data["requireAllPaths"]) is bool
+                and not (data["requireAllPaths"] and (bad_seek or summary["pipeFailed"])), "strict-status")
+    except (Failure, KeyError, IndexError, TypeError, AttributeError, OverflowError) as error:
+        raise ValueError("Incomplete or inconsistent codec receipt") from error
+
+
+def check(report, directory):
+    missing = [tool for tool in ("cc", "ffmpeg", "ffprobe")
+               if shutil.which(tool, path=CHILD_ENV["PATH"]) is None]
+    if missing:
+        report.update(status="BLOCKED", missing=missing)
+        return
+    report["tools"] = {name: tool_facts(name) for name in ("cc", "ffmpeg", "ffprobe")}
+    report["sources"] = source_hashes()
+    exe = directory / "boundary-probe"
+    run("cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-I", DSP / "include",
+        HARNESS, DSP / "AudioDSP.c", "-lm", "-o", exe)
+    report["negativeControls"] = controls()
+    report["eq"] = {str(rate): json.loads(run(exe, str(rate))) for rate in RATES}
+    rows, decoded, failed = {}, {}, {}
+    for case in matrix():
+        with tempfile.TemporaryDirectory(dir=directory) as work:
+            try:
+                rows[case.name], decoded[case] = verify_pair(case, Path(work), exe)
+            except Failure as error:
+                failed[case.name] = str(error)
+    report.update(pairs=rows, failures=failed)
+    if not failed:
+        try:
+            report["specialPairs"] = special_pairs(exe, decoded)
+        except Failure as error:
+            failed["specialPairs"] = str(error)
+    summary = summarize(rows, report.get("specialPairs", {}))
+    report["summary"] = summary
+    completed = "NOT RUN" if failed else "PASS"
+    report["directSeek"] = "FAILED" if summary["losslessInputSeekFailed"] or summary["lossyInputSeekFailed"] else completed
+    report["forwardOnly"] = "FAILED" if summary["pipeFailed"] else completed
+    require(source_hashes() == report["sources"], "source-changed-during-run")
+    report["status"] = "FAILED" if failed else "PASS"
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--json", type=Path, metavar="FILE", help="write the redacted JSON receipt")
+    parser.add_argument("--require-all-paths", action="store_true",
+                        help="also fail the command on direct seek or forward-only discrepancies")
+    args = parser.parse_args()
+    report = {
+        "schema": 1, "scope": "synthetic-offline-codec-harness",
+        "host": [platform.system(), platform.release(), platform.machine(), platform.python_version()],
+        "fixture": {"generator": "filtered-noise-impulses-v1", "sourceFrames": list(LENGTHS),
+                    "canonical": "left-aligned s32le", "render": "interleaved float64"},
+        "nativeApp": "NOT RUN", "physicalOutput": "NOT RUN", "plex": "NOT RUN",
+    }
+    try:
+        with tempfile.TemporaryDirectory(prefix="revamped-reference-") as directory:
+            CHILD_ENV["TMPDIR"] = directory
+            check(report, Path(directory))
+    except Failure as error:
+        report.update(status="FAILED", error=str(error))
+    except (OSError, ValueError, KeyError, TypeError, IndexError) as error:
+        report.update(status="FAILED", error=type(error).__name__)
+    report["requireAllPaths"] = args.require_all_paths
+    if args.require_all_paths and (report.get("directSeek") == "FAILED" or report.get("forwardOnly") == "FAILED"):
+        report["status"] = "FAILED"
+    if report["status"] == "PASS":
+        try:
+            validate_receipt(report)
+        except ValueError:
+            report.update(status="FAILED", error="invalid-receipt")
+    if args.json:
+        try:
+            # Never follow an existing output symlink or leave a partial receipt.
+            if args.json.is_symlink() or (args.json.exists() and not args.json.is_file()):
+                raise ValueError
+            with tempfile.TemporaryDirectory(dir=args.json.parent) as directory:
+                target = Path(directory) / "receipt"
+                target.write_text(json.dumps(report, sort_keys=True, separators=(",", ":"), allow_nan=False) + "\n",
+                                  encoding="utf-8")
+                os.replace(target, args.json)
+        except (OSError, ValueError):
+            print("FAILED writing codec receipt", file=sys.stderr)
+            return 1
+    print(f"{report['status']} synthetic reference harness",
+          json.dumps(report.get("summary") or report.get("missing") or report.get("error")))
+    if report.get("failures"):
+        print(json.dumps(report["failures"], sort_keys=True))
+    if report.get("directSeek"):
+        print(f"{report['directSeek']} complete input-side seek coverage")
+        print(f"{report['forwardOnly']} complete forward-only parity")
+    print("NOT RUN native app decoders, live services and physical audio output")
+    return {"PASS": 0, "FAILED": 1, "BLOCKED": 2}[report["status"]]
+
+
+if __name__ == "__main__":
+    sys.exit(main())

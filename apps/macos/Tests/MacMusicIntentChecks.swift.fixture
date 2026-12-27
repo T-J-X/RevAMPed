@@ -149,6 +149,23 @@ struct MacMusicIntentChecks {
         #expect(Set(a.songs.map(\.id)).count == 60)
     }
 
+    @Test func intentAndCommandSearchUseInspectedFormatsAndHideFallbackFilenames() async throws {
+        let chosen = record(1, title: "Morning", album: "Open Windows")
+        let untitled = record(4, title: nil, album: "Another Room")
+        let projection = try catalog([chosen, untitled])
+        let term = "codec:\"cpu fixture\" artist:labelled title:morning"
+        #expect(projection.matchingSongs(term).map(\.title) == ["Morning"])
+        #expect(projection.matchingAlbums(term).map(\.title) == ["Open Windows"])
+        #expect(projection.matchingSongs("title:fixture-4").isEmpty)
+        #expect(projection.matchingAlbums("title:fixture-4").isEmpty)
+        #expect(projection.matchingSongs("format:audio").isEmpty)
+        let album = try #require(chosen.track.albumID)
+        let matches = await projection.commandMatches(MusicSearchQuery(term), albumIDs: [album],
+                                                       selectedAlbum: nil, selectedPlaylist: nil)
+        #expect(matches.albums.map(\.title) == ["Open Windows"])
+        #expect(matches.playlists.isEmpty)
+    }
+
     @Test func completeAdmissionRejectsUnavailableAndUnregisteredRows() throws {
         let a = record(1), missing = record(2, availability: .missing), removed = record(3, availability: .removed)
         #expect(try MacMusicIntentCatalog.admittedTracks([a.track, a.track], records: [a], in: fixtureLibrary).map(\.id) == [a.id.mediaID, a.id.mediaID])

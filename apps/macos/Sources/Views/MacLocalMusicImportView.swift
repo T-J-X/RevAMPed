@@ -145,7 +145,7 @@ private struct MacMusicImportHeader: View {
                 .foregroundStyle(.secondary)
             Text("Add your music")
                 .font(.system(.largeTitle, design: .rounded, weight: .bold))
-            Text("RevAMPed keeps its own copy. Your original files stay untouched.")
+            Text("Choose up to 256 files at a time. RevAMPed keeps its own copy and leaves your originals untouched.")
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             Text("Audio is checked before it enters your library. Identical files already saved here are skipped.")

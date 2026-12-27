@@ -599,7 +599,7 @@ private struct MacPlainLyricsReadingView: View {
             LazyVStack(alignment: .leading, spacing: 12) {
                 ForEach(lines) { line in
                     Text(line.text.isEmpty ? " " : line.text)
-                        .font(.system(size: 20))
+                        .font(.title2)
                         .lineSpacing(5)
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
@@ -626,37 +626,74 @@ private struct MacTimedLyricsReadingView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
     @State private var activeIDs: [Int] = []
+    @AccessibilityFocusState private var accessibilityLine: Int?
+    @FocusState private var keyboardLine: Int?
+    @State private var jump: Jump?
+
+    private struct Jump {
+        let id = UUID()
+        let line: Int
+        let occurrence: UUID
+    }
 
     var body: some View {
         let active = Set(activeIDs)
         ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 12) {
-                    ForEach(document.lines) { line in
-                        MacTimedLyricsLine(line: line, isActive: active.contains(line.id),
-                            canSeek: isPresented && !isDemo && transport.canSeek,
-                            duration: transport.duration, seek: seek)
-                    }
+            VStack(alignment: .leading, spacing: 8) {
+                Button("Go to Current Line", systemImage: "scope") {
+                    guard isPresented, let id = activeIDs.first, let occurrence = transport.currentEntryID else { return }
+                    // Explicit navigation never starts playback or enables auto-follow.
+                    jump = .init(line: id, occurrence: occurrence)
+                    proxy.scrollTo(id, anchor: .center)
                 }
-                .frame(maxWidth: 600, alignment: .leading)
-                .padding(.vertical, 12)
-                .padding(.horizontal, 4)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .keyboardShortcut("j", modifiers: [.command, .option])
+                .buttonStyle(.glass)
+                .disabled(!isPresented || activeIDs.isEmpty || transport.currentEntryID == nil)
+                .help("Show the current lyric without changing playback (⌥⌘J)")
+                .accessibilityIdentifier("now-playing-lyrics-jump")
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 12) {
+                        ForEach(document.lines) { line in
+                            MacTimedLyricsLine(line: line, isActive: active.contains(line.id),
+                                canSeek: isPresented && !isDemo && transport.canSeek,
+                                duration: transport.duration, seek: seek)
+                            .accessibilityFocused($accessibilityLine, equals: line.id)
+                            .focused($keyboardLine, equals: line.id)
+                        }
+                    }
+                    .frame(maxWidth: 600, alignment: .leading)
+                    .padding(.vertical, 12)
+                    .padding(.horizontal, 4)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .background {
+                    MacLyricsPlayheadObserver(document: document, transport: transport,
+                                             isPresented: isPresented, activeCuesChanged: { activeIDs = $0 })
+                }
+                .onScrollPhaseChange { _, phase in
+                    if phase == .interacting || phase == .tracking { followsPlayback = false }
+                }
+                .onChange(of: voiceOverEnabled, initial: true) { _, enabled in
+                    if enabled { followsPlayback = false }
+                }
+                .onChange(of: activeIDs) { _, _ in follow(using: proxy) }
+                .onChange(of: followsPlayback) { _, follows in
+                    if follows { follow(using: proxy) }
+                }
             }
-            .background {
-                MacLyricsPlayheadObserver(document: document, transport: transport,
-                                         isPresented: isPresented, activeCuesChanged: { activeIDs = $0 })
+            .task(id: jump?.id) {
+                guard let request = jump else { return }
+                // Allow the lazy stack to materialize the requested cue before moving focus.
+                await Task.yield()
+                guard !Task.isCancelled, isPresented, request.id == jump?.id,
+                      request.occurrence == transport.currentEntryID else { return }
+                if voiceOverEnabled { accessibilityLine = request.line }
+                else if transport.canSeek && !isDemo { keyboardLine = request.line }
+                jump = nil
             }
-            .onScrollPhaseChange { _, phase in
-                if phase == .interacting || phase == .tracking { followsPlayback = false }
-            }
-            .onChange(of: voiceOverEnabled, initial: true) { _, enabled in
-                if enabled { followsPlayback = false }
-            }
-            .onChange(of: activeIDs) { _, _ in follow(using: proxy) }
-            .onChange(of: followsPlayback) { _, follows in
-                if follows { follow(using: proxy) }
-            }
+            .onChange(of: isPresented) { if !isPresented { jump = nil } }
+            .onChange(of: transport.currentEntryID) { jump = nil }
+            .focusSection()
         }
         .frame(minHeight: 260, idealHeight: 360, maxHeight: 480)
         .accessibilityIdentifier("now-playing-lyrics-timed-text")
@@ -712,6 +749,8 @@ private struct MacTimedLyricsLine: View {
             }
         }
         .accessibilityElement(children: .combine)
+        .accessibilityLabel(line.text.isEmpty ? Text("Timed break") : Text(verbatim: line.text))
+        .accessibilityValue(line.startTime.map { Text("At \(MacTime.string($0))") } ?? Text("Untimed"))
         .accessibilityAddTraits(isActive ? .isSelected : [])
         .accessibilityIdentifier("now-playing-lyric-line-\(line.id)")
     }
@@ -723,12 +762,13 @@ private struct MacTimedLyricsLine: View {
                 .frame(width: 3, height: 22)
                 .accessibilityHidden(true)
             Text(line.text.isEmpty ? " " : line.text)
-                .font(.system(size: 20, weight: isActive ? .semibold : .regular))
+                .font(.title2.weight(isActive ? .semibold : .regular))
                 .lineSpacing(5)
                 .frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
             if let start = line.startTime {
                 Text(MacTime.string(start))
-                    .font(.caption.monospacedDigit())
+                    .font(.callout.monospacedDigit())
+                    .fixedSize()
                     .foregroundStyle(.primary)
             }
         }

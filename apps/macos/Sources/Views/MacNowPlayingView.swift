@@ -56,6 +56,7 @@ struct MacNowPlayingView: View {
         .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
         .background { MacVisualizerWindowActivity(isActive: $window.windowIsActive, onClose: resetPresentation) }
         .navigationTitle("Now Playing")
+        .tint(Prism.playerActionTint)
         .accessibilityIdentifier("now-playing-window")
         .defaultFocus($presentationIsFocused, true)
         .onAppear { windowState.isVisible = true }
@@ -68,12 +69,26 @@ struct MacNowPlayingView: View {
             switch destination {
             case .playlist(_, let tracks):
                 MacAddToPlaylistSheet(model: model, tracks: tracks)
+            case .personal(let ticket):
+                MacPlaylistNameSheet(
+                    model: model, title: "New Personal Playlist",
+                    message: "Start a playlist on this device with the current song. Add more imported songs or saved originals in Personal playlists."
+                ) { name in
+                    try await model.personal.saveCopy(ticket, title: name, entries: model.transport.queueEntries,
+                        current: model.personalPlaylistContext, stamp: model.personalQueueStamp)
+                }
             case .devicePlaylist(let id, let request):
                 MacAddToPlaylistSheet(model: model, request: request)
                     .id(id)
+            case .songMix(let mix):
+                MacSongMixView(model: model, launch: mix.launch)
             case .queue:
                 MacNowPlayingQueueSheet(model: model)
             }
+        }
+        .onChange(of: model.libraryPresentationID) { windowState.sheet = nil }
+        .onChange(of: model.personal.epoch) {
+            if case .personal = windowState.sheet { windowState.sheet = nil }
         }
         .onChange(of: model.deviceCollection.librarySessionID) { _, _ in
             windowState.sheet = nil
@@ -81,20 +96,26 @@ struct MacNowPlayingView: View {
     }
 
     private var presentationControls: some View {
+        ViewThatFits(in: .horizontal) {
+            presentationPicker.pickerStyle(.segmented)
+                .fixedSize(horizontal: true, vertical: false)
+            presentationPicker.pickerStyle(.menu)
+        }
+        .labelsHidden()
+        .accessibilityLabel("Now Playing presentation")
+        .focused($presentationIsFocused)
+        .help("Choose artwork, a visualizer, or lyrics for the current song.")
+        .accessibilityIdentifier("now-playing-presentation")
+        .focusSection()
+    }
+
+    private var presentationPicker: some View {
         @Bindable var window = windowState
         return Picker("Now Playing presentation", selection: $window.presentation) {
             ForEach(availablePresentations) { option in
                 Label(LocalizedStringKey(option.displayName), systemImage: option.systemImage).tag(option)
             }
         }
-        .pickerStyle(.segmented)
-        .labelsHidden()
-        .accessibilityLabel("Now Playing presentation")
-        .frame(maxWidth: 300)
-        .focused($presentationIsFocused)
-        .help("Choose artwork, a visualizer, or lyrics for the current song.")
-        .accessibilityIdentifier("now-playing-presentation")
-        .focusSection()
     }
 
     @ViewBuilder private func stageContent(artworkLimit: CGFloat, visualizerLimit: CGFloat) -> some View {
@@ -149,7 +170,7 @@ private struct MacPlayerAtmosphereBackground: View {
 
     var body: some View {
         PrismPlayerAtmosphere(palette: model.selectedPalette,
-                              isActive: presentation.isActive,
+                              isActive: presentation.isActive && model.transport.isActivelyPlaying,
                               colors: presentation.presentation == .visualizer ? MacVisualizerPalettePresentation(model: model).overrideColors : nil)
             .environment(\.scenePhase, presentation.scenePhase)
     }
@@ -157,13 +178,17 @@ private struct MacPlayerAtmosphereBackground: View {
 
 private enum MacNowPlayingSheet: Identifiable {
     case playlist(UUID, [Track])
+    case personal(MacPersonalCopy)
     case devicePlaylist(UUID, MacDevicePlaylistAdditionRequest)
+    case songMix(MacSongMixPresentation)
     case queue
 
     var id: String {
         switch self {
+        case .personal(let ticket): "personal-\(ticket.id)"
         case .playlist(let id, _): "playlist-\(id)"
         case .devicePlaylist(let id, _): "device-playlist-\(id)"
+        case .songMix(let mix): "song-mix-\(mix.id)"
         case .queue: "queue"
         }
     }
@@ -176,6 +201,7 @@ private struct MacNowPlayingArtwork: View {
         GeometryReader { geometry in
             let size = max(1, min(geometry.size.width, geometry.size.height))
             MacTrackArtwork(model: model, track: model.transport.currentTrack, size: size)
+                .environment(\.macPlaybackPolicy, model.transport.currentPlaybackPolicy)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .aspectRatio(1, contentMode: .fit)
@@ -195,32 +221,31 @@ private struct MacNowPlayingDetails: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            MacNowPlayingIdentity(transport: model.transport, isDemo: model.isDemo,
-                                  isCompact: isCompact, showsPlaybackState: showsPlaybackState)
-            GlassEffectContainer(spacing: 12) {
-                HStack(alignment: .top, spacing: 12) {
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 12) { taskActions; utilityActions }
-                            .fixedSize(horizontal: true, vertical: false)
-                        VStack(alignment: .leading, spacing: 8) {
-                            HStack(spacing: 12) { taskActions }
-                                .fixedSize(horizontal: true, vertical: false)
-                            HStack(spacing: 12) { utilityActions }
-                                .fixedSize(horizontal: true, vertical: false)
-                        }
-                    }
-                    .font(.callout.weight(.medium))
-                    // One persistent Output view survives compact/wide reflow.
-                    MacAudioOutputMenu(model: model, presentationChanged: outputPresentationChanged)
+            HStack(alignment: .firstTextBaseline, spacing: 16) {
+                VStack(alignment: .leading, spacing: 2) {
+                    MacNowPlayingIdentity(transport: model.transport, isDemo: model.isDemo,
+                                          isCompact: isCompact, showsPlaybackState: showsPlaybackState)
+                    if let track = model.transport.currentTrack { MacSongLabelLine(model: model, track: track, onPlayer: true) }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+                if let track = model.transport.currentTrack {
+                    MacFavouriteButton(model: model, track: track)
+                        .labelStyle(.iconOnly).buttonStyle(.glass).controlSize(.large)
+                        .tint(MacPalette.orchid)
+                }
             }
-            if let timer = model.transport.sleepTimerDescription {
-                Label(timer, systemImage: "moon.zzz.fill")
-                    .font(.callout.weight(.medium))
-                    .foregroundStyle(.primary)
-                    .fixedSize(horizontal: false, vertical: true)
+            GlassEffectContainer(spacing: 12) {
+                // Reposition the actual buttons, preserving focus and the one Output
+                // popover anchor across changes to language, size or window width.
+                MacMeasuredPlayerLayout(kind: .actions) {
+                    taskActions
+                    utilityActions
+                    MacAudioOutputMenu(model: model, presentationChanged: outputPresentationChanged)
+                }
+                .font(.callout.weight(.medium))
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
+            MacSleepTimerStatus(model: model)
         }
         .focusSection()
     }
@@ -231,6 +256,13 @@ private struct MacNowPlayingDetails: View {
             .foregroundStyle(.primary)
             .help("Open your music library")
         Menu("More", systemImage: "ellipsis") {
+            if let track = model.transport.currentTrack, let occurrence = model.transport.currentEntryID {
+                let owner = MacQueueSelection(tracks: [track], policy: model.transport.currentPlaybackPolicy,
+                                              presentation: model.libraryPresentationID)
+                MacSongMixButton(model: model, selection: owner, occurrence: occurrence) { present(.songMix($0)) }
+            }
+            Menu("Sleep Timer", systemImage: "moon.zzz") { MacSleepTimerActions(model: model) }
+            Divider()
             Button("Equalizer…", systemImage: "slider.vertical.3") { openWindow(id: "equalizer") }
             Button("Mini Player", systemImage: "rectangle.bottomthird.inset.filled") { openWindow(id: "mini-player") }
             Button("Visualizer Window…", systemImage: "sparkles") { openWindow(id: "visualizer") }
@@ -240,13 +272,28 @@ private struct MacNowPlayingDetails: View {
     }
 
     @ViewBuilder private var taskActions: some View {
-        if let track = model.transport.currentTrack {
+        if model.transport.isPersonalQueue, let occurrence = model.transport.currentEntryID {
+            let revision = model.personalQueueStamp.revision
+            Button("New Personal Playlist…", systemImage: "text.badge.plus") {
+                let stamp = model.personalQueueStamp
+                guard occurrence == model.transport.currentEntryID, stamp.revision == revision,
+                      let ticket = model.personal.copy(entries: model.transport.queueEntries,
+                          current: model.personalPlaylistContext, stamp: stamp, occurrence: occurrence)
+                else { return }
+                present(.personal(ticket))
+            }
+            .buttonStyle(.glass)
+            .disabled(!model.personal.canCopy(current: model.personalPlaylistContext))
+            .help("Create a personal playlist with this song on this device")
+            .accessibilityIdentifier("now-playing-create-personal-playlist")
+        } else if let track = model.transport.currentTrack {
             let usesDeviceLibrary = model.isUsingDeviceLibrary
             let presentation = model.libraryPresentationID
+            let occurrence = model.transport.currentEntryID
             let request = usesDeviceLibrary ? MacDevicePlaylistAdditionRequest(model: model, tracks: [track]) : nil
             Button("Add to Playlist…", systemImage: "text.badge.plus") {
-                guard model.libraryPresentationID == presentation,
-                      model.transport.currentTrack?.id == track.id else { return }
+                guard model.libraryPresentationID == presentation, !model.transport.isPersonalQueue,
+                      model.transport.currentEntryID == occurrence, model.transport.currentTrack?.id == track.id else { return }
                 if usesDeviceLibrary {
                     guard let request, request.matches(model), model.deviceCollection.canEdit,
                           MacDevicePlaylistAdditionRequest(model: model, tracks: request.tracks) != nil else { return }
@@ -317,12 +364,13 @@ private struct MacNowPlayingMetadata: View {
                     .font(.callout.weight(.medium))
                     .foregroundStyle(.primary)
                     .fixedSize(horizontal: false, vertical: true)
-            } else if transport.isPreparing {
+            } else if transport.isPreparing && transport.playbackRequested {
                 Label("Preparing playback…", systemImage: "hourglass")
                     .font(.callout.weight(.medium))
                     .foregroundStyle(.primary)
             } else if showsPlaybackState, transport.currentTrack != nil {
-                Label(transport.isPlaying ? "Playing" : "Paused", systemImage: transport.isPlaying ? "waveform" : "pause.fill")
+                Label(transport.isActivelyPlaying ? "Playing" : (transport.isPlaying ? "Waiting" : "Paused"),
+                      systemImage: transport.isActivelyPlaying ? "waveform" : (transport.isPlaying ? "hourglass" : "pause.fill"))
                     .font(.callout.weight(.medium))
                     .foregroundStyle(.primary)
             }
@@ -333,7 +381,7 @@ private struct MacNowPlayingMetadata: View {
     }
 
     @ViewBuilder private var artistAndAlbum: some View {
-        Text(transport.currentTrack?.artist ?? (isDemo ? "Sample library · connect Plex to listen" : "Choose a song in your library"))
+        Text(transport.currentTrack?.artist ?? (isDemo ? "Sample collection · browsing only" : "Choose a song in your library"))
             .font(.callout.weight(.medium))
             .foregroundStyle(.primary)
             .fixedSize(horizontal: false, vertical: true)

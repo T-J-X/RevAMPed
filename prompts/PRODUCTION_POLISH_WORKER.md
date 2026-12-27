@@ -1,4 +1,11 @@
 # Launch prompt — RevAMPed production polish working chat
+## Current cloud brief
+
+Read [AGENTS.md](../AGENTS.md), the [current board](../docs/POLISH_WORK_QUEUE.md), closest platform guidance and available skills. Use only the paths and input revision assigned by the lead. Do not self-assign a legacy packet. Keep shared interface changes with the core owner. Use synthetic fixtures, reproduce the earlier failure and verify the current entry point. Return changed paths, commands, hashes, results and native gates to the lead. No signing, external writes, accounts, local machines or paid fallback.
+
+## Original local brief · historical reference only
+
+The earlier machine paths, model defaults, runtime access and assignments below are archival. Use the current cloud contract for execution.
 
 Paste this entire brief into a second Codex chat rooted at `/Users/terry/Documents/ChatGPT/RevAMPed`.
 

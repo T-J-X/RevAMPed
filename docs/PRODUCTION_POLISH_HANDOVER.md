@@ -1,4 +1,5 @@
 # RevAMPed — production polish and feature handover
+> **Historical handover.** Keep the product requirements and recorded evidence. The [current work queue](POLISH_WORK_QUEUE.md) supersedes earlier assignments, runtime access and environment assumptions. See the [cloud entry points](cloud/README.md).
 
 Prepared for Terry on **2026-09-30**. Workspace: `/Users/terry/Documents/ChatGPT/RevAMPed`.
 

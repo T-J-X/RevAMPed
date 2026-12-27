@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 import RevAMPedDomain
 import Synchronization
 import Testing
@@ -405,7 +408,7 @@ private final class ReceiverClock: Sendable {
     func advance(by amount: TimeInterval) { value.withLock { $0 += amount } }
 }
 
-private actor ReceiverTransport: PlexTransport {
+private actor ReceiverTransport: SyntheticOriginalTransport {
     struct Call: Sendable {
         let path: String
         let host: String?

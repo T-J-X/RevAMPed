@@ -1,6 +1,8 @@
 import AudioDSP
+#if canImport(AVFoundation)
 import AVFoundation
 import MediaToolbox
+#endif
 
 /// Latest completed post-EQ/mix PCM block, before device volume and physical output.
 /// This is a block meter, not a frequency spectrum, loudness measurement or true-peak meter.
@@ -67,6 +69,7 @@ public enum EqualizerTapError: Error, Equatable, Sendable {
     case creationFailed(Int32)
 }
 
+#if canImport(AVFoundation)
 /// One item tap controlled by the process's single playback authority.
 /// Its C render callback owns filter state and never invokes Swift or an actor.
 @MainActor
@@ -157,3 +160,5 @@ public final class EqualizerTap {
         if REVEQPublish(state, &configuration) { publishedSampleRate = sampleRate }
     }
 }
+
+#endif

@@ -328,14 +328,14 @@ public struct ListeningRecordingMapping: Codable, Hashable, Sendable {
     }
 }
 
-private struct ListeningIdentityKey: CodingKey, Hashable {
+struct ListeningIdentityKey: CodingKey, Hashable {
     let stringValue: String
     var intValue: Int? { nil }
     init(_ value: String) { stringValue = value }
     init?(stringValue: String) { self.init(stringValue) }
     init?(intValue: Int) { return nil }
 }
-private enum ListeningIdentityWire {
+enum ListeningIdentityWire {
     static func identifier(_ value: String) throws {
         guard !value.isEmpty, value.utf8.count <= 256, value != ".", value != "..",
               value.utf8.allSatisfy({ (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || [45, 46, 95].contains($0) }) else {

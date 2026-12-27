@@ -32,8 +32,13 @@ public struct MediaPart: Codable, Hashable, Sendable, Identifiable {
     public let path: String
     public let size: Int64?
     public let quality: AudioQuality
-    public init(id: String, path: String, size: Int64? = nil, quality: AudioQuality = .init()) {
+    /// Optional catalogue Media.id. Older queues omit this field. It can
+    /// distinguish editions but cannot prove file contents or download rights.
+    public let mediaVersionID: String?
+    public init(id: String, path: String, size: Int64? = nil, quality: AudioQuality = .init(),
+                mediaVersionID: String? = nil) {
         self.id = id; self.path = path; self.size = size; self.quality = quality
+        self.mediaVersionID = mediaVersionID
     }
 }
 
@@ -53,11 +58,49 @@ public struct Track: Codable, Hashable, Sendable, Identifiable {
     public var artworkPath: String?
     public var parts: [MediaPart]
     public var rating: Rating?
-    public init(id: MediaID, title: String, artist: String, album: String, albumID: MediaID? = nil, artistID: MediaID? = nil, duration: Double? = nil, discNumber: Int? = nil, trackNumber: Int? = nil, year: Int? = nil, genres: [String] = [], artworkPath: String? = nil, parts: [MediaPart] = [], rating: Rating? = nil) {
+    public var advisory: ContentAdvisory?
+    public init(id: MediaID, title: String, artist: String, album: String, albumID: MediaID? = nil, artistID: MediaID? = nil, duration: Double? = nil, discNumber: Int? = nil, trackNumber: Int? = nil, year: Int? = nil, genres: [String] = [], artworkPath: String? = nil, parts: [MediaPart] = [], rating: Rating? = nil, advisory: ContentAdvisory? = nil) {
         self.id = id; self.title = title; self.artist = artist; self.album = album
         self.albumID = albumID; self.artistID = artistID; self.duration = duration
         self.discNumber = discNumber; self.trackNumber = trackNumber; self.year = year
-        self.genres = genres; self.artworkPath = artworkPath; self.parts = parts; self.rating = rating
+        self.genres = genres; self.artworkPath = artworkPath; self.parts = parts; self.rating = rating; self.advisory = advisory
+    }
+}
+
+public extension Track {
+    /// Bind a read-only matching copy to the measured length of a verified
+    /// original. The server's stored metadata and optional declaration stay
+    /// untouched. Never repair a conflicting or incomplete part here.
+    func retainedEdition(bytes: Int64) -> Track? {
+        guard let part = parts.first, matchesRetainedOriginal(self, bytes: bytes) else { return nil }
+        guard part.size == nil else { return self }
+        var edition = self
+        edition.parts[0] = MediaPart(id: part.id, path: part.path, size: bytes, quality: part.quality,
+                                     mediaVersionID: part.mediaVersionID)
+        return edition
+    }
+
+    /// Compare a requested occurrence with the selected, already retained
+    /// recording. Ratings and display metadata may change without replacing
+    /// a part. A partial catalogue row can rely on a unique stored part, but
+    /// a known change of edition, part, path or byte count never matches by ID alone.
+    /// A legacy copy without a version remains usable with the same part and
+    /// verified bytes. Do not infer or copy a missing version from the other row.
+    /// Callers must still verify the file and acquire its playback lease.
+    func matchesRetainedOriginal(_ retained: Track, bytes: Int64? = nil) -> Bool {
+        guard id == retained.id, let local = retained.parts.first,
+              !local.id.isEmpty, !local.path.isEmpty else { return false }
+        if let bytes, bytes <= 0 { return false }
+        if let size = local.size, size <= 0 || bytes.map({ $0 != size }) == true { return false }
+        guard let requested = parts.first else { return true }
+        guard requested.id.utf8.elementsEqual(local.id.utf8),
+              requested.path.utf8.elementsEqual(local.path.utf8) else { return false }
+        if let known = requested.mediaVersionID, let stored = local.mediaVersionID,
+           !known.utf8.elementsEqual(stored.utf8) { return false }
+        if let size = requested.size {
+            guard size > 0, (bytes ?? local.size).map({ $0 == size }) ?? true else { return false }
+        }
+        return true
     }
 }
 
@@ -84,11 +127,34 @@ public struct QueueEntry: Codable, Hashable, Sendable, Identifiable {
     public let id: UUID
     public let track: Track
     public let playbackPolicy: QueueEntryPlaybackPolicy
+    /// Present only for an explicit, typed personal session. Never inferred from a MediaID.
+    public let listeningReference: ListeningRecordingReference?
+
     public init(id: UUID = UUID(), track: Track, playbackPolicy: QueueEntryPlaybackPolicy = .automatic) {
         self.id = id; self.track = track; self.playbackPolicy = playbackPolicy
+        listeningReference = nil
     }
 
-    private enum CodingKeys: String, CodingKey { case id, track, playbackPolicy }
+    public init(occurrence: ListeningOccurrence, track: Track) throws {
+        guard occurrence.reference.representsRetainedEdition(of: track) else { throw ListeningCollectionError.invalid }
+        id = occurrence.id
+        listeningReference = occurrence.reference
+        self.track = track
+        playbackPolicy = .downloadedOnly
+    }
+
+    private init(repeating entry: QueueEntry) {
+        id = UUID()
+        track = entry.track
+        playbackPolicy = entry.playbackPolicy
+        listeningReference = entry.listeningReference
+    }
+
+    public var listeningOccurrence: ListeningOccurrence? {
+        listeningReference.map { .init(id: id, reference: $0) }
+    }
+
+    private enum CodingKeys: String, CodingKey { case id, track, playbackPolicy, listeningReference }
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         id = try container.decode(UUID.self, forKey: .id)
@@ -96,11 +162,18 @@ public struct QueueEntry: Codable, Hashable, Sendable, Identifiable {
         // Only an absent old-version key means automatic. Present null/unknown values fail closed.
         playbackPolicy = container.contains(.playbackPolicy)
             ? try container.decode(QueueEntryPlaybackPolicy.self, forKey: .playbackPolicy) : .automatic
+        if container.contains(.listeningReference) {
+            let ref = try container.decode(ListeningRecordingReference.self, forKey: .listeningReference)
+            guard playbackPolicy == .downloadedOnly, ref.representsRetainedEdition(of: track) else {
+                throw ListeningCollectionError.invalid
+            }
+            listeningReference = ref
+        } else { listeningReference = nil }
     }
 
     /// A repeat/history occurrence retains source intent while receiving a new occurrence identity.
     public func repeatedOccurrence() -> QueueEntry {
-        .init(track: track, playbackPolicy: playbackPolicy)
+        .init(repeating: self)
     }
 }
 
@@ -158,10 +231,44 @@ public struct MusicLibrary: Codable, Hashable, Sendable, Identifiable {
 }
 
 /// In-memory authorization scoped to a single HTTPS origin. Never persist or log it.
-public struct AuthorizedRequest: Sendable {
+public struct AuthorizedRequest: Sendable, CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
     public let url: URL
     public let headers: [String: String]
-    public init(url: URL, headers: [String: String]) { self.url = url; self.headers = headers }
+    /// Prevent accidental interchange of playback and download requests. This
+    /// type alone is never evidence of server permission or ownership.
+    public enum Purpose: Sendable, Equatable { case read, originalDownload, syntheticOriginal }
+    public let purpose: Purpose
+    private let current: @Sendable () -> Bool
+    private let reject: @Sendable () -> Bool
+
+    public init(url: URL, headers: [String: String]) {
+        self.init(url: url, headers: headers, isCurrent: { true }, reject: { true })
+    }
+
+    /// Nonsecret lifetime callbacks travel with the request, including copies
+    /// handed to independent artwork and audio loaders.
+    public init(url: URL, headers: [String: String], purpose: Purpose = .read,
+                isCurrent: @escaping @Sendable () -> Bool,
+                reject: @escaping @Sendable () -> Bool) {
+        self.url = url
+        self.headers = headers
+        self.purpose = purpose
+        self.current = isCurrent
+        self.reject = reject
+    }
+
+    public var isCurrent: Bool { current() }
+
+    /// Observe a verified same-origin status before cancellation or body
+    /// handling. False means the response belongs to an obsolete grant.
+    /// A forbidden item does not imply an expired server credential.
+    @discardableResult public func observeResponse(status: Int) -> Bool {
+        status == 401 || status == 498 ? reject() : current()
+    }
+
+    public var description: String { "AuthorizedRequest(redacted)" }
+    public var debugDescription: String { description }
+    public var customMirror: Mirror { Mirror(self, children: [:]) }
 }
 
 /// Clear user-facing failure categories without server addresses or secret URLs.

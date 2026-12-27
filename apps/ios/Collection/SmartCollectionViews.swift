@@ -44,7 +44,12 @@ struct SmartCollectionEditor: View {
                         if !draft.validYears { Text("Enter a complete year range with the first year before the last.").font(.caption).foregroundStyle(.secondary) }
                     }
                     Toggle("Downloaded on this device", isOn: $draft.downloaded)
-                    Toggle("Not played in RevAMPed on this device", isOn: $draft.unplayed)
+                    Toggle("No recorded plays on this device", isOn: $draft.unplayed)
+                        .disabled(!model.hasListeningHistory && !draft.unplayed)
+                    if !model.hasListeningHistory {
+                        Text("Enable Listening History in Settings to use this rule.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
                 }
                 Section {
                     HStack {
@@ -64,7 +69,7 @@ struct SmartCollectionEditor: View {
                 }
                 if let error = model.error { CollectionErrorRow(message: error) }
             }
-            .tint(Prism.azure)
+            .tint(Prism.actionTint)
             .navigationTitle("Build a collection").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
@@ -72,10 +77,10 @@ struct SmartCollectionEditor: View {
                     Button("Save") {
                         Task { if await model.saveSmartCollection(title: draft.title, rules: draft.rules) { dismiss() } }
                     }
-                    .disabled(!draft.isValid || !draft.hasRules || draft.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !model.canEdit)
+                    .disabled((draft.unplayed && !model.hasListeningHistory) || !draft.isValid || !draft.hasRules || draft.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !model.canEdit)
                 }
             }
-            .task(id: draft) {
+            .task(id: ListeningRefresh(content: draft, changeID: draft.unplayed ? model.listeningChangeID : nil)) {
                 guard draft.isValid, draft.hasRules else { matches = []; isEvaluating = false; return }
                 isEvaluating = true
                 let result = await model.evaluate(draft.rules)
@@ -84,6 +89,11 @@ struct SmartCollectionEditor: View {
             }
         }
     }
+}
+
+private struct ListeningRefresh<Content: Equatable>: Equatable {
+    let content: Content
+    let changeID: UUID?
 }
 
 private struct SmartCollectionDraft: Hashable {
@@ -120,7 +130,7 @@ private struct SmartCollectionDraft: Hashable {
 struct SmartCollectionResultView: View {
     let model: LocalCollectionModel
     let collection: SmartCollection
-    let play: @MainActor ([Track], Int) async -> Void
+    let play: @MainActor ([Track], Int) -> Void
     @State private var matches: [Track] = []
     @State private var isLoading = true
     @State private var savesSnapshot = false
@@ -128,7 +138,7 @@ struct SmartCollectionResultView: View {
     var body: some View {
         List {
             SmartCollectionHeader(collection: collection, count: matches.count, isLoading: isLoading) {
-                Task { await play(matches, 0) }
+                play(matches, 0)
             }
             .listRowBackground(Color.clear).listRowSeparator(.hidden)
             if let error = model.error { CollectionErrorRow(message: error) }
@@ -136,12 +146,14 @@ struct SmartCollectionResultView: View {
                 ForEach(matches) { track in
                     Button {
                         guard let index = matches.firstIndex(where: { $0.id == track.id }) else { return }
-                        Task { await play(matches, index) }
+                        play(matches, index)
                     } label: { CollectionTrackText(track: track) }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Play \(track.title), \(track.artist)")
                 }
-                if !isLoading && matches.isEmpty {
+                if collection.rules.contains(.unplayed) && !model.hasListeningHistory {
+                    CollectionEmptyRow(title: "History is unavailable", message: "Enable Listening History in Settings to use the recorded plays rule.")
+                } else if !isLoading && matches.isEmpty {
                     CollectionEmptyRow(title: "No matches here yet.", message: "This collection uses only the cached library for this account. Load more music or return after your library changes.")
                 }
             }
@@ -156,8 +168,9 @@ struct SmartCollectionResultView: View {
             }
         }
         .sheet(isPresented: $savesSnapshot) { SaveQueueCollectionView(model: model, tracks: matches, source: .smartCollection) }
-        .task(id: collection) {
+        .task(id: ListeningRefresh(content: collection, changeID: collection.rules.contains(.unplayed) ? model.listeningChangeID : nil)) {
             isLoading = true
+            matches = []
             let result = await model.evaluate(collection.rules)
             guard !Task.isCancelled else { return }
             matches = result; isLoading = false
@@ -184,7 +197,7 @@ private struct SmartCollectionHeader: View {
             }
             Text("All rules must match. Not synced to Plex.").font(.caption).foregroundStyle(.secondary)
             Button("Play collection", systemImage: "play.fill", action: play)
-                .buttonStyle(.glassProminent).controlSize(.large).tint(Prism.azure)
+                .buttonStyle(.glassProminent).controlSize(.large).tint(Prism.actionTint)
                 .disabled(count == 0 || isLoading)
             if isLoading { ProgressView("Finding matches…") }
         }
@@ -199,7 +212,7 @@ private enum SmartRuleSummary {
         case .genre(let genre): String(localized: "Genre: \(genre)")
         case .years(let years): String(localized: "Years: \(years.lowerBound.formatted(.number.grouping(.never)))–\(years.upperBound.formatted(.number.grouping(.never)))")
         case .downloaded: String(localized: "Downloaded on this device")
-        case .unplayed: String(localized: "Not played in RevAMPed on this device")
+        case .unplayed: String(localized: "No recorded plays on this device")
         case .text(let query): String(localized: "Contains: \(query)")
         }
     }

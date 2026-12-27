@@ -6,12 +6,6 @@ import Foundation
 import Observation
 import RevAMPedDomain
 
-/// Resolved media stays in memory; queue persistence contains metadata only.
-public enum PlaybackSource: Sendable { case remote(AuthorizedRequest), local(URL) }
-
-/// Current transport state, distinct from the user's retained queue.
-public enum PlaybackPhase: String, Sendable { case idle, preparing, buffering, playing, paused, ended, failed }
-
 /// High frequency progress observation is isolated from library and queue state.
 @MainActor @Observable
 public final class PlaybackPlayhead {
@@ -34,24 +28,59 @@ public final class PlaybackController {
     public private(set) var canUndoQueue = false
     public var repeatMode: RepeatMode = .off { didSet { notify() } }
     public private(set) var isShuffled = false
+    public private(set) var isPersonalQueue = false
     public private(set) var equalizerSettings = EqualizerSettings()
     public private(set) var equalizerStatus: EqualizerProcessingStatus?
     public private(set) var equalizerError: String?
     public let equalizerProfiles = EqualizerProfiles()
     public let visualization = PlaybackVisualization()
     public private(set) var sleepTimerDescription: String?
-    public var isSleepTimerActive: Bool { sleepTimerDescription != nil }
+    public private(set) var sleepTimer = PlaybackSleepTimer()
+    public var isSleepTimerActive: Bool { sleepTimer.isActive }
     public let playhead = PlaybackPlayhead()
+    /// Consumed only by the active app-local history coordinator. This never
+    /// reports to a server or infers a listen from a completion notification.
+    @ObservationIgnored public var listeningObserver: (@MainActor (ListeningObservation) -> Void)?
+    /// Compare captured commands across suspension even when the visible
+    /// order has changed and returned to the same sequence. A playing tick
+    /// alone does not change this identity.
+    public var queueRevisionID: UUID { model.revisionID }
     public var currentEntry: QueueEntry? { queue.first { $0.id == currentEntryID } }
     public var currentTrack: Track? { currentEntry?.track }
     public var isPlaying: Bool { phase == .playing || phase == .buffering }
+    /// A paused queue edit can prepare its successor without starting it.
+    /// Controls must also allow Pause before a requested load has attached.
+    public var playbackRequested: Bool { wantsPlayback }
     public var snapshot: QueueSnapshot { .init(entries: queue, currentID: currentEntryID, position: playhead.elapsed) }
     public var processingDescription: String {
         let eq = equalizerStatus?.isProcessing == true ? "10-band EQ applied" : (equalizerSettings.enabled ? "EQ requested · awaiting supported PCM" : "EQ bypassed")
-        return "\(eq). Native decode; system output conversion. Gapless and fades are not qualified."
+        let overlap: String
+        if let capture = currentLookaheadCapture(),
+           TransitionPolicy.preservesAlbumOrder(from: capture.outgoing.track, to: capture.incoming.track) {
+            overlap = "Album order preserved. Tracks play without a fade."
+        } else {
+            overlap = "Tracks play without a fade."
+        }
+        return "\(eq). Native decoding with system output conversion. \(overlap) There may be a gap between tracks."
+    }
+
+    /// No request, seek or source resolution. The UI invalidates results on
+    /// retirement, navigation, account changes and route changes.
+    public var upcomingInspectionID: UUID? {
+        guard let capture = currentLookaheadCapture() else { return nil }
+        return transitionCoordinator.preparedWindow(for: capture)?.receipt
+    }
+
+    public func inspectUpcomingAudio(id: UUID) async -> UpcomingAudioInspection? {
+        guard let capture = currentLookaheadCapture() else { return nil }
+        return await transitionCoordinator.inspectUpcomingAudio(id: id, capture: capture) { [weak self] in
+            self?.currentLookaheadCapture()
+        }
     }
     @ObservationIgnored private let player = AVPlayer()
-    @ObservationIgnored private var model = PlaybackQueue()
+    // Observe structural changes even if the same occurrence IDs are
+    // restored. Periodic progress is kept on the separate playhead.
+    private var model = PlaybackQueue()
     @ObservationIgnored private var resolver: PlaybackSourceResolver?
     @ObservationIgnored private var generation = UUID()
     @ObservationIgnored private let networkReceiverAuthorityID = UUID()
@@ -67,7 +96,7 @@ public final class PlaybackController {
             networkReceiverSequence += 1
             return .init(sequence: networkReceiverSequence, operationID: UUID())
         })
-    @ObservationIgnored private var wantsPlayback = false
+    private var wantsPlayback = false
     #if os(macOS)
     /// Observable lifetime snapshots, derived only from this controller's receipt ledger.
     public private(set) var systemAirPlayPickerPresentationState: SystemAirPlayPickerPresentationState = .idle
@@ -100,10 +129,12 @@ public final class PlaybackController {
     @ObservationIgnored private var stateObservers: [UUID: @MainActor () -> Void] = [:]
     @ObservationIgnored private var lastPublishedElapsed: Double = 0
     @ObservationIgnored private var sleepTask: Task<Void, Never>?
-    @ObservationIgnored private var sleepAtTrackEnd = false
-    @ObservationIgnored private var sleepAtAlbumEnd = false
     @ObservationIgnored private var equalizerTap: EqualizerTap?
     @ObservationIgnored private var preparationTask: Task<Void, Never>?
+    @ObservationIgnored private var preparingGeneration: UUID?
+    // A newer scrub may supersede the initial seek. Only the latest
+    // matching completion can start this occurrence at its intended position.
+    @ObservationIgnored private var positioningGeneration: UUID?
     @ObservationIgnored private var legacyVisualizationRequested = false
     @ObservationIgnored private var visualizationRequesters: Set<UUID> = []
     @ObservationIgnored private var visualizationTask: Task<Void, Never>?
@@ -140,6 +171,7 @@ public final class PlaybackController {
         guard replaceSourceResolver(.legacyTrack(resolver)) else { return }
         model.setPosition(playhead.elapsed)
         model.replace(tracks: tracks, startingAt: startingAt)
+        reconcileSleepTimer(replacing: true)
         guard publishQueue() else { return }
         await loadCurrent(autoplay: true)
     }
@@ -151,16 +183,19 @@ public final class PlaybackController {
         model.setPosition(playhead.elapsed)
         let entries = tracks.map { QueueEntry(track: $0) }
         model.replace(entries: entries, startingAt: entries[startingAtIndex].id)
+        reconcileSleepTimer(replacing: true)
         guard publishQueue() else { return }; await loadCurrent(autoplay: true)
     }
     /// Play exact occurrences and source policies through the existing entry-aware source owner.
     public func play(entries: [QueueEntry], startingAt: UUID? = nil,
                      entryResolver: @escaping PlaybackQueueEntrySourceResolver) async {
-        guard !Task.isCancelled, !model.isRevisionExhausted, PlaybackQueue.acceptsReplacement(entries, startingAt: startingAt) else { return }
+        guard !Task.isCancelled, !model.isRevisionExhausted, entries.allSatisfy({ $0.listeningReference == nil }),
+              PlaybackQueue.acceptsReplacement(entries, startingAt: startingAt) else { return }
         preparationTask?.cancel(); preparationTask = nil
         guard replaceSourceResolver(.queueEntry(entryResolver)) else { return }
         model.setPosition(playhead.elapsed)
         model.replace(entries: entries, startingAt: startingAt)
+        reconcileSleepTimer(replacing: true)
         guard publishQueue() else { return }; await loadCurrent(autoplay: true)
     }
     /// An index selects an exact caller-supplied occurrence, including duplicate songs.
@@ -178,6 +213,7 @@ public final class PlaybackController {
         guard replaceSourceResolver(.acquisition(acquisitionResolver)) else { return }
         model.setPosition(playhead.elapsed)
         model.replace(entries: entries, startingAt: startingAt)
+        reconcileSleepTimer(replacing: true)
         guard publishQueue() else { return }; await loadCurrent(autoplay: true)
     }
     /// Selects the exact caller-supplied occurrence, including repeated recordings.
@@ -202,17 +238,43 @@ public final class PlaybackController {
         restore(snapshot, sourceResolver: .acquisition(acquisitionResolver))
     }
     private func restore(_ snapshot: QueueSnapshot, sourceResolver: PlaybackSourceResolver) {
-        guard model.restore(snapshot) else { return }
+        guard snapshot.entries.allSatisfy({ $0.listeningReference == nil }), model.restore(snapshot) else { return }
+        finishRestoring(sourceResolver: sourceResolver)
+    }
+
+    public func listeningSession(owner: ListeningCollectionOwner) throws -> ListeningSession {
+        try model.listeningSession(owner: owner, position: playhead.elapsed, repeatMode: repeatMode)
+    }
+
+    /// This never fetches or starts media. Use a freshly verified Store selection
+    /// and the sole managed resolver, then request playback explicitly.
+    public func restoreListening(_ session: ListeningSession, tracks: [Track],
+                                 acquisitionResolver: @escaping PlaybackQueueEntryAcquisitionResolver) {
+        guard !Task.isCancelled, let mode = RepeatMode(rawValue: session.repeatMode.rawValue),
+              model.restore(listening: session, tracks: tracks) else { return }
+        finishRestoring(sourceResolver: .acquisition(acquisitionResolver), restoredRepeat: mode)
+    }
+
+    private func finishRestoring(sourceResolver: PlaybackSourceResolver, restoredRepeat: RepeatMode? = nil) {
+        reconcileSleepTimer(replacing: true)
         let detached = stopTransport()
         guard receiverStateIsUnchanged(detached), replaceSourceResolver(sourceResolver) else { return }
         guard publishQueue() else { return }
         playhead.elapsed = model.snapshot.position
-        playhead.duration = currentTrack?.duration ?? 0
+        playhead.duration = PlaybackPositionClock.secondsOrZero(currentTrack?.duration)
         phase = currentTrack == nil ? .idle : .paused
         sourceDescription = "Queue restored · source resolves when played"
+        if let restoredRepeat { repeatMode = restoredRepeat }
+        else { notify() }
+    }
+    public func pause() {
+        transitionCoordinator.retireIncoming()
+        wantsPlayback = false
+        player.pause()
+        if currentTrack != nil, phase != .failed { phase = .paused }
+        listeningObserver?(.interrupted)
         notify()
     }
-    public func pause() { transitionCoordinator.retireIncoming(); wantsPlayback = false; player.pause(); if currentTrack != nil { phase = .paused }; notify() }
     public func resume() {
         guard !model.isRevisionExhausted else { return }
         guard !receiverProducer.blocksLocalPlayback else {
@@ -228,18 +290,27 @@ public final class PlaybackController {
         if phase == .ended || consumedCompletionCycle == completionCycle { seek(to: 0) }
         transitionCoordinator.permitNewAttempt()
         wantsPlayback = true
+        // A paused edit or an interruption can leave the current source
+        // resolving. That one load will honor the updated intent itself.
+        if preparingGeneration == generation || positioningGeneration == generation, phase != .failed {
+            phase = .preparing
+            notify()
+            return
+        }
         if player.currentItem == nil || phase == .failed {
             preparationTask?.cancel()
             let expected = generation
             preparationTask = Task { [weak self] in
-                guard !Task.isCancelled, let self, generation == expected, wantsPlayback else { return }
+                guard !Task.isCancelled, let self, generation == expected, wantsPlayback,
+                      preparingGeneration != expected || phase == .failed,
+                      player.currentItem == nil || phase == .failed else { return }
                 await loadCurrent(autoplay: true, position: playhead.elapsed)
             }
         } else {
             player.play(); phase = .buffering; notify()
         }
     }
-    public func toggle() { isPlaying || (phase == .preparing && wantsPlayback) ? pause() : resume() }
+    public func toggle() { playbackRequested ? pause() : resume() }
     public func next() async {
         guard let id = model.following(repeatMode: repeatMode) else { pause(); return }
         await select(id)
@@ -257,18 +328,25 @@ public final class PlaybackController {
     public func seek(to time: Double) {
         guard !receiverProducer.blocksLocalPlayback, time.isFinite, currentTrack != nil else { return }
         let clamped = max(0, min(time, playhead.duration > 0 ? playhead.duration : time))
+        guard let target = Self.seekTarget(clamped) else { return }
+        listeningObserver?(.interrupted)
         let completion: (@MainActor @Sendable (Bool) async -> Void)?
-        if player.currentItem != nil { completion = beginSeekCompletion() }
+        if player.currentItem != nil, phase != .failed { completion = beginSeekCompletion() }
         else { resetCompletionCycle(); completion = nil }
         if phase == .ended { phase = .paused }
         playhead.elapsed = clamped; model.setPosition(clamped)
-        let time = CMTime(seconds: clamped, preferredTimescale: 600)
         if let completion {
-            player.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero) { finished in
+            player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { finished in
                 Task { @MainActor in await completion(finished) }
             }
-        } else { player.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero) }
+        }
         notify()
+    }
+    /// One clock for scrub and resume. A 600 Hz target can round a
+    /// valid position past the last frame of a short item.
+    static func seekTarget(_ seconds: Double) -> CMTime? {
+        guard let ticks = PlaybackPositionClock.ticks(seconds) else { return nil }
+        return CMTime(value: ticks, timescale: PlaybackPositionClock.scale)
     }
     /// Stops audio but keeps the queue and its recoverable position.
     public func stop() {
@@ -278,6 +356,7 @@ public final class PlaybackController {
     }
     /// Account transitions clear all account-scoped playback metadata.
     public func clear() {
+        listeningObserver?(.finished)
         #if os(macOS)
         macAirPlaySourceActive = false
         systemAirPlayLedger.retireSource()
@@ -321,7 +400,7 @@ public final class PlaybackController {
         if wasCurrent {
             preparationTask?.cancel(); preparationTask = nil
             playhead.elapsed = model.snapshot.position
-            playhead.duration = currentTrack?.duration ?? 0
+            playhead.duration = PlaybackPositionClock.secondsOrZero(currentTrack?.duration)
             if currentEntryID == nil { error = nil; sourceDescription = "No audio selected" }
             await loadCurrent(autoplay: resumeAfterRemoval, position: model.snapshot.position)
         } else { notify() }
@@ -335,6 +414,7 @@ public final class PlaybackController {
     public func undoQueue() async {
         guard model.canUndo, !model.isRevisionExhausted else { return }
         let keepPlaying = wantsPlayback
+        model.setPosition(playhead.elapsed)
         let retireCurrentSource = model.undoRequiringSourceRetirement()
         guard publishQueue() else { return }
         if retireCurrentSource {
@@ -408,23 +488,47 @@ public final class PlaybackController {
               generation == expectedGeneration, currentEntryID == occurrenceID, equalizerTap === tap else { return false }
         return visualization.publish(block: tap.visualizationBlock, for: session)
     }
-    public func setSleepTimer(seconds: Double? = nil, endOfTrack: Bool = false, endOfAlbum: Bool = false) {
+    @discardableResult
+    public func setSleepTimer(seconds: Double? = nil, endOfTrack: Bool = false, endOfAlbum: Bool = false,
+                              expectedRevision: UUID? = nil) -> Bool {
+        var timer = sleepTimer
+        guard timer.configure(queue: model, seconds: seconds, endOfTrack: endOfTrack,
+                              endOfAlbum: endOfAlbum, expectedRevision: expectedRevision) else { return false }
         transitionCoordinator.retireIncoming()
         transitionCoordinator.permitNewAttempt()
-        sleepTask?.cancel(); sleepTask = nil
-        sleepAtTrackEnd = endOfTrack; sleepAtAlbumEnd = endOfAlbum
-        sleepTimerDescription = endOfTrack ? "At end of track" : (endOfAlbum ? "At end of album" : nil)
-        guard let seconds, seconds.isFinite, seconds > 0 else { notify(); return }
-        sleepAtTrackEnd = false; sleepAtAlbumEnd = false
-        let interval = min(seconds, 86400)
-        let deadline = ContinuousClock.now.advanced(by: .seconds(interval))
-        let wallDeadline = Date().addingTimeInterval(interval)
-        sleepTimerDescription = "Stops at \(wallDeadline.formatted(date: .omitted, time: .shortened))"
-        sleepTask = Task { [weak self] in
-            do { try await Task.sleep(until: deadline, clock: .continuous); self?.pause(); self?.setSleepTimer() } catch {}
+        sleepTask?.cancel()
+        sleepTask = nil
+        sleepTimer = timer
+        switch timer.mode {
+        case .off: sleepTimerDescription = nil
+        case .endOfTrack: sleepTimerDescription = "At end of track"
+        case .endOfAlbum: sleepTimerDescription = "At end of album"
+        case .duration:
+            if let deadline = timer.deadline {
+                let wallDeadline = Date().addingTimeInterval(timer.remainingSeconds() ?? 0)
+                sleepTimerDescription = "Stops at \(wallDeadline.formatted(date: .omitted, time: .shortened))"
+                let revision = timer.revision
+                sleepTask = Task { [weak self] in
+                    do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+                    guard let self, !Task.isCancelled, self.sleepTimer.revision == revision else { return }
+                    self.pause()
+                    self.setSleepTimer(expectedRevision: revision)
+                }
+            }
         }
         notify()
+        return true
     }
+
+    private func reconcileSleepTimer(replacing: Bool = false) {
+        guard sleepTimer.mode == .endOfTrack || sleepTimer.mode == .endOfAlbum else { return }
+        var adjusted = sleepTimer
+        adjusted.reconcile(model, replacing: replacing)
+        guard adjusted.revision != sleepTimer.revision else { return }
+        sleepTimer = adjusted
+        if !adjusted.isActive { sleepTimerDescription = nil }
+    }
+
     private func loadCurrent(autoplay: Bool, position: Double = 0,
                              promotion: PlaybackTransitionCoordinator.Promotion? = nil,
                              promotedRevision: UUID? = nil) async {
@@ -474,9 +578,24 @@ public final class PlaybackController {
         let track = entry.track
         wantsPlayback = autoplay
         let expectedGeneration = generation
+        preparingGeneration = expectedGeneration
+        defer {
+            if preparingGeneration == expectedGeneration { preparingGeneration = nil }
+        }
         let sourceTicket = PlaybackSourceResolutionTicket(generation: expectedGeneration, entry: entry)
+        playhead.duration = PlaybackPositionClock.secondsOrZero(track.duration)
+        guard PlaybackPositionClock.ticks(position) != nil else {
+            playhead.elapsed = 0
+            model.setPosition(0)
+            wantsPlayback = false
+            phase = .failed
+            sourceDescription = "No audio delivered"
+            error = PlaybackSourceResolutionError.invalidPlaybackPosition.localizedDescription
+            notify()
+            return
+        }
         phase = .preparing; error = nil; sourceDescription = "Preparing audio"
-        playhead.elapsed = position; playhead.duration = track.duration ?? 0; notify()
+        playhead.elapsed = position; notify()
         var installedClaim: PlaybackSourceClaim?
         do {
             let claim: PlaybackSourceClaim
@@ -532,6 +651,14 @@ public final class PlaybackController {
             #if os(macOS)
             guard macOutputRouteAvailable, macOutputRouteGeneration == expectedOutputGeneration else { throw CancellationError() }
             #endif
+            // A scrub during source resolution has no AVPlayerItem yet.
+            // Honor the latest position before installing observers or playing.
+            let requestedPosition = playhead.elapsed
+            guard let requestedTime = Self.seekTarget(requestedPosition) else {
+                playhead.elapsed = 0
+                model.setPosition(0)
+                throw PlaybackSourceResolutionError.invalidPlaybackPosition
+            }
             sourceDescription = prepared.description
             let item = AVPlayerItem(asset: prepared.asset)
             do {
@@ -543,17 +670,21 @@ public final class PlaybackController {
             item.preferredForwardBufferDuration = 8
             installObservers(item: item, generation: expectedGeneration)
             player.replaceCurrentItem(with: item)
-            if position > 0, let completeSeek = beginSeekCompletion() {
-                let finished = await player.seek(to: CMTime(seconds: position, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+            // This load owns resolution only. A later scrub can finish before
+            // the original seek returns, and must then be free to resume.
+            preparingGeneration = nil
+            if requestedPosition > 0, let completeSeek = beginSeekCompletion() {
+                positioningGeneration = expectedGeneration
+                let finished = await player.seek(to: requestedTime, toleranceBefore: .zero, toleranceAfter: .zero)
                 try Task.checkCancellation()
                 await completeSeek(finished)
+                return
             }
             guard sourceTicket.isCurrent(generation: generation, entry: model.current), player.currentItem === item else { return }
             #if os(macOS)
             guard macOutputRouteAvailable, macOutputRouteGeneration == expectedOutputGeneration else { return }
             #endif
-            if wantsPlayback { player.play(); phase = .buffering } else { phase = .paused }
-            notify()
+            finishAttachment(positioned: true)
         } catch {
             if let installedClaim, sourceLifetime.active?.receipt == installedClaim.receipt {
                 player.pause(); player.replaceCurrentItem(with: nil)
@@ -568,7 +699,9 @@ public final class PlaybackController {
             #if os(macOS)
             guard macOutputRouteGeneration == expectedOutputGeneration else { return }
             #endif
+            positioningGeneration = nil
             phase = .failed; wantsPlayback = false
+            sourceDescription = "No audio delivered"
             self.error = (error as? MusicError)?.localizedDescription
                 ?? (error as? PlaybackSourceResolutionError)?.localizedDescription
                 ?? (error as? PlaybackSourceAcquisitionError)?.localizedDescription
@@ -576,6 +709,24 @@ public final class PlaybackController {
             notify()
         }
     }
+    private func finishAttachment(positioned: Bool) {
+        guard let item = player.currentItem, phase != .failed, phase != .ended,
+              consumedCompletionCycle != completionCycle else { return }
+        guard positioned, item.status != .failed else {
+            player.pause()
+            wantsPlayback = false
+            phase = .failed
+            error = item.status == .failed
+                ? "The native decoder could not play this representation. Your queue is preserved."
+                : "Couldn’t resume at the requested position. Try again or choose another position."
+            notify()
+            return
+        }
+        if wantsPlayback { player.play(); phase = .buffering }
+        else { phase = .paused }
+        notify()
+    }
+
     private func installObservers(item: AVPlayerItem, generation expected: UUID) {
         statusObserver = item.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in
             let failed = item.status == .failed
@@ -667,7 +818,15 @@ public final class PlaybackController {
         if let item = player.currentItem { installEndObserver(item: item) }
         // Interrupted/unknown seeks cannot prove a pending event is a new EOF.
         // The freshly installed ready listener still accepts legitimate later EOF.
-        if finished, let deferred { await didEnd(deferred) }
+        if finished, phase != .failed, let deferred { await didEnd(deferred) }
+        // A deferred EOF, later scrub or replacement can change the ticket.
+        // An interrupted initial seek must never play from the beginning.
+        guard !Task.isCancelled, positioningGeneration == ticket.generation, matchesCurrent(ticket) else { return }
+        #if os(macOS)
+        guard macOutputRouteAvailable, ticket.routeGeneration == macOutputRouteGeneration else { return }
+        #endif
+        positioningGeneration = nil
+        finishAttachment(positioned: finished)
     }
     static func provesNativeEnd(position: CMTime, duration: CMTime) -> Bool {
         position.seconds.isFinite && duration.seconds.isFinite && duration.seconds > 0
@@ -684,21 +843,31 @@ public final class PlaybackController {
         guard ticket.routeGeneration == macOutputRouteGeneration,
               macOutputContext == nil || macOutputRouteAvailable else { return }
         #endif
-        guard !Task.isCancelled, matchesCurrent(ticket),
+        guard !Task.isCancelled, phase != .failed, matchesCurrent(ticket),
               consumedCompletionCycle != ticket.cycle,
               let entry = model.current, entry.id == ticket.occurrence else { return }
         if pendingSeekCycle == ticket.cycle { pendingEndCompletion = ticket; return }
         guard !ticket.requiresSeekEndProof || provesCurrentSeekEnd(ticket) else { return }
         consumedCompletionCycle = ticket.cycle
+        listeningObserver?(.finished)
         let continuePlayback = wantsPlayback
         // A repeated completion is a new history occurrence, even for repeat-one.
         history.append(entry.repeatedOccurrence()); if history.count > 100 { history.removeFirst() }
-        let nextID = model.following(repeatMode: repeatMode, automatic: true)
-        let nextAlbum = queue.first { $0.id == nextID }?.track.albumID
-        if sleepAtTrackEnd || (sleepAtAlbumEnd && (entry.track.albumID == nil || nextAlbum != entry.track.albumID)) {
-            setSleepTimer(); pause(); return
+        let nextID: UUID
+        switch sleepTimer.action(in: model, repeatMode: repeatMode) {
+        case .sleep:
+            // Quiesce playback and lookahead before disarming. A synchronous
+            // observer may have already armed a new timer in response to pause.
+            let revision = sleepTimer.revision
+            pause()
+            setSleepTimer(expectedRevision: revision)
+            return
+        case .finish:
+            wantsPlayback = false; phase = .ended; notify(); return
+        case .advance(let id):
+            nextID = id
         }
-        guard let nextID, !model.isRevisionExhausted else { wantsPlayback = false; phase = .ended; notify(); return }
+        guard !model.isRevisionExhausted else { wantsPlayback = false; phase = .ended; notify(); return }
         let capture = currentLookaheadCapture()
         let prepared = capture.flatMap { transitionCoordinator.takeForPromotion(capture: $0, currentCapture: { currentLookaheadCapture() }) }
         model.select(nextID)
@@ -708,10 +877,27 @@ public final class PlaybackController {
         await loadCurrent(autoplay: continuePlayback, promotion: prepared, promotedRevision: model.revisionID)
     }
     private func tick(elapsed: Double) {
-        guard !receiverProducer.blocksLocalPlayback, player.currentItem != nil else { return }
+        guard !receiverProducer.blocksLocalPlayback, let item = player.currentItem else { return }
+        // A periodic callback can already be queued when an item or seek changes.
+        // Consult the live item before attributing any of its movement.
+        let position = item.currentTime().seconds
+        if let listeningObserver {
+            if wantsPlayback, phase != .failed, phase != .preparing, phase != .ended,
+               player.timeControlStatus == .playing, player.rate > 0, item.status == .readyToPlay,
+               pendingSeekCycle == nil, abs(position - elapsed) <= 0.35,
+               let entry = model.current, entry.id == currentEntryID {
+                listeningObserver(.progress(occurrence: entry.id, recording: entry.track.id,
+                                            position: position, duration: item.duration.seconds))
+            } else {
+                listeningObserver(.interrupted)
+            }
+        }
         equalizerStatus = equalizerTap?.status
-        if elapsed.isFinite { playhead.elapsed = max(0, elapsed) }
-        if let duration = player.currentItem?.duration.seconds, duration.isFinite, duration > 0 { playhead.duration = duration }
+        if pendingSeekCycle == nil, phase != .failed, position.isFinite {
+            playhead.elapsed = PlaybackPositionClock.secondsOrZero(position)
+        }
+        if let duration = player.currentItem?.duration.seconds, duration > 0,
+           PlaybackPositionClock.ticks(duration) != nil { playhead.duration = duration }
         if wantsPlayback, phase != .failed, phase != .preparing {
             let newPhase: PlaybackPhase = player.timeControlStatus == .playing ? .playing : .buffering
             if newPhase != phase { phase = newPhase; notify() }
@@ -731,6 +917,8 @@ public final class PlaybackController {
         equalizerTap?.setVisualizationEnabled(false); visualization.clear()
         if cancelPreparation { preparationTask?.cancel(); preparationTask = nil }
         generation = UUID(); wantsPlayback = false
+        positioningGeneration = nil
+        listeningObserver?(.interrupted)
         resetCompletionCycle(keeping: promotion)
         player.pause(); player.replaceCurrentItem(with: nil)
         preparedCurrentAsset = nil
@@ -756,6 +944,8 @@ public final class PlaybackController {
             receiverPublishedQueueRevision = model.revisionID
         }
         let expected = ReceiverContinuationStamp(source: source, receiverEpoch: epoch, producerMutationID: mutation)
+        reconcileSleepTimer()
+        guard receiverStateIsUnchanged(expected) else { return false }
         queue = model.snapshot.entries
         guard receiverStateIsUnchanged(expected) else { return false }
         currentEntryID = model.snapshot.currentID
@@ -763,6 +953,7 @@ public final class PlaybackController {
         canUndoQueue = model.canUndo
         guard receiverStateIsUnchanged(expected) else { return false }
         isShuffled = model.isShuffled
+        isPersonalQueue = model.isPersonalQueue
         return receiverStateIsUnchanged(expected)
     }
     private func notify() {
@@ -782,10 +973,8 @@ public final class PlaybackController {
               sourceLifetime.active?.acquisition.isManaged == true,
               sourceLifetime.active?.acquisition.state == .consumed,
               let outgoing = model.current,
-              let next = model.following(repeatMode: repeatMode, automatic: true),
-              let incoming = model.snapshot.entries.first(where: { $0.id == next }),
-              !sleepAtTrackEnd,
-              !sleepAtAlbumEnd || (outgoing.track.albumID != nil && outgoing.track.albumID == incoming.track.albumID) else { return nil }
+              case .advance(let next) = sleepTimer.action(in: model, repeatMode: repeatMode),
+              let incoming = model.snapshot.entries.first(where: { $0.id == next }) else { return nil }
         #if os(macOS)
         guard macOutputRouteAvailable else { return nil }
         let route = macOutputRouteGeneration, context = macOutputContext?.epoch
@@ -1040,10 +1229,19 @@ extension PlaybackController: SystemAirPlayPickerBinding {
             controller.systemAirPlayLedger.retireRoute()
             controller.publishSystemAirPlayState()
             controller.macOutputRouteGeneration = UUID(); controller.macOutputRouteAvailable = false
+            // The old load is bound to the retired route. Let Play on the
+            // accepted output resolve again, even before that load unwinds.
+            controller.preparingGeneration = nil
             controller.wantsPlayback = false; controller.player.pause()
             // Rebind EOF delivery without erasing an in-flight native seek proof.
             if let item = controller.player.currentItem { controller.installEndObserver(item: item) }
-            if controller.currentTrack != nil { controller.phase = .paused }
+            if controller.positioningGeneration == controller.generation {
+                controller.positioningGeneration = nil
+                controller.phase = .failed
+                controller.error = "The output changed while positioning. Play again to resume."
+            } else if controller.currentTrack != nil && controller.phase != .failed {
+                controller.phase = .paused
+            }
             controller.notify()
         }
         func macOutputAssignPreference(_ preference: OutputDevicePreference) {

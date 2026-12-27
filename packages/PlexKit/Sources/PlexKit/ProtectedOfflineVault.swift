@@ -1,9 +1,19 @@
+#if canImport(CryptoKit)
 import CryptoKit
+#else
+import Crypto
+#endif
 import Foundation
+#if canImport(LocalAuthentication)
 import LocalAuthentication
+#endif
+#if canImport(os)
 import os
+#endif
 import RevAMPedDomain
+#if canImport(Security)
 import Security
+#endif
 
 /// Sanitized local authorization failures. Native presence is never a Plex PIN verdict.
 public enum ProtectedOfflineError: Error, Sendable, Equatable {
@@ -117,7 +127,7 @@ final class PlexDownloadedOnlyFence: Sendable {
         var session: UUID?
         var library: ProtectedOfflineLibraryMembership?
     }
-    private let state = OSAllocatedUnfairLock(initialState: State())
+    private let state = PlexStateLock(initialState: State())
     func retire() { state.withLock { $0.epoch = UUID(); $0.session = nil; $0.library = nil } }
     func snapshot() -> UUID { state.withLock { $0.epoch } }
     func publish(_ id: UUID, epoch: UUID) throws {
@@ -145,12 +155,12 @@ final class PlexDownloadedOnlyFence: Sendable {
         }
     }
 
-    func publishLibrary<Result>(_ id: UUID, epoch: UUID, membership: ProtectedOfflineLibraryMembership,
-        operation: () throws -> Result) throws -> Result {
+    func publishLibrary<Result>(_ id: UUID, epoch: UUID,
+        operation: () throws -> (ProtectedOfflineLibraryMembership, Result)) throws -> Result {
         try state.withLockUnchecked {
             guard $0.epoch == epoch, !Task.isCancelled else { throw ProtectedOfflineError.sessionRetired }
             // No current public session exists until the Store callback succeeds.
-            let value = try operation()
+            let (membership, value) = try operation()
             $0.session = id; $0.library = membership
             return value
         }
@@ -209,7 +219,9 @@ struct ProtectedOfflineAnchor: Codable, Sendable {
         keyID = try c.decode(UUID.self, forKey: .keyID); deviceID = try c.decode(UUID.self, forKey: .deviceID)
         highWater = try c.decode(Int64.self, forKey: .highWater)
         grants = try c.decode([ProtectedOfflineGrant].self, forKey: .grants)
-        heads = try c.decodeIfPresent([ProtectedOfflineLibraryHead].self, forKey: .heads) ?? []
+        if version == 2 {
+            heads = try c.decode([ProtectedOfflineLibraryHead].self, forKey: .heads)
+        } else if c.contains(.heads) { throw ProtectedOfflineError.invalidEnvelope }
         try validate()
     }
     func encode(to encoder: any Encoder) throws {
@@ -224,13 +236,15 @@ struct ProtectedOfflineAnchor: Codable, Sendable {
     func validate() throws {
         guard [1, 2].contains(version), highWater >= 0, grants.count <= 1_024,
               Set(grants.map(\.id)).count == grants.count,
-              grants.allSatisfy({ $0.digest.count == 64 && $0.expiresAt > 0 }) else { throw ProtectedOfflineError.unavailable }
+              grants.allSatisfy({ ProtectedOfflineLibrarySyntax.digest($0.digest) && $0.expiresAt > 0 }) else { throw ProtectedOfflineError.unavailable }
         guard heads.count <= 32, version == 2 || heads.isEmpty,
               Set(heads.map(\.sourceKey)).count == heads.count,
               Set(heads.map(\.projectionID)).count == heads.count else { throw ProtectedOfflineError.unavailable }
         var grantIDs = Set<UUID>(), artIDs = Set<UUID>()
         for head in heads {
             try head.validate()
+            _ = try ProtectedOfflineLibraryLocator(principal: scope.principal, storeID: scope.storeID,
+                serverMachineID: head.serverMachineID, libraryID: head.libraryID)
             for id in head.grantIDs {
                 guard grants.contains(where: { $0.id == id }), grantIDs.insert(id).inserted else { throw ProtectedOfflineError.unavailable }
             }
@@ -238,7 +252,8 @@ struct ProtectedOfflineAnchor: Codable, Sendable {
                 guard artIDs.insert(ref.id).inserted else { throw ProtectedOfflineError.unavailable }
             }
         }
-        guard grantIDs.count <= 1_024, artIDs.count <= 512 else { throw ProtectedOfflineError.capacity }
+        guard grantIDs.count <= 1_024, artIDs.count <= 512,
+              try ProtectedOfflineWire.encode(self).count <= 262_144 else { throw ProtectedOfflineError.capacity }
     }
 }
 struct ProtectedOfflineGrant: Codable, Sendable {
@@ -300,10 +315,12 @@ struct ProtectedOfflineAccess: Sendable {
 /// Separate from browser/device signing credentials. The shared production authority
 /// serializes in-process anchor changes; native CAS is still independently checked.
 final class ProtectedOfflineVault: Sendable {
+    #if canImport(Security) && canImport(LocalAuthentication)
     static let shared = ProtectedOfflineVault(backend: NativeProtectedOfflineBackend())
+    #endif
     static let validityMilliseconds: Int64 = 24 * 60 * 60 * 1_000
     private struct State: Sendable { var epochs: [ProtectedOfflineScope: UUID] = [:] }
-    private let state = OSAllocatedUnfairLock(initialState: State())
+    private let state = PlexStateLock(initialState: State())
     private let backend: any ProtectedOfflineBackend
     private let now: @Sendable () -> Date
     init(backend: any ProtectedOfflineBackend, now: @escaping @Sendable () -> Date = Date.init) {
@@ -316,15 +333,25 @@ final class ProtectedOfflineVault: Sendable {
         let scope = ProtectedOfflineScope(artifact)
         let expectedEpoch = epoch(scope)
         let read = try await backend.accessKey(scope: scope, create: true)
-        try Task.checkCancellation(); try read.key.validate()
+        return try prepareGrant(artifact, scope: scope, expectedEpoch: expectedEpoch, read: read)
+    }
+
+    private func prepareGrant(_ artifact: ProtectedOfflineStoredArtifact, scope: ProtectedOfflineScope,
+                              expectedEpoch: UUID, read: ProtectedOfflineKeyRead) throws -> ProtectedOfflinePrepared {
+        try Task.checkCancellation()
+        try read.key.validate()
+        guard ProtectedOfflineScope(artifact) == scope else { throw ProtectedOfflineError.invalidBinding }
         return try state.withLock {
             guard $0.epochs[scope] == expectedEpoch else { throw ProtectedOfflineError.sessionRetired }
             let timestamp = try ProtectedOfflineWire.milliseconds(now())
             let old = try backend.readAnchor(scope: scope)
             try old?.validate()
+            if let old, old.scope != scope { throw ProtectedOfflineError.invalidBinding }
             if let old, timestamp < old.highWater { throw ProtectedOfflineError.clockRollback }
             let reset = old.map { $0.keyID != read.key.keyID || $0.deviceID != read.key.deviceID } ?? true
-            guard !reset || old == nil || read.created else { throw ProtectedOfflineError.revoked }
+            guard !reset || old == nil || (read.created && old?.version == 1) else {
+                throw ProtectedOfflineError.revoked
+            }
             var anchor = reset ? ProtectedOfflineAnchor(scope: scope, keyID: read.key.keyID, deviceID: read.key.deviceID,
                 highWater: timestamp, grants: []) : old!
             guard anchor.grants.count < 1_024 else { throw ProtectedOfflineError.capacity }
@@ -384,6 +411,79 @@ final class ProtectedOfflineVault: Sendable {
             var anchor = try currentAnchor(access.envelope)
             try advanceClock(&anchor, envelope: access.envelope, scope: scope)
             return try operation()
+        }
+    }
+
+    /// Called only on an already authenticated immutable listing. The Client
+    /// fence is held by the caller. Read the independent head and ledger once,
+    /// shrink individual grants, then advance the durable clock before use.
+    /// No retry, network access, second key prompt or renewal is permitted here.
+    fileprivate func withCurrentLibraryAccess<Result>(_ access: ProtectedOfflineLibraryAccess,
+        members: Set<UUID>, artwork: Set<UUID>,
+        operation: (Set<UUID>, Set<UUID>, [UUID: ProtectedOfflineLibraryAvailability]) throws -> Result) throws -> Result {
+        let claims = access.frame.claims, listing = claims.snapshot
+        let scope = ProtectedOfflineScope(listing.source)
+        return try state.withLockUnchecked { state in
+            guard !Task.isCancelled, state.epochs[scope] == access.scopeEpoch else {
+                throw ProtectedOfflineError.sessionRetired
+            }
+            guard var anchor = try backend.readAnchor(scope: scope) else { throw ProtectedOfflineError.revoked }
+            try anchor.validate()
+            guard anchor.version == 2, anchor.scope == scope,
+                  anchor.keyID == claims.keyID, anchor.deviceID == claims.deviceID,
+                  anchor.generation == claims.generation, access.head.matches(listing.source),
+                  anchor.heads.first(where: { $0.matches(listing.source) }) == access.head,
+                  access.head.projectionID == listing.projectionID else { throw ProtectedOfflineError.revoked }
+            let timestamp = try ProtectedOfflineWire.milliseconds(now())
+            guard timestamp >= anchor.highWater, timestamp >= listing.capturedAtMillis else {
+                throw ProtectedOfflineError.clockRollback
+            }
+            let ledger = Dictionary(uniqueKeysWithValues: anchor.grants.map { ($0.id, $0) })
+            var survivors = Set<UUID>()
+            var unavailable: [UUID: ProtectedOfflineLibraryAvailability] = [:]
+            for member in listing.members {
+                let id = member.storedArtifact.artifactID
+                guard let grant = ledger[member.grantID], !grant.revoked else {
+                    unavailable[id] = .revoked
+                    continue
+                }
+                guard timestamp < grant.expiresAt else {
+                    unavailable[id] = .expired
+                    continue
+                }
+                guard grant.digest == member.grantFrameSHA256,
+                      grant.expiresAt == member.expiresAtMillis, timestamp >= member.issuedAtMillis,
+                      let envelope = access.envelopes[member.grantID],
+                      envelope.grantID == member.grantID,
+                      envelope.storedArtifact == member.storedArtifact,
+                      envelope.claims.keyID == claims.keyID, envelope.claims.deviceID == claims.deviceID,
+                      envelope.claims.generation == claims.generation,
+                      envelope.claims.issuedAt == member.issuedAtMillis,
+                      envelope.claims.expiresAt == member.expiresAtMillis else {
+                    unavailable[id] = .unsealed
+                    continue
+                }
+                guard members.contains(id) else {
+                    unavailable[id] = .localStateChanged
+                    continue
+                }
+                survivors.insert(id)
+            }
+            let remainingArt = Set(listing.artwork.compactMap { ref -> UUID? in
+                guard artwork.contains(ref.id), listing.members.contains(where: {
+                    survivors.contains($0.storedArtifact.artifactID) && ref.target.matches($0)
+                }) else { return nil }
+                return ref.id
+            })
+            try Task.checkCancellation()
+            if timestamp > anchor.highWater {
+                let revision = anchor.revision
+                anchor.highWater = timestamp
+                anchor.revision = UUID()
+                try backend.writeAnchor(anchor, scope: scope, expectedRevision: revision)
+            }
+            try Task.checkCancellation()
+            return try operation(survivors, remainingArt, unavailable)
         }
     }
 
@@ -466,6 +566,7 @@ final class ProtectedOfflineVault: Sendable {
     }
 }
 
+#if canImport(Security) && canImport(LocalAuthentication)
 /// DP Keychain is selected explicitly on macOS. Secret and anchor use different
 /// services; neither touches the existing Plex credential/signing key namespace.
 private struct NativeProtectedOfflineBackend: ProtectedOfflineBackend {
@@ -629,6 +730,8 @@ private final class NativePresenceCancellation: Sendable {
         context?.invalidate()
     }
 }
+
+#endif
 
 // MARK: - Authenticated aggregate library values (passive syntax, never capabilities)
 
@@ -1147,6 +1250,7 @@ extension ProtectedOfflineLibraryQueue {
     public var positionSeconds: Double { currentOccurrenceID == nil ? 0 : capturedPositionSeconds }
 }
 extension ProtectedOfflineLibrarySnapshot {
+    public var uniqueRetainedByteTotal: Int64 { retainedByteTotal }
     public var retainedByteTotal: Int64 { members.reduce(0) { $0 + $1.storedArtifact.content.bytes } }
     func validateSnapshot() throws {
         guard capturedAtMillis >= 0, !members.isEmpty, members.count <= 1_024, collections.count <= 256,
@@ -1181,6 +1285,10 @@ extension ProtectedOfflineLibrarySnapshot {
             artBytes += ref.bytes
         }
         guard artBytes <= 16_777_216 else { throw ProtectedOfflineError.capacity }
+        guard albums.allSatisfy({ $0.target.kind == .album }),
+              artists.allSatisfy({ $0.target.kind == .artist }),
+              Set((albums + artists).map(\.target)).count == albums.count + artists.count,
+              Set(artwork.map(\.target)).count == artwork.count else { throw ProtectedOfflineError.invalidBinding }
         for row in albums + artists {
             guard row.target.source == source, row.artifactIDs.allSatisfy({ ids.contains($0) }),
                   row.artifactIDs.allSatisfy({ id in members.contains(where: { $0.storedArtifact.artifactID == id && row.target.matches($0) }) }),
@@ -1233,7 +1341,7 @@ struct ProtectedOfflineLibraryHead: Codable, Hashable, Sendable {
     func validate() throws {
         try ProtectedOfflineLibrarySyntax.text(serverMachineID, maximum: 1_024)
         try ProtectedOfflineLibrarySyntax.text(libraryID, maximum: 1_024)
-        guard !serverMachineID.isEmpty, !libraryID.isEmpty, frameVersion == 1,
+        guard !serverMachineID.isEmpty, !libraryID.isEmpty, frameVersion == 1, !grantIDs.isEmpty,
               ProtectedOfflineLibrarySyntax.digest(digest), grantIDs.count <= 1_024,
               artwork.count <= 64, Set(grantIDs).count == grantIDs.count,
               Set(artwork.map(\.id)).count == artwork.count,
@@ -1248,9 +1356,12 @@ struct ProtectedOfflineLibraryHead: Codable, Hashable, Sendable {
 
 /// Passive candidate files, read from the independent current ledger; not authority.
 @_spi(ProtectedOfflineStore) public struct ProtectedOfflineLibraryInventory: Sendable {
+    let source: ProtectedOfflineLibraryLocator
+    let head: ProtectedOfflineLibraryHead?
     public let grantIDs: [UUID]
     public let projectionID: UUID?
     public let projectionDigest: String?
+    public let artworkIDs: [UUID]
 }
 @_spi(ProtectedOfflineStore) public struct ProtectedOfflineLibraryCapturedItem: Sendable {
     public let artifact: ProtectedOfflineStoredArtifact
@@ -1322,7 +1433,9 @@ fileprivate struct ProtectedOfflineLibraryFrame: Codable, Sendable {
     public let projectionID: UUID
     public let projectionData: Data
     public let newArtwork: [ProtectedOfflineLibraryOwnedArtwork]
-    fileprivate let issuer: UUID
+    let issuer: UUID
+    let completionID: UUID
+    let enrollmentID: UUID
     fileprivate let expectedRevision: UUID?
     fileprivate let scopeEpoch: UUID
     fileprivate let priorHead: ProtectedOfflineLibraryHead?
@@ -1340,6 +1453,7 @@ fileprivate struct ProtectedOfflineLibraryFrame: Codable, Sendable {
 struct ProtectedOfflineLibraryAccess: Sendable {
     fileprivate let frame: ProtectedOfflineLibraryFrame
     fileprivate let head: ProtectedOfflineLibraryHead
+    /// Authenticated, immutable grant frames indexed by grant ID.
     fileprivate let envelopes: [UUID: ProtectedOfflineEnvelope]
     fileprivate let scopeEpoch: UUID
 }
@@ -1347,11 +1461,16 @@ struct ProtectedOfflineLibraryMembership: Sendable {
     var memberIDs: Set<UUID>
     var artworkIDs: Set<UUID>
     var revision: UInt64 = 0
-    mutating func intersect(members: Set<UUID>, artwork: Set<UUID>) throws {
+    var unavailable: [UUID: ProtectedOfflineLibraryAvailability] = [:]
+    mutating func intersect(members: Set<UUID>, artwork: Set<UUID>,
+                            reasons: [UUID: ProtectedOfflineLibraryAvailability] = [:]) throws {
         let next = memberIDs.intersection(members), nextArt = artworkIDs.intersection(artwork)
         if next != memberIDs || nextArt != artworkIDs {
             let increment = revision.addingReportingOverflow(1)
             guard !increment.overflow else { throw ProtectedOfflineError.capacity }
+            // A session only narrows. Preserve the first reason for each
+            // disappearance, even if an original is repaired in the meantime.
+            for id in memberIDs.subtracting(next) { unavailable[id] = reasons[id] ?? .localStateChanged }
             revision = increment.partialValue; memberIDs = next; artworkIDs = nextArt
         }
     }
@@ -1399,19 +1518,66 @@ public struct PlexDownloadedOnlyLibrarySession: Sendable, Identifiable,
             snapshot, membership in try operation(snapshot, membership.revision)
         }
     }
+    /// Read current authenticated members without intersecting them with an
+    /// old projection. A stale consumer must never shrink a newer view.
+    @_spi(ProtectedOfflineStore) public func withCurrentStoreSnapshot<Result>(revision: UInt64? = nil,
+        _ operation: (ProtectedOfflineLibrarySnapshot, UInt64) throws -> Result) throws -> Result {
+        try withVerifiedAccess(members: nil, artwork: nil, expectedRevision: revision) {
+            snapshot, membership in try operation(snapshot, membership.revision)
+        }
+    }
+
     private func withVerifiedAccess<Result>(members: Set<UUID>?, artwork: Set<UUID>?, expectedRevision: UInt64?,
-        operation: (ProtectedOfflineLibrarySnapshot, ProtectedOfflineLibraryMembership) throws -> Result) throws -> Result {
+        operation: (ProtectedOfflineLibrarySnapshot, inout ProtectedOfflineLibraryMembership) throws -> Result) throws -> Result {
         try fence.withLibraryAccess(id, epoch: epoch) { membership in
-            try vault.withCurrentLibraryAccess(access, members: membership.memberIDs, artwork: membership.artworkIDs) {
-                surviving, survivingArt in
-                try membership.intersect(members: surviving.intersection(members ?? surviving),
-                                         artwork: survivingArt.intersection(artwork ?? survivingArt))
+            var revalidated = false
+            defer {
+                // A missing/changed independent authority permanently retires this
+                // listing. A caller error after verification does not erase survivors.
+                if !revalidated { membership.memberIDs = []; membership.artworkIDs = [] }
+            }
+            return try vault.withCurrentLibraryAccess(access, members: membership.memberIDs, artwork: membership.artworkIDs) {
+                surviving, survivingArt, reasons in
+                revalidated = true
+                try membership.intersect(members: surviving, artwork: survivingArt, reasons: reasons)
                 guard !membership.memberIDs.isEmpty else { throw ProtectedOfflineError.noUsableMembers }
                 if let expectedRevision, expectedRevision != membership.revision { throw ProtectedOfflineError.sessionRetired }
-                let snapshot = try access.frame.claims.snapshot.restricted(to: membership.memberIDs, artwork: membership.artworkIDs)
-                return try operation(snapshot, membership)
+                if let members, let artwork {
+                    try membership.intersect(members: members, artwork: artwork)
+                    guard !membership.memberIDs.isEmpty else { throw ProtectedOfflineError.noUsableMembers }
+                }
+                let snapshot = try access.frame.claims.snapshot.restricted(to: membership.memberIDs,
+                    artwork: membership.artworkIDs, unavailable: membership.unavailable)
+                return try operation(snapshot, &membership)
             }
         }
+    }
+    /// Only an actual Store file/retention check can mark a member unusable.
+    /// A stale registry, wrong caller or cancellation does not retire siblings.
+    @_spi(ProtectedOfflineStore) public func withStorePin<Result>(
+        artifactID: UUID, _ operation: (ProtectedOfflineLibraryMember, inout Bool) throws -> Result
+    ) throws -> Result {
+        try withVerifiedAccess(members: nil, artwork: nil, expectedRevision: nil) { snapshot, membership in
+            guard let member = snapshot.members.first(where: { $0.storedArtifact.artifactID == artifactID }) else {
+                throw ProtectedOfflineError.invalidBinding
+            }
+            var failedMember = false
+            do {
+                return try operation(member, &failedMember)
+            } catch {
+                if failedMember {
+                    try membership.intersect(members: membership.memberIDs.subtracting([artifactID]),
+                                             artwork: membership.artworkIDs)
+                }
+                throw error
+            }
+        }
+    }
+    /// The Store re-reads the immutable bytes on re-projection. Plaintext edits
+    /// and a restored older listing must not replace the authenticated frame.
+    @_spi(ProtectedOfflineStore) public var projectionID: UUID { access.head.projectionID }
+    @_spi(ProtectedOfflineStore) public func validatesListing(_ bytes: Data) -> Bool {
+        !bytes.isEmpty && bytes.count <= 1_048_576 && ProtectedOfflineWire.digest(bytes) == access.head.digest
     }
     @_spi(ProtectedOfflineStore) public var issuingStoreOwnerID: UUID { storeOwnerID }
     public var description: String { "PlexDownloadedOnlyLibrarySession(process-local; details redacted)" }
@@ -1423,22 +1589,25 @@ public struct PlexDownloadedOnlyLibrarySession: Sendable, Identifiable,
     public let storeOwnerID: UUID
     let issuer: UUID
     let epoch: UUID
-    fileprivate let access: ProtectedOfflineLibraryAccess
-    fileprivate init(issuer: UUID, epoch: UUID, storeOwnerID: UUID, access: ProtectedOfflineLibraryAccess) {
+    let access: ProtectedOfflineLibraryAccess
+    init(issuer: UUID, epoch: UUID, storeOwnerID: UUID, access: ProtectedOfflineLibraryAccess) {
         self.issuer = issuer; self.epoch = epoch; self.storeOwnerID = storeOwnerID; self.access = access
     }
 }
 
 extension ProtectedOfflineLibrarySnapshot {
-    fileprivate func restricted(to ids: Set<UUID>, artwork artIDs: Set<UUID>) throws -> Self {
+    fileprivate func restricted(to ids: Set<UUID>, artwork artIDs: Set<UUID>,
+                                unavailable: [UUID: ProtectedOfflineLibraryAvailability]) throws -> Self {
         let visible = members.filter { ids.contains($0.storedArtifact.artifactID) }
         guard !visible.isEmpty else { throw ProtectedOfflineError.noUsableMembers }
-        let refs = artwork.filter { artIDs.contains($0.id) && visible.contains(where: { $0.target.matches($1) }) }
+        let refs = artwork.filter { reference in
+            artIDs.contains(reference.id) && visible.contains { reference.target.matches($0) }
+        }
         func occurrences(_ rows: [ProtectedOfflineLibraryOccurrence]) throws -> [ProtectedOfflineLibraryOccurrence] {
             try rows.map { row in
                 guard let id = row.selectedArtifactID, !ids.contains(id) else { return row }
                 return try .init(id: row.id, ordinal: row.ordinal, selectedArtifactID: nil,
-                    capturedSourceIntent: row.capturedSourceIntent, availability: .unsealed)
+                    capturedSourceIntent: row.capturedSourceIntent, availability: unavailable[id] ?? .unsealed)
             }
         }
         let rows = try occurrences(queue.occurrences)
@@ -1450,7 +1619,9 @@ extension ProtectedOfflineLibrarySnapshot {
             let ready = rows.contains(where: { $0.availability == .ready })
             return try ProtectedOfflineLibraryCollection(id: collection.id, kind: collection.kind,
                 savedAtMillis: collection.savedAtMillis, title: ready ? collection.title : "",
-                origin: ready ? collection.origin : nil, target: ready ? collection.target : nil, occurrences: rows)
+                origin: ready ? collection.origin : nil, target: ready ? collection.target.flatMap { target in
+                    visible.contains(where: { target.matches($0) }) ? target : nil
+                } : nil, occurrences: rows)
         }
         func targets(_ rows: [ProtectedOfflineLibraryTargetRow]) throws -> [ProtectedOfflineLibraryTargetRow] {
             try rows.compactMap { row in
@@ -1460,9 +1631,452 @@ extension ProtectedOfflineLibrarySnapshot {
                     artworkID: row.artworkID.flatMap { id in refs.contains(where: { $0.id == id }) ? id : nil })
             }
         }
+        // One notice per loss category, with no hidden title, artwork or ID.
+        var notices = issues
+        var kinds = Set(issues.map(\.kind))
+        for member in members where notices.count < 4_096 {
+            guard let reason = unavailable[member.storedArtifact.artifactID],
+                  let kind = ProtectedOfflineLibraryIssueKind(rawValue: reason.rawValue),
+                  kinds.insert(kind).inserted else { continue }
+            notices.append(try .init(kind: kind))
+        }
+        if refs.count < artwork.count, notices.count < 4_096, kinds.insert(.artUnavailable).inserted {
+            notices.append(try .init(kind: .artUnavailable))
+        }
         return try .init(source: source, projectionID: projectionID, capturedAtMillis: capturedAtMillis,
             members: visible, albums: targets(albums), artists: targets(artists), artwork: refs,
-            collections: nextCollections, queue: nextQueue, issues: issues)
+            collections: nextCollections, queue: nextQueue, issues: notices)
     }
 }
 
+
+// MARK: - Authenticated, source-scoped listing
+
+private extension ProtectedOfflineLibraryHead {
+    init(snapshot: ProtectedOfflineLibrarySnapshot, data: Data) {
+        self.init(serverMachineID: snapshot.source.serverMachineID, libraryID: snapshot.source.libraryID,
+                  projectionID: snapshot.projectionID, frameVersion: 1, digest: ProtectedOfflineWire.digest(data),
+                  grantIDs: snapshot.members.map(\.grantID),
+                  artwork: snapshot.artwork.map { .init(id: $0.id, digest: $0.sha256, bytes: $0.bytes) })
+    }
+}
+
+private extension ProtectedOfflineLibraryFrame {
+    static func verified(_ bytes: Data, source: ProtectedOfflineLibraryLocator, anchor: ProtectedOfflineAnchor,
+                         key: ProtectedOfflineKey) throws -> Self {
+        guard let head = anchor.heads.first(where: { $0.matches(source) }),
+              anchor.version == 2, anchor.scope == ProtectedOfflineScope(source),
+              key.keyID == anchor.keyID, key.deviceID == anchor.deviceID,
+              bytes.count <= 1_048_576, ProtectedOfflineWire.digest(bytes) == head.digest else {
+            throw ProtectedOfflineError.invalidEnvelope
+        }
+        do {
+            let frame = try decode(bytes)
+            let claims = frame.claims
+            guard claims.keyID == key.keyID, claims.deviceID == key.deviceID,
+                  claims.generation == anchor.generation, claims.snapshot.source == source,
+                  ProtectedOfflineLibraryHead(snapshot: claims.snapshot, data: bytes) == head,
+                  HMAC<SHA256>.isValidAuthenticationCode(frame.authentication,
+                     authenticating: try ProtectedOfflineWire.encode(claims),
+                     using: SymmetricKey(data: key.bytes)) else { throw ProtectedOfflineError.invalidEnvelope }
+            return frame
+        } catch { throw ProtectedOfflineError.invalidEnvelope }
+    }
+}
+
+private extension ProtectedOfflineEnvelope {
+    func verifies(grant: ProtectedOfflineGrant, anchor: ProtectedOfflineAnchor,
+                  source: ProtectedOfflineLibraryLocator, key: ProtectedOfflineKey, at time: Int64) -> Bool {
+        let item = storedArtifact
+        guard grant.id == grantID, !grant.revoked, grant.expiresAt == claims.expiresAt,
+              time >= claims.issuedAt, time < claims.expiresAt,
+              claims.generation == anchor.generation, claims.keyID == key.keyID, claims.deviceID == key.deviceID,
+              item.recording.principal == source.principal, item.storeID == source.storeID,
+              item.recording.serverMachineID == source.serverMachineID, item.recording.libraryID == source.libraryID,
+              ProtectedOfflineWire.digest(data) == grant.digest,
+              let encoded = try? ProtectedOfflineWire.encode(claims) else { return false }
+        return HMAC<SHA256>.isValidAuthenticationCode(authentication, authenticating: encoded,
+                                                      using: SymmetricKey(data: key.bytes))
+    }
+}
+
+extension ProtectedOfflineVault {
+    /// Read only names from an independent anchor. No directory walk, bootstrap
+    /// restoration or user-visible metadata. A headless ledger is online-only.
+    func libraryInventory(_ source: ProtectedOfflineLibraryLocator, online: Bool) throws -> ProtectedOfflineLibraryInventory {
+        let scope = ProtectedOfflineScope(source)
+        return try state.withLock { _ in
+            let anchor = try backend.readAnchor(scope: scope)
+            try anchor?.validate()
+            if let anchor, anchor.scope != scope { throw ProtectedOfflineError.invalidBinding }
+            let head = anchor?.heads.first(where: { $0.matches(source) })
+            guard online || head != nil else { throw ProtectedOfflineError.unsealedListing }
+            let ids = online ? anchor?.grants.filter { !$0.revoked }.map(\.id) : head?.grantIDs
+            return .init(source: source, head: head, grantIDs: ids ?? [],
+                         projectionID: head?.projectionID, projectionDigest: head?.digest,
+                         artworkIDs: head?.artwork.map(\.id) ?? [])
+        }
+    }
+
+    /// Reuse exactly one presence read to authenticate the signed listing and
+    /// member grants. Only the returned immutable universe can be published.
+    func unlockLibrary(_ source: ProtectedOfflineLibraryLocator, projection: Data,
+                       grants: [UUID: ProtectedOfflineEnvelope]) async throws -> ProtectedOfflineLibraryAccess {
+        try Task.checkCancellation()
+        guard grants.count <= 1_024, projection.count <= 1_048_576 else { throw ProtectedOfflineError.capacity }
+        let scope = ProtectedOfflineScope(source), expected = epoch(ProtectedOfflineScope(source))
+        let read = try await backend.accessKey(scope: scope, create: false)
+        try Task.checkCancellation()
+        try read.key.validate()
+        guard !read.created else { throw ProtectedOfflineError.revoked }
+        let anchor = try state.withLock { state -> ProtectedOfflineAnchor in
+            guard state.epochs[scope] == expected, let value = try backend.readAnchor(scope: scope) else {
+                throw ProtectedOfflineError.sessionRetired
+            }
+            try value.validate()
+            return value
+        }
+        guard let head = anchor.heads.first(where: { $0.matches(source) }) else { throw ProtectedOfflineError.unsealedListing }
+        let frame = try ProtectedOfflineLibraryFrame.verified(projection, source: source, anchor: anchor, key: read.key)
+        let timestamp = try ProtectedOfflineWire.milliseconds(now())
+        guard timestamp >= anchor.highWater, timestamp >= frame.claims.snapshot.capturedAtMillis else {
+            throw ProtectedOfflineError.clockRollback
+        }
+        let ledger = Dictionary(uniqueKeysWithValues: anchor.grants.map { ($0.id, $0) })
+        var verified = [UUID: ProtectedOfflineEnvelope]()
+        for member in frame.claims.snapshot.members {
+            try Task.checkCancellation()
+            guard let grant = ledger[member.grantID], let envelope = grants[member.grantID],
+                  envelope.verifies(grant: grant, anchor: anchor, source: source, key: read.key, at: timestamp),
+                  envelope.storedArtifact == member.storedArtifact,
+                  envelope.claims.issuedAt == member.issuedAtMillis, grant.digest == member.grantFrameSHA256 else { continue }
+            verified[grant.id] = envelope
+        }
+        guard !verified.isEmpty else {
+            // Record an authenticated observation of expiry even when no
+            // track remains. A clock correction must not revive that listing.
+            if timestamp > anchor.highWater, frame.claims.snapshot.members.allSatisfy({ $0.expiresAtMillis <= timestamp }) {
+                try state.withLock { state in
+                    guard !Task.isCancelled, state.epochs[scope] == expected else {
+                        throw ProtectedOfflineError.sessionRetired
+                    }
+                    var observed = anchor
+                    observed.highWater = timestamp
+                    observed.revision = UUID()
+                    try backend.writeAnchor(observed, scope: scope, expectedRevision: anchor.revision)
+                }
+            }
+            throw ProtectedOfflineError.noUsableMembers
+        }
+        return .init(frame: frame, head: head, envelopes: verified, scopeEpoch: expected)
+    }
+
+    /// No key material is stored in an operation receipt, client or closure.
+    /// The Client must first validate the current opaque delivery and Home epoch.
+    func prepareLibrary(
+        issuer: UUID, completion: PlexVerifiedOriginalDownload, artifact: ProtectedOfflineStoredArtifact,
+        capture: ProtectedOfflineLibraryCapture, inventory: ProtectedOfflineLibraryInventory,
+        grants: [UUID: ProtectedOfflineEnvelope], prior: Data?, artwork: [ProtectedOfflineArtworkCandidate]
+    ) async throws -> ProtectedOfflineLibrarySealOperation {
+        let source = capture.source, scope = ProtectedOfflineScope(artifact)
+        guard source == inventory.source, scope == ProtectedOfflineScope(source),
+              artifact.recording == completion.recording,
+              artifact.content == completion.content, artifact.partID == completion.partID,
+              artifact.recording.serverMachineID == source.serverMachineID, artifact.recording.libraryID == source.libraryID,
+              capture.items.contains(where: { $0.artifact == artifact }) else { throw ProtectedOfflineError.invalidBinding }
+        guard grants.count <= 1_024, capture.items.count <= 1_024, artwork.count <= 64,
+              capture.artwork.count <= 64, capture.collections.count <= 256, capture.issues.count <= 4_096,
+              Set(capture.items.map { $0.artifact.artifactID }).count == capture.items.count,
+              Set(artwork.map(\.target)).count == artwork.count else { throw ProtectedOfflineError.capacity }
+        try Task.checkCancellation()
+        let expected = epoch(scope)
+        // A missing secret under an existing anchor is not a new installation.
+        // Never lose an established generation, ledger or tombstones during promotion.
+        let mayCreate = try state.withLock { state in
+            guard state.epochs[scope] == expected else { throw ProtectedOfflineError.sessionRetired }
+            return try backend.readAnchor(scope: scope) == nil
+        }
+        let read = try await backend.accessKey(scope: scope, create: mayCreate)
+        guard !read.created || mayCreate else { throw ProtectedOfflineError.revoked }
+        let prepared = try prepareGrant(artifact, scope: scope, expectedEpoch: expected, read: read)
+        var next = prepared.anchor
+        let time = next.highWater
+        let previous = next.heads.first(where: { $0.matches(source) })
+        // A different owner may publish while presence UI is open. Never
+        // install a listing captured before that publication over its head.
+        // Changes to a sibling library or clock alone need not cancel this one.
+        guard previous == inventory.head else { throw ProtectedOfflineError.concurrentChange }
+        let authenticated = prior.flatMap { try? ProtectedOfflineLibraryFrame.verified($0, source: source,
+                                                                                      anchor: next, key: read.key) }
+        let original = authenticated?.claims.snapshot
+        var issues = capture.issues
+        let members = try Self.chooseMembers(capture: capture, prepared: prepared, original: original,
+                                            grants: grants, key: read.key, issues: &issues)
+        let validIDs = Set(members.map { $0.storedArtifact.artifactID })
+        guard validIDs.contains(artifact.artifactID) else { throw ProtectedOfflineError.invalidBinding }
+        var refs = [ProtectedOfflineArtworkReference](), staged = [ProtectedOfflineLibraryOwnedArtwork]()
+        for ref in original?.artwork ?? [] where members.contains(where: { ref.target.matches($0) }) {
+            if artwork.contains(where: { $0.target == ref.target }) { continue }
+            if capture.artwork.contains(ref) { refs.append(ref) }
+            else { issues.append(try .init(kind: .artUnavailable)) }
+        }
+        for candidate in artwork {
+            try Task.checkCancellation()
+            guard members.contains(where: { candidate.target.matches($0) }) else { throw ProtectedOfflineError.invalidBinding }
+            guard !candidate.data.isEmpty, candidate.data.count <= 4_194_304 else { throw ProtectedOfflineError.capacity }
+            let ref = try ProtectedOfflineArtworkReference(id: UUID(), target: candidate.target,
+                bytes: Int64(candidate.data.count), sha256: ProtectedOfflineWire.digest(candidate.data),
+                mediaKind: candidate.mediaKind, provenance: candidate.provenance, capturedAtMillis: time)
+            refs.append(ref)
+            staged.append(.init(reference: ref, data: candidate.data))
+        }
+        refs.sort { $0.id.uuidString < $1.id.uuidString }
+        let snapshot = try Self.captureSnapshot(capture, members: members, refs: refs, issues: issues, at: time)
+        let claims = ProtectedOfflineLibraryClaims(domain: "protected-original-library-projection", version: 1,
+            keyID: next.keyID, deviceID: next.deviceID, generation: next.generation, snapshot: snapshot)
+        let tag = Data(HMAC<SHA256>.authenticationCode(for: try ProtectedOfflineWire.encode(claims),
+                                                       using: SymmetricKey(data: read.key.bytes)))
+        let frame = ProtectedOfflineLibraryFrame(version: 1, claims: claims, authentication: tag)
+        try frame.validate()
+        let bytes = try ProtectedOfflineWire.encode(frame)
+        guard bytes.count <= 1_048_576 else { throw ProtectedOfflineError.capacity }
+        let head = ProtectedOfflineLibraryHead(snapshot: snapshot, data: bytes)
+        next.version = 2
+        next.heads.removeAll { $0.matches(source) }
+        next.heads.append(head)
+        next.heads.sort { $0.sourceKey < $1.sourceKey }
+        try next.validate()
+        try Task.checkCancellation()
+        return .init(id: UUID(), source: source, storeOwnerID: capture.storeOwnerID, envelope: prepared.envelope,
+            projectionID: snapshot.projectionID, projectionData: bytes, newArtwork: staged, issuer: issuer,
+            completionID: completion.id, enrollmentID: completion.enrollmentID,
+            expectedRevision: prepared.expectedRevision, scopeEpoch: expected, priorHead: previous,
+            priorProjectionData: authenticated == nil ? nil : prior, nextAnchor: next, nextHead: head)
+    }
+}
+
+private extension ProtectedOfflineVault {
+    static func chooseMembers(capture: ProtectedOfflineLibraryCapture, prepared: ProtectedOfflinePrepared,
+        original: ProtectedOfflineLibrarySnapshot?, grants: [UUID: ProtectedOfflineEnvelope],
+        key: ProtectedOfflineKey, issues: inout [ProtectedOfflineLibraryIssue]) throws -> [ProtectedOfflineLibraryMember] {
+        let anchor = prepared.anchor, delivered = prepared.envelope
+        let previous = Dictionary(uniqueKeysWithValues: (original?.members ?? []).map { ($0.storedArtifact.artifactID, $0) })
+        var eligible = [UUID: [ProtectedOfflineEnvelope]]()
+        for grant in anchor.grants where !grant.revoked && grant.expiresAt > anchor.highWater {
+            guard let envelope = grants[grant.id],
+                  envelope.verifies(grant: grant, anchor: anchor, source: capture.source, key: key, at: anchor.highWater)
+            else { continue }
+            eligible[envelope.storedArtifact.artifactID, default: []].append(envelope)
+        }
+        var result = [ProtectedOfflineLibraryMember]()
+        for row in capture.items {
+            try Task.checkCancellation()
+            let id = row.artifact.artifactID
+            let chosen: ProtectedOfflineEnvelope
+            if row.artifact == delivered.storedArtifact {
+                chosen = delivered
+            } else {
+                let matches = (eligible[id] ?? []).filter { $0.storedArtifact == row.artifact }
+                if let prior = previous[id] {
+                    // No implicit rollover to an older, equal-looking receipt.
+                    guard prior.selectedPartPathSHA256 == row.selectedPartPathSHA256,
+                          let existing = matches.first(where: { $0.grantID == prior.grantID }) else {
+                        issues.append(try .init(kind: .unsealed))
+                        continue
+                    }
+                    chosen = existing
+                } else if matches.count == 1, let one = matches.first {
+                    chosen = one
+                } else {
+                    issues.append(try .init(kind: matches.isEmpty ? .unsealed : .ambiguousRepresentation))
+                    continue
+                }
+            }
+            result.append(try .init(grantID: chosen.grantID, storedArtifact: row.artifact,
+                grantFrameSHA256: ProtectedOfflineWire.digest(chosen.data),
+                issuedAtMillis: chosen.claims.issuedAt, expiresAtMillis: chosen.claims.expiresAt,
+                selectedPartPathSHA256: row.selectedPartPathSHA256, presentation: row.presentation, quality: row.quality))
+        }
+        return result.sorted { $0.grantID.uuidString < $1.grantID.uuidString }
+    }
+
+    static func captureSnapshot(_ capture: ProtectedOfflineLibraryCapture, members: [ProtectedOfflineLibraryMember],
+        refs: [ProtectedOfflineArtworkReference], issues: [ProtectedOfflineLibraryIssue],
+        at time: Int64) throws -> ProtectedOfflineLibrarySnapshot {
+        let source = capture.source
+        let visible = Set(members.map { $0.storedArtifact.artifactID })
+        var notices = issues
+        func rows(_ input: [ProtectedOfflineLibraryOccurrence]) throws -> [ProtectedOfflineLibraryOccurrence] {
+            try input.map { row in
+                guard let id = row.selectedArtifactID, !visible.contains(id) else { return row }
+                return try .init(id: row.id, ordinal: row.ordinal, capturedSourceIntent: row.capturedSourceIntent)
+            }
+        }
+        let queue = try ProtectedOfflineLibraryQueue(occurrences: rows(capture.queue.occurrences),
+            capturedCurrentOccurrenceID: capture.queue.capturedCurrentOccurrenceID,
+            capturedPositionSeconds: capture.queue.capturedPositionSeconds)
+        let collections = try capture.collections.map { item in
+            let filtered = try rows(item.occurrences)
+            let hasMember = filtered.contains { $0.availability == .ready }
+            return try ProtectedOfflineLibraryCollection(id: item.id, kind: item.kind,
+                savedAtMillis: item.savedAtMillis, title: hasMember ? item.title : "",
+                origin: hasMember ? item.origin : nil, target: hasMember ? item.target : nil, occurrences: filtered)
+        }
+        func targets(_ kind: ProtectedOfflineArtworkTargetKind) throws -> [ProtectedOfflineLibraryTargetRow] {
+            var groups = [String: [ProtectedOfflineLibraryMember]]()
+            for member in members {
+                let presentation = member.presentation
+                guard let id = kind == .artist ? presentation.artistID : presentation.albumID else { continue }
+                guard ProtectedOfflineLibrarySyntax.mediaID(id, source: source) else {
+                    throw ProtectedOfflineError.invalidBinding
+                }
+                groups[id.key, default: []].append(member)
+            }
+            return try groups.keys.sorted().compactMap { key -> ProtectedOfflineLibraryTargetRow? in
+                let group = groups[key] ?? []
+                let target = try ProtectedOfflineArtworkTarget(source: source, kind: kind, key: key)
+                let names = Set(group.map { kind == .artist ? $0.presentation.artist : $0.presentation.album })
+                guard names.count == 1, let label = names.first, !label.isEmpty else {
+                    notices.append(try .init(kind: .ambiguousMetadata))
+                    return nil
+                }
+                let ordered = group.sorted {
+                    let a = $0.presentation, b = $1.presentation
+                    if kind == .artist && a.album != b.album { return a.album < b.album }
+                    if a.discNumber != b.discNumber { return (a.discNumber ?? .max) < (b.discNumber ?? .max) }
+                    if a.trackNumber != b.trackNumber { return (a.trackNumber ?? .max) < (b.trackNumber ?? .max) }
+                    return $0.storedArtifact.recording.recordingKey < $1.storedArtifact.recording.recordingKey
+                }
+                return try .init(target: target, label: label, artifactIDs: ordered.map { $0.storedArtifact.artifactID },
+                                 artworkID: refs.first(where: { $0.target == target })?.id)
+            }
+        }
+        let albums = try targets(.album), artists = try targets(.artist)
+        return try .init(source: source, projectionID: UUID(), capturedAtMillis: time, members: members,
+                         albums: albums, artists: artists, artwork: refs,
+                         collections: collections, queue: queue, issues: notices)
+    }
+}
+
+extension ProtectedOfflineVault {
+    /// One CAS, with no retry or synthetic replacement of a missing key.
+    func activateLibrary(_ proposal: ProtectedOfflineLibrarySealOperation) throws {
+        let scope = ProtectedOfflineScope(proposal.source)
+        try state.withLock { state in
+            guard state.epochs[scope] == proposal.scopeEpoch else { throw ProtectedOfflineError.sessionRetired }
+            let existing = try backend.readAnchor(scope: scope)
+            try existing?.validate()
+            guard existing?.revision == proposal.expectedRevision else { throw ProtectedOfflineError.concurrentChange }
+            var next = proposal.nextAnchor
+            let time = try ProtectedOfflineWire.milliseconds(now())
+            guard time >= next.highWater else { throw ProtectedOfflineError.clockRollback }
+            guard time < proposal.envelope.claims.expiresAt else { throw ProtectedOfflineError.expired }
+            next.highWater = time
+            try next.validate()
+            try Task.checkCancellation()
+            try backend.writeAnchor(next, scope: scope, expectedRevision: proposal.expectedRevision)
+        }
+    }
+
+    /// The caller retains the unforgeable receipt even if a backend commits and
+    /// then signals an error. The next successful read must confirm ownership.
+    func confirmLibrary(_ proposal: ProtectedOfflineLibrarySealOperation) throws {
+        let scope = ProtectedOfflineScope(proposal.source)
+        try state.withLock { state in
+            guard state.epochs[scope] == proposal.scopeEpoch else { throw ProtectedOfflineError.sessionRetired }
+            let anchor = try currentAnchor(proposal.envelope)
+            guard anchor.heads.first(where: { $0.matches(proposal.source) }) == proposal.nextHead else {
+                throw ProtectedOfflineError.concurrentChange
+            }
+            let time = try ProtectedOfflineWire.milliseconds(now())
+            guard time >= anchor.highWater else { throw ProtectedOfflineError.clockRollback }
+            guard time < proposal.envelope.claims.expiresAt else { throw ProtectedOfflineError.expired }
+        }
+    }
+
+    /// Error recovery is bounded. Never reinstate an old whole anchor or delete
+    /// another operation's files. An ambiguous write keeps candidates in place.
+    func reconcileLibrary(_ receipt: ProtectedOfflineLibrarySealOperation, priorData: Data?) -> ProtectedOfflineLibraryReconciliation {
+        let scope = ProtectedOfflineScope(receipt.source)
+        return state.withLock { state in
+            let unresolved = ProtectedOfflineLibraryReconciliation(disposition: .unresolved, compensationFailed: true,
+                mayRemoveGrant: false, mayRemoveProjection: false, removableArtworkIDs: [])
+            func safeCleanup(_ current: ProtectedOfflineAnchor?, _ disposition: ProtectedOfflineLibrarySealDisposition,
+                             writeFailed: Bool = false) -> ProtectedOfflineLibraryReconciliation {
+                let heads = current?.heads ?? []
+                let referenced = Set(heads.flatMap { $0.artwork.map(\.id) })
+                let entry = current?.grants.first(where: { $0.id == receipt.envelope.grantID })
+                return .init(disposition: disposition, compensationFailed: writeFailed,
+                    mayRemoveGrant: entry?.revoked != false && !heads.contains { $0.grantIDs.contains(receipt.envelope.grantID) },
+                    mayRemoveProjection: !heads.contains { $0.projectionID == receipt.projectionID },
+                    removableArtworkIDs: Set(receipt.newArtwork.map { $0.reference.id }).subtracting(referenced))
+            }
+            func matches(_ anchor: ProtectedOfflineAnchor) -> Bool {
+                anchor.scope == scope && anchor.keyID == receipt.nextAnchor.keyID &&
+                anchor.deviceID == receipt.nextAnchor.deviceID && anchor.generation == receipt.nextAnchor.generation
+            }
+            do {
+                guard state.epochs[scope] == receipt.scopeEpoch else { return unresolved }
+                guard var current = try backend.readAnchor(scope: scope) else {
+                    return receipt.expectedRevision == nil ? safeCleanup(nil, .activationNotPublished) : unresolved
+                }
+                try current.validate()
+                guard matches(current) else { return unresolved }
+                let observed = current.heads.first(where: { $0.matches(receipt.source) })
+                let own = observed == receipt.nextHead
+                let prior = observed == receipt.priorHead
+                let index = current.grants.firstIndex { $0.id == receipt.envelope.grantID }
+                if let index {
+                    let entry = current.grants[index]
+                    guard entry.digest == ProtectedOfflineWire.digest(receipt.envelope.data),
+                          entry.expiresAt == receipt.envelope.claims.expiresAt else { return unresolved }
+                }
+                if !own, index.map({ current.grants[$0].revoked }) ?? true {
+                    return safeCleanup(current, prior ? .activationNotPublished : .foreignHeadPreserved)
+                }
+                guard let index else { return unresolved }
+                current.grants[index].revoked = true
+                let restore = receipt.priorProjectionData != nil && receipt.priorProjectionData == priorData
+                var disposition: ProtectedOfflineLibrarySealDisposition = .foreignHeadPreserved
+                if own {
+                    current.heads.removeAll { $0.matches(receipt.source) }
+                    if restore, let head = receipt.priorHead {
+                        current.heads.append(head)
+                        current.heads.sort { $0.sourceKey < $1.sourceKey }
+                        disposition = .compensatedPriorHead
+                    } else {
+                        disposition = .compensatedHeadRemoved
+                    }
+                }
+                let expectedHead = current.heads.first { $0.matches(receipt.source) }
+                let revision = current.revision
+                current.revision = UUID()
+                try current.validate()
+                var writeFailed = false
+                do { try backend.writeAnchor(current, scope: scope, expectedRevision: revision) }
+                catch { writeFailed = true }
+                guard let checked = try backend.readAnchor(scope: scope), matches(checked) else { return unresolved }
+                try checked.validate()
+                guard checked.highWater >= current.highWater,
+                      checked.heads.first(where: { $0.matches(receipt.source) }) == expectedHead,
+                      checked.grants.contains(where: { $0.id == receipt.envelope.grantID && $0.revoked &&
+                          $0.digest == current.grants[index].digest }) else { return unresolved }
+                return safeCleanup(checked, disposition, writeFailed: writeFailed)
+            } catch { return unresolved }
+        }
+    }
+}
+
+extension PlexDownloadedOnlyLibrarySession {
+    func publishVerifiedLibrary<Result: Sendable>(members: Set<UUID>, artwork: Set<UUID>,
+        _ publish: @Sendable (ProtectedOfflineLibrarySnapshot, UInt64) throws -> Result) throws -> Result {
+        try fence.publishLibrary(id, epoch: epoch) {
+            try vault.withCurrentLibraryAccess(access, members: members, artwork: artwork) { survivors, refs, reasons in
+                guard !survivors.isEmpty else { throw ProtectedOfflineError.noUsableMembers }
+                let membership = ProtectedOfflineLibraryMembership(memberIDs: survivors, artworkIDs: refs, unavailable: reasons)
+                let subset = try access.frame.claims.snapshot.restricted(to: survivors, artwork: refs, unavailable: reasons)
+                return (membership, try publish(subset, membership.revision))
+            }
+        }
+    }
+}

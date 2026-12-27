@@ -1,0 +1,32 @@
+<UserControl x:Class="RevAMPed.HomePinPrompt"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    FontFamily="{StaticResource TextFace}" Foreground="{DynamicResource Ink}">
+    <Border CornerRadius="22" Background="{DynamicResource RibbonColour}" Padding="12">
+        <Border Style="{StaticResource Surface}" Padding="18">
+            <StackPanel>
+                <TextBlock Text="Plex Home" FontSize="14" FontWeight="SemiBold"
+                           Foreground="{DynamicResource Muted}" TextWrapping="Wrap"/>
+                <TextBlock x:Name="Member" TextWrapping="Wrap" FontSize="24" Margin="0,5,0,12"
+                           FontFamily="{StaticResource DisplayFace}" FontWeight="Bold"
+                           AutomationProperties.HeadingLevel="Level2"/>
+                <TextBlock Text="Enter four digits from 0 to 9." TextWrapping="Wrap" FontSize="15"/>
+                <!-- A fifth character makes an overlong paste invalid instead
+                     of silently accepting its first four characters. -->
+                <PasswordBox x:Name="Entry" MaxLength="5" Margin="0,12,0,8" Padding="10,6"
+                             MaxWidth="230" HorizontalAlignment="Stretch" FontSize="24"
+                             HorizontalContentAlignment="Center" InputMethod.IsInputMethodEnabled="False"
+                             AutomationProperties.AutomationId="HomePin"
+                             AutomationProperties.Name="Plex Home PIN"
+                             AutomationProperties.HelpText="Enter exactly four digits from 0 to 9."/>
+                <TextBlock Text="RevAMPed checks this PIN online and doesn’t save it."
+                           TextWrapping="Wrap" FontSize="14" Foreground="{DynamicResource Muted}"/>
+                <WrapPanel Margin="0,12,0,0">
+                    <Button x:Name="Confirm" Content="Unlock" IsEnabled="False" IsDefault="True"
+                            Style="{StaticResource Primary}" AutomationProperties.AutomationId="UnlockHome"/>
+                    <Button Content="Cancel" IsCancel="True" Style="{StaticResource Action}"/>
+                </WrapPanel>
+            </StackPanel>
+        </Border>
+    </Border>
+</UserControl>

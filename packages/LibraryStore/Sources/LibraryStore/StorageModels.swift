@@ -14,6 +14,13 @@ public struct OfflineTrack: Codable, Hashable, Sendable, Identifiable {
     public let storedAudioQuality: AudioQuality
     public let addedAt: Date
     public var id: MediaID { track.id }
+    /// The retained copy preserves all source fields and alternatives. Its
+    /// selected part comes first. Measured length belongs only to this
+    /// read-only projection for lists, search and playback eligibility.
+    public var retainedEdition: Track? {
+        guard quality == .original else { return nil }
+        return track.retainedEdition(bytes: bytes)
+    }
 }
 
 /// Foreground transfer state; interrupted jobs require an explicit fresh retry.
@@ -243,15 +250,57 @@ struct CatalogSnapshot: Codable, Sendable {
     let tracks: [Track]
 }
 
+extension Track {
+    /// A retained copy must lead with the actual selection even when two
+    /// editions use the same part and byte count. Never reorder the catalogue.
+    func selectingOriginal(_ part: MediaPart) -> Track? {
+        guard let index = parts.firstIndex(where: {
+            $0 == part && $0.id.utf8.elementsEqual(part.id.utf8) && $0.path.utf8.elementsEqual(part.path.utf8)
+        }) else { return nil }
+        guard index > 0 else { return self }
+        var selected = self
+        let first = selected.parts.remove(at: index)
+        selected.parts.insert(first, at: 0)
+        return selected
+    }
+}
+
 struct ArtifactRecord: Codable, Sendable {
     let item: OfflineTrack
-    let filename: String
+    var filename: String
+    // A pooled copy keeps its own durable artifact ID, owners and lease pins.
+    var sharedAssetID: UUID? = nil
+    var fileID: UUID { sharedAssetID ?? item.artifactID }
     let sha256: String
     let sourcePartID: String
     let sourceSize: Int64?
     let sourcePath: String
     let verifiedModificationDate: Date?
     var retentionIDs: Set<String>
+
+    /// Earlier records could store the requested part later in the list.
+    /// Resolve that legacy selection from the saved facts alone. Never search
+    /// other editions for a match supplied by a new playback request.
+    var selectedOriginal: Track? {
+        func matches(_ part: MediaPart) -> Bool {
+            part.id.utf8.elementsEqual(sourcePartID.utf8)
+                && part.path.utf8.elementsEqual(sourcePath.utf8) && part.size == sourceSize
+        }
+        let track = item.track
+        if let first = track.parts.first, matches(first) { return track }
+        var other = track.parts.dropFirst().lazy.filter(matches).makeIterator()
+        guard let only = other.next(), other.next() == nil else { return nil }
+        return track.selectingOriginal(only)
+    }
+
+    /// Older records retain their exact on-disk metadata. Reads and later
+    /// compare-and-change operations use this same selected edition.
+    var selectedItem: OfflineTrack? {
+        guard let selected = selectedOriginal else { return nil }
+        return OfflineTrack(artifactID: item.artifactID, track: selected, bytes: item.bytes,
+                            quality: item.quality, storedAudioQuality: item.storedAudioQuality,
+                            addedAt: item.addedAt)
+    }
 }
 
 struct RemotePlaylistSnapshot: Codable, Sendable {
@@ -264,7 +313,10 @@ struct RemotePlaylistSnapshot: Codable, Sendable {
 struct DeviceOriginalRecord: Codable, Sendable {
     let artifactID: UUID
     let recordingID: LocalMusicID
-    let filename: String
+    var filename: String
+    // A pooled copy keeps its own durable artifact ID, owners and lease pins.
+    var sharedAssetID: UUID? = nil
+    var fileID: UUID { sharedAssetID ?? artifactID }
     let sha256: String
     let bytes: Int64
     let verifiedModificationDate: Date?
@@ -304,29 +356,39 @@ struct DeviceMusicLibraryState: Codable, Sendable {
     func validate() throws {
         guard Set(records.map(\.id)).count == records.count,
               records.allSatisfy({ $0.id.libraryID == id && $0.isValid }),
-              Set(originals.map(\.artifactID)).count == originals.count,
-              originals.allSatisfy({ original in
+              Set(originals.map(\.artifactID)).count == originals.count else { throw LibraryStoreError.invalidManifest }
+        // Reject duplicates before indexing. A keep-both library can contain many
+        // distinct logical records for the same file, including repeated queue entries.
+        let registered = Dictionary(uniqueKeysWithValues: records.map { ($0.id, $0) })
+        let retained = Dictionary(uniqueKeysWithValues: originals.filter(\.retained).map { ($0.artifactID, $0.recordingID) })
+        let queued = Set(queue.entries.map(\.track.id))
+        let byMediaID = Dictionary(uniqueKeysWithValues: records.compactMap {
+            queued.contains($0.id.mediaID) ? ($0.id.mediaID, $0.track) : nil
+        })
+        guard originals.allSatisfy({ original in
                   original.recordingID.libraryID == id && original.bytes > 0 && LocalMusicRecord.isSHA256(original.sha256) &&
                   original.filename == URL(fileURLWithPath: original.filename).lastPathComponent &&
                   !original.filename.contains("/") && !original.filename.contains("\\") && !original.filename.contains("..") &&
-                  original.filename.hasPrefix(original.artifactID.uuidString + ".") &&
-                  records.contains(where: { $0.id == original.recordingID }) &&
-                  (!original.retained || records.contains(where: { $0.id == original.recordingID && $0.artifactID == original.artifactID && $0.availability != .removed && $0.originalSHA256 == original.sha256 && $0.bytes == original.bytes }))
+                  original.filename.hasPrefix(original.fileID.uuidString + ".") &&
+                  registered[original.recordingID].map { record in
+                      !original.retained || (record.artifactID == original.artifactID && record.availability != .removed &&
+                          record.originalSHA256 == original.sha256 && record.bytes == original.bytes)
+                  } == true
               }),
-              records.allSatisfy({ record in record.availability == .removed || originals.contains(where: { $0.artifactID == record.artifactID && $0.retained }) }),
+              records.allSatisfy({ record in record.availability == .removed || retained[record.artifactID] == record.id }),
               Set(queue.entries.map(\.id)).count == queue.entries.count,
               queue.position.isFinite && queue.position >= 0,
               queue.currentID == nil || queue.entries.contains(where: { $0.id == queue.currentID }),
-              queue.entries.allSatisfy({ entry in records.contains(where: { $0.id.mediaID == entry.track.id && $0.track == entry.track }) }),
+              queue.entries.allSatisfy({ entry in entry.listeningReference == nil && byMediaID[entry.track.id] == entry.track }),
               batches.count <= 64, Set(batches.map(\.id)).count == batches.count,
               batches.filter({ $0.state == .running }).count <= 1,
               batches.allSatisfy({ batch in
-                  batch.libraryID == id && !batch.outcomes.isEmpty && batch.outcomes.count <= 256 &&
+                  batch.libraryID == id && !batch.outcomes.isEmpty && batch.outcomes.count <= LocalMusicImportPolicy.fileLimit &&
                   Set(batch.outcomes.map(\.id)).count == batch.outcomes.count &&
                   batch.outcomes.allSatisfy({ outcome in
                       outcome.displayFilename == URL(fileURLWithPath: outcome.displayFilename).lastPathComponent &&
                       outcome.displayFilename.utf8.count <= 65_536 &&
-                      (outcome.recordingID == nil || records.contains(where: { $0.id == outcome.recordingID })) &&
+                      (outcome.recordingID.map { registered[$0] != nil } ?? true) &&
                       (batch.state == .running || outcome.disposition != .queued) &&
                       (([.imported, .alreadyPresent].contains(outcome.disposition) && outcome.recordingID != nil && outcome.error == nil) ||
                        (outcome.disposition == .queued && outcome.recordingID == nil && outcome.error == nil) ||
@@ -390,6 +452,11 @@ struct DeviceMusicLibraryState: Codable, Sendable {
 
 struct StoreManifest: Codable, Sendable {
     var version = 1
+    // Older builds refuse v2 before decoding and therefore cannot collect a shared original.
+    var retainedAssetsVersion: Int?
+    // v3 protects personal lists from older builds that would discard them.
+    // It does not enable storage optimization automatically.
+    var listeningShelf: ListeningShelf?
     var catalogs: [String: CatalogSnapshot] = [:]
     var queues: [String: QueueSnapshot] = [:]
     var artifacts: [ArtifactRecord] = []
@@ -409,7 +476,7 @@ struct StoreManifest: Codable, Sendable {
     init() { }
 
     enum CodingKeys: String, CodingKey {
-        case version, catalogs, queues, artifacts, jobs, collections, playlists, outbox
+        case version, retainedAssetsVersion, listeningShelf, catalogs, queues, artifacts, jobs, collections, playlists, outbox
         case bookmarks, listeningEvents, smartCollections, remotePlaylists
         case playlistMutationDocuments, remotePlaylistMutations, deviceMusic, favourites
     }
@@ -418,9 +485,25 @@ struct StoreManifest: Codable, Sendable {
     init(from decoder: any Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         version = try values.decode(Int.self, forKey: .version)
-        guard version == 1 else { throw LibraryStoreError.unsupportedVersion }
+        guard (1...3).contains(version), (version == 3) == values.contains(.listeningShelf) else {
+            throw LibraryStoreError.unsupportedVersion
+        }
+        if version == 2 || values.contains(.retainedAssetsVersion) {
+            guard version >= 2, try values.decodeIfPresent(Int.self, forKey: .retainedAssetsVersion) == 1 else {
+                throw LibraryStoreError.unsupportedVersion
+            }
+            retainedAssetsVersion = 1
+        }
+        if version == 3 {
+            // Never overwrite a newer or unsupported shelf with an empty manifest.
+            do { listeningShelf = try values.decode(ListeningShelf.self, forKey: .listeningShelf) }
+            catch { throw LibraryStoreError.unsupportedVersion }
+        }
         catalogs = try values.decodeIfPresent([String: CatalogSnapshot].self, forKey: .catalogs) ?? [:]
         queues = try values.decodeIfPresent([String: QueueSnapshot].self, forKey: .queues) ?? [:]
+        guard queues.values.allSatisfy({ $0.entries.allSatisfy { $0.listeningReference == nil } }) else {
+            throw LibraryStoreError.invalidManifest
+        }
         artifacts = try values.decodeIfPresent([ArtifactRecord].self, forKey: .artifacts) ?? []
         jobs = try values.decodeIfPresent([DownloadJob].self, forKey: .jobs) ?? []
         collections = try values.decodeIfPresent([DownloadCollection].self, forKey: .collections) ?? []
@@ -437,6 +520,8 @@ struct StoreManifest: Codable, Sendable {
         try PlaylistMutationDocument.validate(documents: playlistMutationDocuments, records: remotePlaylistMutations)
         try jobs.forEach { try $0.validateCompletion() }
         try deviceMusic?.validate()
+        try validateRetainedAssets()
+        try validateListeningShelf()
         try favourites.validate(deviceLibraryID: deviceMusic?.id)
     }
 }

@@ -5,7 +5,7 @@
 These instructions apply to `apps/ios/` and its descendants.
 Follow the root `AGENTS.md` precedence and shared ownership rules; current user instructions take priority.
 Application implementation has started. Native source, fixture studies and provisional builds remain distinct from a production-qualified app. Resume from [the production polish handover](../../docs/PRODUCTION_POLISH_HANDOVER.md) and [active queue](../../docs/POLISH_WORK_QUEUE.md), preserving existing work.
-The executable implementation mandate is [`../../prompts/IOS_ORCHESTRATOR.md`](../../prompts/IOS_ORCHESTRATOR.md).
+Use [the iOS orchestrator prompt](../../prompts/IOS_ORCHESTRATOR.md) for product context. Follow the active queue for assignments and the [toolchain baseline](../../docs/TOOLCHAIN_BASELINE.md) for available cloud checks.
 Read [`skills.md`](skills.md) and the root architecture/design/acceptance/research documents before implementation.
 Read `docs/SETTINGS_AND_PLAYBACK_SPEC.md` for the shared playback, automatic-cache, and quality-settings contract.
 Read `docs/FEATURES_AND_OPTIONS.md` as the **required first-release feature contract** and satisfy its FE gates; the filename does not make the contents optional.
@@ -15,12 +15,12 @@ Read `docs/FEATURES_AND_OPTIONS.md` as the **required first-release feature cont
 - Native Swift/SwiftUI iPhone application with first-class adaptive iPad support.
 - Intended release target: **iOS 27.2**, with SDK/runtime claims verified from the active environment.
 - Prompt-pack baseline: Xcode **27.0 (27A5252f)**; 27.2 availability and qualification are not established.
-- Immediate iOS 27.0 simulator development is explicitly authorized through a named provisional configuration; final 27.2 qualification remains separate.
+- On an authorized Apple cloud host, use a named provisional configuration for 27.0 simulator checks. Keep final 27.2 qualification separate.
 - Select an exact simulator device/runtime UUID: two iOS 27.0 runtime builds were observed, so names alone are ambiguous.
 - Expressive, energetic, vivid artwork-led design with playful purposeful motion and **full Liquid Glass support**.
 - Intentional light, dark, and follow-system appearance; correct Reduce Motion/Transparency and contrast behavior.
 - **Offline downloads and CarPlay are both first-release requirements. Do not defer them silently.**
-- Stream directly from Plex and download into a dedicated, outstanding **Offline Library**; both listening paths are core functionality.
+- Support direct Plex playback and a dedicated **Offline Library**. Verify download rights independently of playback authorization.
 - Pursue widest practical non-DRM codec/container/use-case coverage beyond formats already present in the owner's library.
 - **True gapless and intelligent smart fades/crossfades are mandatory v1 features**, with Smart album preservation and user-controlled gapless/smart/manual overrides.
 - **Full 10-band EQ is mandatory v1**: preamp, factory/custom presets, per-output profiles, response curve, bypass, and headroom/clipping behavior as defined in the settings spec.
@@ -32,11 +32,11 @@ Read `docs/FEATURES_AND_OPTIONS.md` as the **required first-release feature cont
 
 ## Skills and tools
 
-- Run `python3 scripts/bootstrap_skills.py --check` from the repository root before starting relevant work.
-- Required skills live centrally in `.agents/skills/`; do not create divergent iOS copies.
+- Run `python3 -B scripts/bootstrap_skills.py --check-project` from the repository root.
+- The curated checkout includes five project skills in `.agents/skills/`. Use [the iOS routing guide](skills.md) to distinguish them from historical references.
 - Read the relevant skill and referenced topic material before code generation or review.
-- `swift-development` is mandatory for Swift work; its directory is `swift-best-practices`.
-- Glass work requires the custom-glass skill, `liquid-glass`, its availability firewall, and motion companions as applicable.
+- Check Swift 6 isolation and concurrency with the compiler. Use Apple documentation and verified SDK declarations for SwiftUI and glass availability.
+- Apply the project player and typography guidance to glass and motion work. Record native checks that still need an Apple host.
 - New SDK 27 APIs require exact reference and active-SDK verification; do not copy stale names blindly.
 - Discover Xcode/MCP/device tools before using them. A mentioned tool is not necessarily installed or connected.
 - Use appropriate available CLI alternatives, and record what cannot be validated rather than inventing tool success.
@@ -52,7 +52,7 @@ Read `docs/FEATURES_AND_OPTIONS.md` as the **required first-release feature cont
 - Use stable domain and playlist/queue occurrence IDs; never identify duplicate rows by track ID or array position.
 - Use appropriate actor isolation and structured concurrency; fix ownership instead of suppressing safety diagnostics.
 - Keep audio lifecycle independent of view lifecycle, scene replacement, and CarPlay connection changes.
-- Assign App Intents ownership under planned `apps/ios/Integrations/AppIntents/` and WidgetKit ownership under planned `apps/ios/Extensions/Widgets/`; the integration owner builds/embeds the `RevAMPedWidgets` extension target and necessary justified capability configuration.
+- Coordinate [App Intents](Integrations/AppIntents/) and [WidgetKit](Extensions/Widgets/) with the integration owner, who verifies extension embedding, registration and capabilities for `RevAMPedWidgets`.
 - Require actual registered Siri/Shortcuts actions and installed widget configuration/actions, using minimal account-safe snapshots and supported command routing—not unbuilt files, previews, or another audio engine.
 - Keep high-frequency playhead observation local; do not invalidate the entire library every tick.
 
@@ -87,8 +87,8 @@ Read `docs/FEATURES_AND_OPTIONS.md` as the **required first-release feature cont
 - Restore output profiles using verified route identity with a safe fallback, preserve custom presets, support accessible controls, and never call active processed output bit-perfect.
 - Use the current library to prioritize, not cap, codec coverage. Include justified uncommon non-DRM formats and broad streaming/offline/seek/gapless use cases in the qualification matrix.
 - Bridge proven C/C++ decoder/demuxer libraries through focused Swift wrappers where needed; do not rewrite codec algorithms or claim universal support without tests.
-- Read `docs/CODEC_DEPENDENCY_AUDIT.md`; download verified official codec sources where justified, preserve licenses, and build/test complete playback paths.
-- Use public specifications, suitable open-source references, and authorized black-box observation for necessary interoperability research.
+- Read `docs/CODEC_DEPENDENCY_AUDIT.md`. Evaluate only approved, pinned dependencies, preserve licenses and test complete playback paths.
+- Use public specifications and permitted open-source references. Use synthetic fixtures for cloud interoperability checks.
 - Never assume Plexamp's private implementation is open-source or needs to be reproduced.
 - Spike current official Plex authentication documentation behind a versioned auth boundary; do not freeze a legacy-only flow.
 - Separate original source, selected stream, decoded format, processing, and output-route evidence.
@@ -109,6 +109,7 @@ Read `docs/FEATURES_AND_OPTIONS.md` as the **required first-release feature cont
 
 ## Privacy and delivery
 
+- Keep the current work cloud-only. Use synthetic metadata and non-musical audio fixtures. Do not sign in, contact a personal library, use private media or publish changes.
 - Store Plex tokens in Keychain, never in source, logs, URLs shared externally, fixtures, or screenshots.
 - Keep account/server identities separate and credentials confined to verified authorized origins.
 - No global TLS/ATS bypass, unsupported media access, unlicensed asset scraping, or automatic external telemetry.

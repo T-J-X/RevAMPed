@@ -1,7 +1,11 @@
-import AVFoundation
 import Foundation
 import RevAMPedDomain
+#if canImport(AVFoundation)
+import AVFoundation
 import UniformTypeIdentifiers
+#else
+import FoundationNetworking
+#endif
 
 /// Rejects redirects before URLSession can forward any authorization header.
 private final class RejectMediaRedirects: NSObject, URLSessionTaskDelegate, Sendable {
@@ -32,6 +36,21 @@ struct MediaRangeResponse: Sendable {
     let entityTag: String?
     let mimeType: String?
     let data: Data
+    var contentEncoding: String? = nil
+}
+
+/// The all-to-end form has no finite requested end. AVFoundation can supply a
+/// sentinel length, so never add it to an offset before checking the request kind.
+enum MediaRequestWindow {
+    static func upperBound(offset: Int64, requestedLength: Int64, allToEnd: Bool, knownLength: Int64?) throws -> Int64 {
+        guard offset >= 0, knownLength.map({ $0 > 0 && offset <= $0 }) ?? true else {
+            throw MusicError.invalidResponse
+        }
+        if allToEnd { return knownLength ?? Int64.max }
+        let sum = offset.addingReportingOverflow(requestedLength)
+        guard requestedLength > 0, !sum.overflow else { throw MusicError.invalidResponse }
+        return min(sum.partialValue, knownLength ?? Int64.max)
+    }
 }
 
 /// An admitted range, delivered synchronously with the representation-state update.
@@ -51,11 +70,16 @@ typealias MediaRangeTransport = @Sendable (URLRequest, Int64) async throws -> Me
 
 /// A bounded progressive byte source; credentials exist only in its ephemeral session.
 @MainActor
-final class AuthorizedMediaLoader: NSObject, @preconcurrency AVAssetResourceLoaderDelegate, PlaybackSourceByteBorrower {
+final class AuthorizedMediaLoader: NSObject, PlaybackSourceByteBorrower {
     private let authorization: AuthorizedRequest
     private let session: URLSession
     private let assetURL: URL
     private let transport: MediaRangeTransport?
+    // A fresh authorization creates a fresh loader. After a definitive denial
+    // neither an already pending response nor a later request can revive it.
+    private var authorizationFailure: MusicError?
+    enum ValidatorPolicy { case requireStrong, reportUnverified }
+    private let validatorPolicy: ValidatorPolicy
     private var tasks: [ObjectIdentifier: Task<Void, Never>] = [:]
     private var knownLength: Int64?
     private var pinnedValidator: String?
@@ -72,10 +96,12 @@ final class AuthorizedMediaLoader: NSObject, @preconcurrency AVAssetResourceLoad
     }
 
     /// The finite test seam cannot replace URL safety, request construction or range admission.
-    init(authorization: AuthorizedRequest, transport: MediaRangeTransport?) throws {
-        guard Self.isSafe(authorization.url) else { throw MusicError.unsafeURL }
+    init(authorization: AuthorizedRequest, transport: MediaRangeTransport?,
+         validatorPolicy: ValidatorPolicy = .requireStrong) throws {
+        guard authorization.purpose == .read, Self.isSafe(authorization.url) else { throw MusicError.unsafeURL }
         self.authorization = authorization
         self.transport = transport
+        self.validatorPolicy = validatorPolicy
         let configuration = URLSessionConfiguration.ephemeral
         configuration.urlCache = nil
         configuration.httpCookieStorage = nil
@@ -89,11 +115,13 @@ final class AuthorizedMediaLoader: NSObject, @preconcurrency AVAssetResourceLoad
         assetURL = URL(string: "revamped-media://asset/\(UUID().uuidString)")!
         super.init()
     }
+    #if canImport(AVFoundation)
     func makeAsset() -> AVURLAsset {
         let asset = AVURLAsset(url: assetURL)
         asset.resourceLoader.setDelegate(self, queue: .main)
         return asset
     }
+    #endif
     func cancel() {
         isRetired = true
         tasks.values.forEach { $0.cancel() }; tasks.removeAll()
@@ -134,34 +162,11 @@ final class AuthorizedMediaLoader: NSObject, @preconcurrency AVAssetResourceLoad
         let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
         return !items.contains { ["x-plex-token", "token", "access_token", "authorization"].contains($0.name.lowercased()) }
     }
-    func resourceLoader(_ resourceLoader: AVAssetResourceLoader, shouldWaitForLoadingOfRequestedResource request: AVAssetResourceLoadingRequest) -> Bool {
-        guard !isRetired, !request.isCancelled, request.request.url == assetURL else { return false }
-        let id = ObjectIdentifier(request)
-        guard tasks[id] == nil else { return true }
-        guard tasks.count < 4 else { request.finishLoading(with: MusicError.serverUnavailable); return true }
-        tasks[id] = Task { [weak self] in
-            guard let self else { return }
-            defer { tasks.removeValue(forKey: id) }
-            do {
-                try await fill(request)
-                if mayComplete(request, id: id) { request.finishLoading() }
-            } catch {
-                if mayComplete(request, id: id) { request.finishLoading(with: error is CancellationError ? MusicError.cancelled : (error as? MusicError ?? MusicError.serverUnavailable)) }
-            }
-        }
-        return true
-    }
-    func resourceLoader(_ resourceLoader: AVAssetResourceLoader, didCancel request: AVAssetResourceLoadingRequest) {
-        tasks.removeValue(forKey: ObjectIdentifier(request))?.cancel()
-    }
-
-    private func mayComplete(_ request: AVAssetResourceLoadingRequest, id: ObjectIdentifier) -> Bool {
-        !isRetired && !Task.isCancelled && !request.isCancelled && tasks[id] != nil
-    }
-
     private func checkAdmission(_ requestIsCancelled: @MainActor () -> Bool) throws {
         try Task.checkCancellation()
         guard !isRetired, !requestIsCancelled() else { throw CancellationError() }
+        if let authorizationFailure { throw authorizationFailure }
+        guard authorization.isCurrent else { throw CancellationError() }
     }
 
     /// The actual fill path and finite fixtures share this complete request/admission/delivery operation.
@@ -188,15 +193,30 @@ final class AuthorizedMediaLoader: NSObject, @preconcurrency AVAssetResourceLoad
                 response = try await Self.fetch(session: session, request: request, offset: offset, count: count)
             }
         } catch {
+            if let denial = error as? MusicError, denial == .authenticationRequired || denial == .forbidden {
+                // URLSession can report a denial before reading the body.
+                // A simultaneous cancellation must not keep that grant alive.
+                if authorization.observeResponse(status: denial == .authenticationRequired ? 401 : 403) {
+                    authorizationFailure = denial
+                }
+            }
             try checkAdmission(requestIsCancelled)
             throw error
+        }
+        if authorization.observeResponse(status: response.statusCode), let denial = Self.denial(response.statusCode) {
+            authorizationFailure = denial
         }
         try checkAdmission(requestIsCancelled)
         let range = try Self.validatedRange(statusCode: response.statusCode,
                                            contentRange: response.contentRange, offset: offset, count: count)
-        guard response.data.count == Int(range.end - range.start + 1) else { throw MusicError.invalidResponse }
+        guard Self.isIdentity(response.contentEncoding),
+              response.data.count == Int(range.end - range.start + 1) else { throw MusicError.invalidResponse }
         if let knownLength, knownLength != range.total { throw MusicError.invalidResponse }
         let entityTag = try Self.parseEntityTag(response.entityTag)
+        // Real playback cannot splice independently fetched ranges without
+        // version continuity. The compatibility policy still reports earlier
+        // unverified coverage accurately and is never selected by the player.
+        guard validatorPolicy == .reportUnverified || entityTag.isStrong else { throw MusicError.invalidResponse }
         if let pinnedValidator {
             guard case .strong(let value) = entityTag, value.utf8.elementsEqual(pinnedValidator.utf8) else { throw MusicError.invalidResponse }
         }
@@ -208,37 +228,6 @@ final class AuthorizedMediaLoader: NSObject, @preconcurrency AVAssetResourceLoad
         hasUnverifiedCoverage = unverified
         hasAdmittedRange = true
         deliver(.init(range: range, mimeType: response.mimeType, data: response.data))
-    }
-
-    private func fill(_ request: AVAssetResourceLoadingRequest) async throws {
-        try checkAdmission { request.isCancelled }
-        activeOperations += 1
-        defer { finishOperation() }
-        let dataRequest = request.dataRequest
-        var offset = dataRequest.map { max($0.requestedOffset, $0.currentOffset) } ?? 0
-        guard offset >= 0, (dataRequest?.requestedOffset ?? 0) >= 0 else { throw MusicError.invalidResponse }
-        let requested = Int64(dataRequest?.requestedLength ?? 2)
-        let (requestedEnd, overflow) = (dataRequest?.requestedOffset ?? 0).addingReportingOverflow(requested)
-        guard !overflow, requested > 0 else { throw MusicError.invalidResponse }
-        var end = dataRequest?.requestsAllDataToEndOfResource == true ? Int64.max : requestedEnd
-        if let knownLength { end = min(end, knownLength) }
-        repeat {
-            try checkAdmission { request.isCancelled }
-            let count = min(Self.chunkBytes, end - offset)
-            guard count > 0 else { break }
-            try await readRange(offset: offset, count: count, requestIsCancelled: { request.isCancelled }) { reply in
-                if let information = request.contentInformationRequest {
-                    information.contentLength = reply.range.total
-                    information.isByteRangeAccessSupported = true
-                    information.contentType = reply.mimeType.flatMap { UTType(mimeType: $0)?.identifier }
-                        ?? UTType(filenameExtension: authorization.url.pathExtension)?.identifier
-                        ?? UTType.data.identifier
-                }
-                dataRequest?.respond(with: reply.data)
-                offset += Int64(reply.data.count)
-                end = min(end, reply.range.total)
-            }
-        } while dataRequest != nil && offset < end
     }
 
     private enum EntityTag {
@@ -259,19 +248,37 @@ final class AuthorizedMediaLoader: NSObject, @preconcurrency AVAssetResourceLoad
         return isWeak ? .weak : .strong(value)
     }
 
+    nonisolated private static func denial(_ status: Int) -> MusicError? {
+        switch status {
+        case 401, 498: .authenticationRequired
+        case 403: .forbidden
+        default: nil
+        }
+    }
+
+    nonisolated private static func isIdentity(_ value: String?) -> Bool {
+        value.map { $0.trimmingCharacters(in: .whitespaces).lowercased() == "identity" } ?? true
+    }
+
     nonisolated private static func validatedRange(statusCode: Int, contentRange: String?, offset: Int64, count: Int64) throws -> MediaRange {
-        guard statusCode != 401 else { throw MusicError.authenticationRequired }
-        guard statusCode != 403 else { throw MusicError.forbidden }
+        if let denied = denial(statusCode) { throw denied }
         guard statusCode == 206, let contentRange, let range = MediaRange(contentRange),
               range.start == offset, range.end - range.start + 1 <= count else { throw MusicError.invalidResponse }
         return range
     }
 
     @concurrent private static func fetch(session: URLSession, request: URLRequest, offset: Int64, count: Int64) async throws -> MediaRangeResponse {
+        #if canImport(FoundationNetworking)
+        // Never issue a live range request in portable checks. Fixtures inject
+        // a bounded reply after the same URL, cancellation and request checks.
+        throw URLError(.unsupportedURL)
+        #else
         let (bytes, response) = try await session.bytes(for: request)
-        guard let http = response as? HTTPURLResponse else { throw MusicError.invalidResponse }
+        defer { bytes.task.cancel() }
+        guard let http = response as? HTTPURLResponse, http.url == request.url else { throw MusicError.invalidResponse }
         let rangeValue = http.value(forHTTPHeaderField: "Content-Range")
         let range = try validatedRange(statusCode: http.statusCode, contentRange: rangeValue, offset: offset, count: count)
+        guard isIdentity(http.value(forHTTPHeaderField: "Content-Encoding")) else { throw MusicError.invalidResponse }
         let expected = Int(range.end - range.start + 1)
         var data = Data(); data.reserveCapacity(expected)
         for try await byte in bytes {
@@ -282,5 +289,65 @@ final class AuthorizedMediaLoader: NSObject, @preconcurrency AVAssetResourceLoad
         guard data.count == expected else { throw MusicError.invalidResponse }
         return .init(statusCode: http.statusCode, contentRange: rangeValue,
                      entityTag: http.value(forHTTPHeaderField: "ETag"), mimeType: response.mimeType, data: data)
+        #endif
     }
 }
+
+#if canImport(AVFoundation)
+extension AuthorizedMediaLoader: @preconcurrency AVAssetResourceLoaderDelegate {
+    func resourceLoader(_ resourceLoader: AVAssetResourceLoader, shouldWaitForLoadingOfRequestedResource request: AVAssetResourceLoadingRequest) -> Bool {
+        guard !isRetired, !request.isCancelled, request.request.url == assetURL else { return false }
+        let id = ObjectIdentifier(request)
+        guard tasks[id] == nil else { return true }
+        guard tasks.count < 4 else { request.finishLoading(with: MusicError.serverUnavailable); return true }
+        tasks[id] = Task { [weak self] in
+            guard let self else { return }
+            defer { tasks.removeValue(forKey: id) }
+            do {
+                try await fill(request)
+                if mayComplete(request, id: id) { request.finishLoading() }
+            } catch {
+                if mayComplete(request, id: id) { request.finishLoading(with: error is CancellationError ? MusicError.cancelled : (error as? MusicError ?? MusicError.serverUnavailable)) }
+            }
+        }
+        return true
+    }
+    func resourceLoader(_ resourceLoader: AVAssetResourceLoader, didCancel request: AVAssetResourceLoadingRequest) {
+        tasks.removeValue(forKey: ObjectIdentifier(request))?.cancel()
+    }
+
+    private func mayComplete(_ request: AVAssetResourceLoadingRequest, id: ObjectIdentifier) -> Bool {
+        !isRetired && !Task.isCancelled && !request.isCancelled && tasks[id] != nil
+    }
+
+    private func fill(_ request: AVAssetResourceLoadingRequest) async throws {
+        try checkAdmission { request.isCancelled }
+        activeOperations += 1
+        defer { finishOperation() }
+        let dataRequest = request.dataRequest
+        var offset = dataRequest.map { max($0.requestedOffset, $0.currentOffset) } ?? 0
+        guard offset >= 0, (dataRequest?.requestedOffset ?? 0) >= 0 else { throw MusicError.invalidResponse }
+        var end = try MediaRequestWindow.upperBound(offset: dataRequest?.requestedOffset ?? 0,
+            requestedLength: Int64(dataRequest?.requestedLength ?? 2),
+            allToEnd: dataRequest?.requestsAllDataToEndOfResource == true, knownLength: knownLength)
+        guard offset <= end else { throw MusicError.invalidResponse }
+        repeat {
+            try checkAdmission { request.isCancelled }
+            let count = min(Self.chunkBytes, end - offset)
+            guard count > 0 else { break }
+            try await readRange(offset: offset, count: count, requestIsCancelled: { request.isCancelled }) { reply in
+                if let information = request.contentInformationRequest {
+                    information.contentLength = reply.range.total
+                    information.isByteRangeAccessSupported = true
+                    information.contentType = reply.mimeType.flatMap { UTType(mimeType: $0)?.identifier }
+                        ?? UTType(filenameExtension: authorization.url.pathExtension)?.identifier
+                        ?? UTType.data.identifier
+                }
+                dataRequest?.respond(with: reply.data)
+                offset += Int64(reply.data.count)
+                end = min(end, reply.range.total)
+            }
+        } while dataRequest != nil && offset < end
+    }
+}
+#endif

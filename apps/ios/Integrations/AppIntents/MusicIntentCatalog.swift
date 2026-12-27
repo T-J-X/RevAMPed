@@ -1,12 +1,18 @@
+#if canImport(AppIntents)
 import AppIntents
+#endif
 import Foundation
 import PlaybackKit
 import RevAMPedDomain
 import Synchronization
 
-enum MusicIntentError: Error, CustomLocalizedStringResourceConvertible {
+enum MusicIntentError: Error {
     case chooseDeviceLibrary, contextChanged, contentUnavailable, emptySelection, equalizerNotReady, playbackUnavailable
 
+}
+
+#if canImport(AppIntents)
+extension MusicIntentError: CustomLocalizedStringResourceConvertible {
     var localizedStringResource: LocalizedStringResource {
         switch self {
         case .chooseDeviceLibrary: "Choose On This Device and add music in RevAMPed before using this action."
@@ -18,6 +24,7 @@ enum MusicIntentError: Error, CustomLocalizedStringResourceConvertible {
         }
     }
 }
+#endif
 
 /// An ephemeral projection of the actual selected registry, never another library authority.
 struct MusicIntentCatalog: Sendable {
@@ -200,12 +207,13 @@ struct MusicCommandContext: Equatable, Sendable {
 enum MusicUserCommand: Equatable, Sendable {
     case play(trackIDs: [MediaID], startingAtIndex: Int)
     case namedTrack(String), namedAlbum(String), namedPlaylist(String)
+    case personalPlaylist(UUID)
     case toggle, pause, resume, stop, next, previous, seek(Double)
     case select(UUID), remove(Set<UUID>), move(UUID, before: UUID?), undo
     case append(trackIDs: [MediaID], playNext: Bool), shuffle(Bool), repeatMode(RepeatMode), equalizerEnabled(Bool)
 }
 
-/// The remote adapter will adopt this compiled vocabulary under its separate Phase B lease.
+/// The native remote controls and the app share command admission.
 enum SystemPlaybackUserCommand: Equatable, Sendable {
     case play, pause, toggle, stop, next, previous, seek(Double)
 }
@@ -216,8 +224,14 @@ struct MusicUserCommandClaim: Equatable, Sendable {
     let context: MusicCommandContext
     let command: MusicUserCommand
     let queueEntries: [QueueEntry]
+    let queueRevisionID: UUID
     let currentID: UUID?
     let isShuffled: Bool
+
+    func matchesQueue(revision: UUID, entries: [QueueEntry], currentID: UUID?, isShuffled: Bool) -> Bool {
+        queueRevisionID == revision && self.currentID == currentID &&
+            self.isShuffled == isShuffled && queueEntries == entries
+    }
 }
 
 /// Pure bookkeeping used by the one real model. Eligibility remains the model's authority.
@@ -226,11 +240,12 @@ struct MusicIntentCommandFence: Sendable {
     private var dispatchedID: UUID?
 
     mutating func admit(_ command: MusicUserCommand, context: MusicCommandContext,
-                        snapshot: QueueSnapshot, isShuffled: Bool,
+                        snapshot: QueueSnapshot, queueRevisionID: UUID, isShuffled: Bool,
                         eligible: Bool) -> MusicUserCommandClaim? {
         guard eligible else { return nil }
         let claim = MusicUserCommandClaim(id: UUID(), context: context, command: command,
-            queueEntries: snapshot.entries, currentID: snapshot.currentID, isShuffled: isShuffled)
+            queueEntries: snapshot.entries, queueRevisionID: queueRevisionID,
+            currentID: snapshot.currentID, isShuffled: isShuffled)
         current = claim
         dispatchedID = nil
         return claim

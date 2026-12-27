@@ -1,6 +1,7 @@
 import AppKit
 import AppIntents
 import DesignSystem
+import LibraryStore
 import SwiftUI
 
 /// All windows observe this app-owned model; a window never constructs a player.
@@ -18,6 +19,7 @@ struct RevAMPedMacApp: App {
         let iconController = MacAppIconController(defaults: .standard, native: .live())
         appIconController = iconController
         appDelegate.appIconController = iconController
+        appDelegate.listeningHistory = appModel.listeningHistory
         AppDependencyManager.shared.add(dependency: appModel)
         appDelegate.shortcutCatalogObserver = MacShortcutCatalogObserver(model: appModel) {
             MacPlaybackShortcuts.updateAppShortcutParameters()
@@ -36,7 +38,7 @@ struct RevAMPedMacApp: App {
         WindowGroup("RevAMPed", id: "library") {
             MacLibraryView(model: model, showMusicImport: { openWindow(id: "music-import") })
                 .id(model.libraryPresentationID)
-                .modifier(MacPlexProfilePresenter(model: model))
+                .task { await model.start() }
                 .environment(\.prismPalette, model.selectedPalette)
                 .preferredColorScheme(colorScheme)
         }
@@ -46,7 +48,7 @@ struct RevAMPedMacApp: App {
         Window("Now Playing", id: "now-playing") {
             MacNowPlayingView(model: model)
                 .id(model.libraryPresentationID)
-                .modifier(MacPlexProfilePresenter(model: model))
+                .task { await model.start() }
                 .environment(\.prismPalette, model.selectedPalette)
                 .preferredColorScheme(colorScheme)
         }
@@ -67,7 +69,7 @@ struct RevAMPedMacApp: App {
         Window("Mini Player", id: "mini-player") {
             MacMiniPlayer(model: model)
                 .id(model.libraryPresentationID)
-                .modifier(MacPlexProfilePresenter(model: model))
+                .task { await model.start() }
                 .environment(\.prismPalette, model.selectedPalette)
                 .preferredColorScheme(colorScheme)
         }
@@ -77,7 +79,7 @@ struct RevAMPedMacApp: App {
         Window("Equalizer", id: "equalizer") {
             MacEqualizerView(model: model)
                 .id(model.libraryPresentationID)
-                .modifier(MacPlexProfilePresenter(model: model))
+                .task { await model.start() }
                 .environment(\.prismPalette, model.selectedPalette)
                 .preferredColorScheme(colorScheme)
         }
@@ -86,7 +88,7 @@ struct RevAMPedMacApp: App {
         Window("Command Search", id: "command-search") {
             MacCommandSearchView(model: model)
                 .id(model.libraryPresentationID)
-                .modifier(MacPlexProfilePresenter(model: model))
+                .task { await model.start() }
                 .environment(\.prismPalette, model.selectedPalette)
                 .preferredColorScheme(colorScheme)
         }
@@ -94,7 +96,8 @@ struct RevAMPedMacApp: App {
 
         Window("Visualizer", id: "visualizer") {
             MacVisualizerView(model: model)
-                .modifier(MacPlexProfilePresenter(model: model))
+                .id(model.libraryPresentationID)
+                .task { await model.start() }
                 .environment(\.prismPalette, model.selectedPalette)
                 .preferredColorScheme(colorScheme)
         }
@@ -102,21 +105,10 @@ struct RevAMPedMacApp: App {
         .defaultLaunchBehavior(.suppressed)
         .restorationBehavior(.disabled)
 
-        Window("Plex Profile", id: "plex-profile") {
-            MacPlexProfileFlow(model: model)
-                .environment(\.prismPalette, model.selectedPalette)
-                .preferredColorScheme(colorScheme)
-        }
-        .defaultSize(width: 560, height: 560)
-        .windowResizability(.contentSize)
-        .defaultLaunchBehavior(.suppressed)
-        .restorationBehavior(.disabled)
-
         Settings {
             MacSettingsView(model: model)
                 .environment(appIconController)
-                .id(model.libraryPresentationID)
-                .modifier(MacPlexProfilePresenter(model: model))
+                .task { await model.start() }
                 .environment(\.prismPalette, model.selectedPalette)
                 .preferredColorScheme(colorScheme)
         }
@@ -126,6 +118,7 @@ struct RevAMPedMacApp: App {
 /// Closing a window keeps the listening session alive; Quit ends playback.
 @MainActor
 final class MacApplicationDelegate: NSObject, NSApplicationDelegate {
+    weak var listeningHistory: PrivateListeningHistory?
     var appIconController: MacAppIconController?
     var shortcutCatalogObserver: MacShortcutCatalogObserver?
 
@@ -134,7 +127,13 @@ final class MacApplicationDelegate: NSObject, NSApplicationDelegate {
         shortcutCatalogObserver?.start()
     }
 
+    // One app-wide refresh. Opening another player or Settings window is not a new session.
+    func applicationDidBecomeActive(_ notification: Notification) {
+        listeningHistory?.refreshOnForeground()
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
+        listeningHistory = nil
         shortcutCatalogObserver?.stop()
         shortcutCatalogObserver = nil
     }
@@ -153,10 +152,10 @@ struct MacPlaybackCommands: Commands {
                 .disabled(model.isDemo || (selection?.count ?? 0) == 0)
             Button("Play Selection Next") { selection?.playNext() }
                 .keyboardShortcut(.return, modifiers: [.command, .shift])
-                .disabled(model.isDemo || (selection?.count ?? 0) == 0)
+                .disabled(model.isDemo || selection?.canAppend != true)
             Button("Add Selection to Queue") { selection?.enqueue() }
                 .keyboardShortcut(.return, modifiers: [.command, .option])
-                .disabled(model.isDemo || (selection?.count ?? 0) == 0)
+                .disabled(model.isDemo || selection?.canAppend != true)
             Divider()
             MacCommandMenuButton(command: .nowPlaying, model: model)
                 .keyboardShortcut("l", modifiers: [.command, .option])
@@ -183,7 +182,9 @@ struct MacPlaybackCommands: Commands {
                 .keyboardShortcut("k", modifiers: [.command])
             MacCommandMenuButton(command: .refresh, model: model)
                 .keyboardShortcut("r", modifiers: [.command])
-            MacCommandMenuButton(command: .profile, model: model)
+        }
+        CommandGroup(after: .appSettings) {
+            MacCommandMenuButton(command: .connectedServices, model: model)
         }
     }
 }

@@ -71,7 +71,7 @@ private final class PlaylistWriter: Sendable {
     }
 }
 
-private actor PlaylistTransport: PlexTransport {
+private actor PlaylistTransport: SyntheticOriginalTransport {
     enum Membership: Equatable, Sendable { case normal, changedTotal, duplicateID, malformed, deniedLast, empty }
     private var membership: Membership = .normal
     private var selectedPerson = "2"

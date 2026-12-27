@@ -20,7 +20,7 @@ parser.add_argument('--dependency-snapshot', required=True, type=Path)
 parser.add_argument('--run', action='store_true', help='Explicitly execute only the pure host fixtures.')
 args = parser.parse_args()
 dependencies = args.dependency_snapshot.resolve(strict=True)
-names = ['RevAMPedDomain', 'LibraryStore']
+names = ['RevAMPedDomain', 'PlexKit', 'LibraryStore']
 for name in names:
     if not (dependencies / name / 'Package.swift').is_file():
         parser.error(f'missing frozen package {name}')

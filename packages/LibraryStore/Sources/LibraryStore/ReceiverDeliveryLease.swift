@@ -175,9 +175,9 @@ extension LibraryStore {
         guard !part.id.isEmpty, !part.path.isEmpty else { throw ReceiverDeliveryLeaseError.invalidSelection }
         guard let record = manifest.artifacts.first(where: { $0.item.id == id && !$0.retentionIDs.isEmpty }) else { return nil }
         try Self.validateMetadata(record.item.track)
-        guard record.item.quality == .original, record.sourcePartID == part.id,
-              record.sourcePath == part.path, record.sourceSize == part.size,
-              record.item.track.parts.contains(part) else { throw ReceiverDeliveryLeaseError.invalidSelection }
+        guard record.item.quality == .original, let stored = record.selectedOriginal?.parts.first,
+              stored == part, stored.id.utf8.elementsEqual(part.id.utf8),
+              stored.path.utf8.elementsEqual(part.path.utf8) else { throw ReceiverDeliveryLeaseError.invalidSelection }
         return record
     }
 }

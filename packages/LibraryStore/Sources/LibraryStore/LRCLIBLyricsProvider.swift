@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 import RevAMPedDomain
 import Synchronization
 
@@ -26,6 +29,11 @@ private final class LyricsNoRedirect: NSObject, URLSessionTaskDelegate {
 private struct NativeLyricsHTTPTransport: LyricsHTTPTransport {
     func send(_ request: URLRequest, maximumBytes: Int) async throws -> LyricsHTTPResponse {
         try Task.checkCancellation()
+        #if canImport(FoundationNetworking)
+        // URLSession.AsyncBytes is unavailable here. Keep bounded responses
+        // mandatory and permit only explicitly injected fixture transports.
+        throw URLError(.unsupportedURL)
+        #else
         let configuration = URLSessionConfiguration.ephemeral
         configuration.urlCache = nil; configuration.httpCookieStorage = nil
         configuration.urlCredentialStorage = nil; configuration.httpShouldSetCookies = false
@@ -48,6 +56,7 @@ private struct NativeLyricsHTTPTransport: LyricsHTTPTransport {
             if let key = key as? String { headers[key.lowercased()] = String(describing: value) }
         }
         return .init(data: data, status: response.statusCode, url: url, headers: headers)
+        #endif
     }
 }
 

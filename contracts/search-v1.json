@@ -1,0 +1,37 @@
+{
+  "schemaVersion": 1,
+  "maxTerms": 32,
+  "maxUTF8Bytes": 512,
+  "tracks": [
+    {"id":"a","title":"Snow in June","artist":"Café Arcade","album":"Morning Rooms","genre":"Jazz","year":2026,"codec":"FLAC","container":"ogg"},
+    {"id":"b","title":"Salt and Snow","artist":"Blue Light","album":"Night Arcade","genre":"Modern classical","year":1997,"codec":"AAC","container":"mp4"},
+    {"id":"c","title":"Home","artist":"Café Arcade","album":"Winter Light","genre":"Jazz","year":2000,"codec":"FLAC","container":"flac"},
+    {"id":"d","title":"Morning Rooms"}
+  ],
+  "vectors": [
+    {"query":"","matches":["a","b","c","d"]},
+    {"query":"snow cafe","matches":["a"]},
+    {"query":"ｍｏｒｎｉｎｇ jazz","matches":["a"]},
+    {"query":"ARTIST:cafe ALBUM:rooms title:june","matches":["a"]},
+    {"query":"artist:\"Café Arcade\" genre:jazz","matches":["a","c"]},
+    {"query":"artist:arcade year:1999-2000","matches":["c"]},
+    {"query":"artist:arcade year:2026 codec:flac","matches":["a"]},
+    {"query":"year:1990-1997 genre:“modern classical”","matches":["b"]},
+    {"query":"format:FLAC","matches":["a","c"]},
+    {"query":"codec:fla","matches":[]},
+    {"query":"format:ogg","matches":["a"]},
+    {"query":"codec:ogg","matches":[]},
+    {"query":"genre:modern year:0","matches":[]},
+    {"query":"year:2026-1990","matches":[]},
+    {"query":"year:19","matches":[]},
+    {"query":"genre:Jazz title:home","matches":["c"]},
+    {"query":"“morning rooms”","matches":["a","d"]},
+    {"query":"“rooms morning”","matches":[]},
+    {"query":"title:rooms","matches":["d"]},
+    {"query":"album:rooms","matches":["a"]},
+    {"query":"title:morning artist:unknown","matches":[]},
+    {"query":"missing:Snow","matches":[]},
+    {"query":"year:1997 light","matches":["b"]},
+    {"query":"title:home 2000 flac","matches":["c"]}
+  ]
+}

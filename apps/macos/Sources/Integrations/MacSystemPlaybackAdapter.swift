@@ -8,6 +8,7 @@ import Synchronization
 
 /// The selected source, including its genuine Store and person lifetime.
 enum MacSystemPlaybackSource: Equatable, Sendable {
+    case personal(MacPersonalPlayback)
     case device(libraryID: DeviceLibraryID, librarySessionID: UUID,
                 record: LocalMusicRecord, storeIdentity: ObjectIdentifier)
     case plex(accountID: String, authorizationAccountID: String, profileID: String?,
@@ -18,6 +19,7 @@ enum MacSystemPlaybackSource: Equatable, Sendable {
 struct MacSystemPlaybackContext: Equatable, Sendable {
     let presentationID: UUID
     let sourceGeneration: UUID
+    let queueRevisionID: UUID
     let profileOperationID: UUID
     let source: MacSystemPlaybackSource
     let entry: QueueEntry
@@ -208,7 +210,7 @@ final class MacSystemPlaybackAdapter {
         // This is the same bounded request as MacTransportModel.canSeek. Neither a
         // duration nor acceptance by seek(to:) certifies a codec/backend's measured seek.
         let canSeek = duration.isFinite && duration > 0 && playback.phase != .preparing
-        let canPause = playback.isPlaying || playback.phase == .preparing
+        let canPause = playback.playbackRequested
         return .init(canPlay: context.canResume,
             canPause: canPause,
             canToggle: canPause || context.canResume, canStop: playback.phase != .idle,

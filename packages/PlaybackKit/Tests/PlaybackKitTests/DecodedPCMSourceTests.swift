@@ -23,6 +23,9 @@ struct DecodedPCMSourceTests {
         #expect(window.observedDecodedEndFrame == UInt64(fixture.frames))
         #expect(window.length == .verifiedPostTrimFrames(UInt64(fixture.frames)))
         #expect(window.coordinates == .verifiedLinearPCM)
+        let measurement = try #require(try await PreparedBoundaryMeasurement.inspect(window))
+        #expect(measurement.receipt == claim.receipt && measurement.tail != nil)
+        #expect(measurement.head.frames == UInt32(fixture.frames))
         #expect(pcmDecodeSamples(window) == fixture.samples)
         #expect(factory.retainedPCMBytes == fixture.samples.count * 4)
         await pcmDecodeClose(owner)
@@ -44,6 +47,8 @@ struct DecodedPCMSourceTests {
         }
         #expect(window.windowFrames == 480 && window.length == .unknown)
         #expect(window.observedDecodedEndFrame == nil && window.coordinates == .verifiedLinearPCM)
+        let measurement = try #require(try await PreparedBoundaryMeasurement.inspect(window))
+        #expect(measurement.tail == nil && measurement.sourceFrames == nil)
         #expect(pcmDecodeSamples(window) == Array(fixture.samples.prefix(960)))
         #expect(window.copiedBytes == 480 * 8)
         await pcmDecodeClose(owner)

@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "name": "Prism Pulse",
+  "ink": "#101426",
+  "porcelain": "#F4F7FF",
+  "azure": "#246BFD",
+  "orchid": "#D936AA",
+  "amber": "#FFB52E",
+  "glacier": "#7FE5E0",
+  "space": [4, 8, 12, 16, 24, 32],
+  "motion": {"responseMs": 220, "driftSeconds": 18, "maxDecorativeFPS": 30, "reducedMotionDrift": false},
+  "contrast": {"bodyMinimum": 4.5, "largeTextMinimum": 3, "nonTextControlMinimum": 3}
+}
