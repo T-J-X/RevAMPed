@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="apps/ios/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png" width="148" alt="Prism Pulse, the original RevAMPed app icon">
+  <img src="apps/macos/Resources/Assets.xcassets/AppIcon.appiconset/icon_256x256.png" width="132" alt="">
 </p>
 
 <h1 align="center">RevAMPed</h1>
@@ -15,17 +15,26 @@ A native player for your personal Plex collection and music files.</p>
   <a href="#roadmap">Roadmap</a>
 </p>
 
-Pick an album and its colours carry into Now Playing. Build a mix around a favourite track, move a song up the queue, or take a saved album offline.
+Your records, your queue, optional listening history. Pick an album and let its colours carry into Now Playing. Build a mix around a favourite track, or keep a verified original for offline listening.
 
-**Private development source.** There is no release to install yet. This checkout brings the [recovered Swift apps](docs/IMPORT_STATUS_2026-12-26.md) together with the portable core and native Android and Windows studies. [Check qualification status](docs/cloud/README.md) before using a build with a real library.
+> **Private development source · no installable release yet.** The [recovered Swift apps](docs/IMPORT_STATUS_2026-12-26.md), portable core and Android and Windows studies are available for source review. Synthetic checks exercise selected playback and library paths; strict codec qualification and native device acceptance remain open. [Read the qualification status](docs/cloud/README.md) before using a build with a real library.
+
+<picture>
+  <source media="(max-width: 600px)" srcset="docs/readme-assets/rev-flow-narrow.svg">
+  <img src="docs/readme-assets/rev-flow-wide.svg" width="100%" alt="Apple architecture diagram. An authorized Plex library connects through the shared core to the native phone, tablet and Mac players.">
+</picture>
+
+A selected authorized library passes through the shared library and queue logic into an Apple host and its player. Device-library imports use their own selected source. This is a conceptual workflow, not an application screenshot.
+
+[View the workflow at full size](docs/readme-assets/rev-flow-wide.svg)
 
 ## Listen
 
-**Bring your own records.** When signed out on iPhone or iPad, choose **Open device library**. Use **Library → Add Music** to import unprotected files, including DRM-free purchases from Qobuz. RevAMPed keeps the originals you selected intact. Local playback needs no streaming subscription.
+The Apple source keeps three listening journeys separate. Try them first with synthetic data in a development build; these are not installation steps.
 
-**Connect on your terms.** Open **Settings → Connected Services** to manage Plex, select a profile and choose a music library. Account controls stay out of Listen. Existing verified files can play offline. New Plex downloads require separate permission and remain gated.
-
-**Follow a song.** Search by title, artist, album, year or genre. Start a Song Mix and review the picks before playing. Recommendations use eligible music from the active library. Favourites, ratings and optional listening history help explain each choice.
+1. **Bring your own records.** Open the device library and choose **Library → Add Music** to import unprotected files, including DRM-free purchases from Qobuz. RevAMPed keeps the selected originals intact. Local playback needs no streaming subscription.
+2. **Connect on your terms.** Open **Settings → Connected Services** to manage Plex, select a profile and choose a music library. Account controls stay out of Listen. Only existing validated retained files are eligible for offline playback; new Plex downloads require separate authorization and remain gated.
+3. **Follow a song.** Search by title, artist, album, year or genre. Choose a Song Mix and review the picks before playing. Recommendations draw on eligible music from the active library. Favourites, ratings and optional listening history explain each choice.
 
 [Library and playlists](docs/cloud/LIBRARY.md) · [How recommendations work](docs/cloud/DISCOVERY_REVIEW.md) · [Connected Services](docs/cloud/CONNECTED_SERVICES.md)
 
@@ -35,6 +44,9 @@ Pick an album and its colours carry into Now Playing. Build a mix around a favou
 - **Up Next** keeps each play separate. In a playlist that goes A, B, A, moving the last A leaves the first one in place. The app, system controls and CarPlay share the phone’s player.
 - **Audio Details** separates the source file, delivery, processing and output. A lossless file alone cannot establish what reached your headphones. The ten-band equalizer and transition engine have [measured synthetic checks](docs/cloud/CODECS.md). Continuous device output still needs testing.
 
+<details>
+<summary>Five original app icon choices</summary>
+
 <p align="center">
   <img src="apps/macos/Resources/IconChoices/icon-midnight-preview.png" width="15%" alt="Midnight">
   <img src="apps/macos/Resources/IconChoices/icon-aurora-preview.png" width="15%" alt="Aurora">
@@ -42,7 +54,9 @@ Pick an album and its colours carry into Now Playing. Build a mix around a favou
   <img src="apps/macos/Resources/IconChoices/icon-ember-preview.png" width="15%" alt="Ember">
   <img src="apps/macos/Resources/IconChoices/icon-pearl-preview.png" width="15%" alt="Pearl">
 </p>
-<p align="center"><sub>Five original icon choices alongside Prism Pulse</sub></p>
+<p align="center"><sub>Midnight, Aurora, Electric, Ember and Pearl alongside Prism Pulse.</sub></p>
+
+</details>
 
 ## Platforms
 
@@ -65,7 +79,7 @@ python3 -B scripts/bootstrap_skills.py --check-project
 python3 -B scripts/verify-cloud.py --mode full --work-root "$(mktemp -d)" --jobs 2
 ```
 
-Read the new run’s `receipt.json`. Exit 2 means partial evidence. The [cloud guide](docs/cloud/README.md) explains the omitted historical skill bundle and remaining codec failures. Use the separate [Android](docs/cloud/ANDROID_REVIEW.md) and [Windows](docs/cloud/WINDOWS_REVIEW.md) checks for those builds.
+Read the new run’s `receipt.json`. Exit 2 means partial evidence, not a qualified release. The [cloud guide](docs/cloud/README.md) documents the remaining codec failures and explains the historical skill bundle. Use the separate [Android](docs/cloud/ANDROID_REVIEW.md) and [Windows](docs/cloud/WINDOWS_REVIEW.md) checks for those builds.
 
 ### Apple development builds
 
@@ -89,13 +103,6 @@ On iPhone or iPad, use **one DEBUG argument per launch**. Choose `--signed-out-s
 Apple Music and Spotify are candidates for separate, officially permitted capabilities. Current source makes no promise of streaming access, mixed queues or exported subscription downloads. See the [provider policy review](docs/cloud/CONNECTED_SERVICES.md).
 
 ## Under the hood
-
-<picture>
-  <source media="(max-width: 600px)" srcset="docs/readme-assets/rev-flow-narrow.svg">
-  <img src="docs/readme-assets/rev-flow-wide.svg" width="100%" alt="Apple architecture diagram. An authorized Plex library connects through the shared core to the native phone, tablet and Mac players.">
-</picture>
-
-[View the Apple architecture diagram at full size](docs/readme-assets/rev-flow-wide.svg)
 
 The Apple hosts share [RevAMPedDomain](packages/RevAMPedDomain/), [PlexKit](packages/PlexKit/), [LibraryStore](packages/LibraryStore/), [PlaybackKit](packages/PlaybackKit/), [ArtworkKit](packages/ArtworkKit/) and [DesignSystem](packages/DesignSystem/). The native studies share [PrismCore](packages/RevAMPedDomain/Sources/PrismCore/) ranking and the [portable contracts](contracts/README.md).
 
