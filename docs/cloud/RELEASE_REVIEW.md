@@ -1,6 +1,10 @@
 # Private source review and signing
 
-**Status · Development only.** The canonical branch is `T-J-X/RevAMPed:main`. The initial signed recovery commit was `a759ed2b3982769c7c564c2ddea07e8eef76a6b0` with tree `310673653a831870d1bc3a1471d1aed20ea21520`. The signed merge `4003ef1a0d1b1b49120448783671d6f490e343ae` already contains the C69 tree `805915e0e15b5cb71603464f584be37a0757bfa5`. Use the [work queue](../POLISH_WORK_QUEUE.md) for the integration branch. A candidate is a local index tree until the owner signs it. Treat the import record as provenance for the original material.
+**Status · Development only.** The canonical branch is `T-J-X/RevAMPed:main`. The initial signed recovery commit was `a759ed2b3982769c7c564c2ddea07e8eef76a6b0` with tree `310673653a831870d1bc3a1471d1aed20ea21520`. The signed merge `4003ef1a0d1b1b49120448783671d6f490e343ae` contains the C69 tree `805915e0e15b5cb71603464f584be37a0757bfa5`. Treat the import record as provenance for the original material.
+
+The signed integration checkpoint `e89904dc77a387e0ddd2ae2d2ac426b9249cb0bc` has tree `e48805c633a5fe7b970c3585782a7533a680f181`. PR #3 integrated the exact C81 tree `f5b5a7a118f78c463aa8311129a3ef8feccb1b13` on top of signed README refresh `3d6d4f3d91f3db9786038cc07c4367a4b5683d38`; only `README.md` differs from C81. The original signed C81 commit `3e7e668f295d2d94ad864aee6aad1eb6e054ab3f` is a separate historical record, not a parent of main. Verify that exact commit is retained by `archive/revamped-c81-partial-20261228` before retiring its review ref. Never replay an already-integrated cumulative patch. Use the [work queue](../POLISH_WORK_QUEUE.md) for next tasks, preserving any later unmerged work separately. A candidate is a local index tree until the owner signs it.
+
+C81's existing synthetic evidence is **partial**: 1,119 portable Swift tests and 133 domain tests passed, together with the inert Apple adapter checks. Strict reference codecs still fail 15 direct-seek and three forward-only cases. The sample-from-origin alternative passed covered synthetic cases only with the same authorized seekable original; it does not qualify the failing pipe cases or native output. No release, actual library, device playback, native Apple build or distribution is qualified by this evidence.
 
 ## Check the source export
 

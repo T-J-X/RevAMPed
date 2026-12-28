@@ -2,7 +2,7 @@
 
 Start with the music. On an empty library, choose **Add music** to import DRM-free purchases, or open **Settings → Connected Services** to manage Plex. Once there is music, Listen and Search prioritise artwork and the active library. The queue belongs to the existing playback controller. CarPlay shares the phone's session.
 
-This private review branch resumes the December cloud checkpoint against the [curated historical import](../IMPORT_STATUS_2026-12-26.md). The original Apple hosts remain the integration priority. Windows and Android studies share the repository and first-release gates. Each platform needs its own build and installed-app evidence. The branch has no signing material, account setup requirement, new remote, live library or deployment step.
+This private development source includes the integrated C81 source and the separate README-only refresh, built from the [curated historical import](../IMPORT_STATUS_2026-12-26.md). Check the exact signed base and original review history in the [release review](RELEASE_REVIEW.md) before preparing any new delta; do not replay older cumulative packages. The original Apple hosts remain the integration priority. Windows and Android studies share the repository and first-release gates. Each platform needs its own build and installed-app evidence. The repository has no signing material, account setup requirement, new remote, live library or deployment step. The C81 synthetic evidence remains partial because strict codec and native gates are open.
 
 Start from the [active board](../POLISH_WORK_QUEUE.md) and [toolchain](../TOOLCHAIN_BASELINE.md). Historical leases and provisional 27.0 runs retain their original dates.
 
