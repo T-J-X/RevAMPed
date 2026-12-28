@@ -69,6 +69,14 @@ abstract class Chrome extends Activity {
         target.setDefaultFocusHighlightEnabled(false);
         feedback(target, 22);
     }
+    void unavailable(View target, String reason) {
+        target.setOnClickListener(null);
+        target.setClickable(false);
+        target.setFocusable(false);
+        target.setEnabled(false);
+        target.setStateDescription(reason);
+        target.setAlpha(theme.high ? .72f : .52f);
+    }
     private void feedback(View target, int radius) {
         target.setForeground(new RippleDrawable(ColorStateList.valueOf(theme.dark ? 0x35ffffff : 0x29194379),
                 focusRing(radius), rounded(Color.WHITE, radius)));
@@ -262,6 +270,46 @@ abstract class Chrome extends Activity {
             public void afterTextChanged(Editable text) {}
         });
         return input;
+    }
+    /** Fit complete controls to the actual pane, including split layouts and system insets. */
+    ViewGroup actionRows(int spacing) {
+        final int gap = dp(spacing);
+        return new ViewGroup(this) {
+            @Override protected void onMeasure(int widthSpec, int heightSpec) {
+                int width = MeasureSpec.getSize(widthSpec);
+                int limit = MeasureSpec.makeMeasureSpec(width, MeasureSpec.AT_MOST);
+                for (int i = 0; i < getChildCount(); i++) {
+                    getChildAt(i).measure(limit, MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED));
+                }
+                setMeasuredDimension(width, resolveSize(arrange(width, false), heightSpec));
+            }
+            @Override protected void onLayout(boolean changed, int l, int t, int r, int b) {
+                arrange(r - l, true);
+            }
+            private int arrange(int width, boolean place) {
+                int x = 0, y = 0, line = 0, first = 0;
+                for (int i = 0; i < getChildCount(); i++) {
+                    View child = getChildAt(i);
+                    int w = child.getMeasuredWidth(), h = child.getMeasuredHeight();
+                    // Keep the last two together when leaving one alone would be avoidable.
+                    boolean pair = i == getChildCount() - 2 && i - first >= 2;
+                    int remaining = pair ? w + gap + getChildAt(i + 1).getMeasuredWidth() : w;
+                    if (x > 0 && x + (remaining <= width ? remaining : w) > width) {
+                        first = i;
+                        x = 0;
+                        y += line + gap;
+                        line = 0;
+                    }
+                    if (place) {
+                        int left = getLayoutDirection() == LAYOUT_DIRECTION_RTL ? width - x - w : x;
+                        child.layout(left, y, left + w, y + h);
+                    }
+                    line = Math.max(line, h);
+                    x += w + gap;
+                }
+                return y + line;
+            }
+        };
     }
     HorizontalScrollView horizontal(LinearLayout content) {
         HorizontalScrollView shelf = new HorizontalScrollView(this);

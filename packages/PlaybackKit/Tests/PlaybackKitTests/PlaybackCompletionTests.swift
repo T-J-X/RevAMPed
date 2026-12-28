@@ -6,6 +6,8 @@ import Testing
 
 /// Never produces a media URL. Each request parks until fixture cleanup rejects it,
 /// so these controller studies cannot install an AVPlayerItem or start audio.
+/// Resuming an unresolved occurrence reuses its load. Stop releases it, and
+/// moving to another occurrence starts a separate request.
 private actor CompletionResolver {
     private var tracks: [Track] = []
     private var pending: [CheckedContinuation<PlaybackSource, any Error>] = []
@@ -241,8 +243,9 @@ struct PlaybackCompletionTests {
             #expect(await study.resolver.requests().count == 1)
 
             controller.resume()
-            let replayed = await study.resolver.waitForCalls(2)
-            try #require(replayed)
+            #expect(controller.phase == .preparing)
+            #expect(!controller.isPlaying)
+            #expect(await study.resolver.requests().count == 1)
             #expect(controller.playhead.elapsed == 0)
             #expect(controller.isPlaybackRequested)
             #expect(controller.queue == original)
@@ -256,6 +259,36 @@ struct PlaybackCompletionTests {
         }
     }
 
+    private enum Recovery: CaseIterable { case terminal, sleep, midSong, scrubbedEnd }
+
+    @Test(arguments: Recovery.allCases)
+    private func stopRetainsTheNextPlayPositionAcrossSourceRelease(_ event: Recovery) async throws {
+        try await study([completionTrack("A")]) { study in
+            let controller = study.controller
+            let selected = try #require(controller.currentEntryID)
+            if event == .sleep { controller.setSleepTimer(endOfTrack: true) }
+            controller.seek(to: 89)
+            let delivered = try #require(controller.captureEndCompletion())
+            if event != .midSong {
+                await delivered()
+                #expect(controller.playhead.elapsed == 89)
+                #expect(controller.history.count == 1)
+            }
+            if event == .scrubbedEnd { controller.seek(to: 17) }
+            let expected: Double = event == .midSong ? 89 : (event == .scrubbedEnd ? 17 : 0)
+            #expect(controller.snapshot.position == expected)
+            controller.stop()
+            await delivered()
+            #expect(controller.playhead.elapsed == expected)
+            #expect(controller.currentEntryID == selected && controller.snapshot.position == expected)
+            #expect(controller.history.count == (event == .midSong ? 0 : 1))
+            controller.resume()
+            let restarted = await study.resolver.waitForCalls(2)
+            try #require(restarted)
+            #expect(controller.playhead.elapsed == expected && controller.isPlaybackRequested)
+        }
+    }
+
     @Test func explicitSeekAfterTerminalEndPreservesSelectedResumePosition() async throws {
         try await study([completionTrack("A")]) { study in
             let controller = study.controller
@@ -263,8 +296,9 @@ struct PlaybackCompletionTests {
             await queued()
             controller.seek(to: 17)
             controller.resume()
-            let replayed = await study.resolver.waitForCalls(2)
-            try #require(replayed)
+            #expect(controller.phase == .preparing)
+            #expect(!controller.isPlaying)
+            #expect(await study.resolver.requests().count == 1)
             #expect(controller.playhead.elapsed == 17)
             #expect(controller.isPlaybackRequested)
             await queued()
@@ -320,8 +354,9 @@ struct PlaybackCompletionTests {
             #expect(controller.history.count == 1)
 
             controller.resume()
-            let replayed = await study.resolver.waitForCalls(2)
-            try #require(replayed)
+            #expect(controller.phase == .preparing)
+            #expect(!controller.isPlaying)
+            #expect(await study.resolver.requests().count == 1)
             #expect(controller.currentEntryID == original.currentID)
             #expect(controller.playhead.elapsed == 0)
             #expect(controller.isPlaybackRequested)
@@ -422,8 +457,8 @@ struct PlaybackCompletionTests {
                 #expect(controller.history.count == 1)
                 controller.resume()
             }
-            // This also prevents the empty-player replay preparation from creating
-            // another generation, retaining the same-item seek-cycle ordering study.
+            // Pause keeps the original load parked. The old listener must
+            // remain invalid even though the generation has not changed.
             controller.pause()
             let expected = controller.snapshot, history = controller.history
             await study.resolver.rejectFutureRequests()

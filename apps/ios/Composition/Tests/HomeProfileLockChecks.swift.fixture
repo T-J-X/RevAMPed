@@ -186,7 +186,13 @@ private actor HomeTransport: SyntheticOriginalTransport {
         await unlock()
         check(model.accountID == "1" && model.canUseSelectedLibrary && !model.requiresProfileSelection)
         check(model.offlineTracks.count == 1 && model.hasMoreTracks && !model.playlists.isEmpty)
+        checkSavedSelection()
         check(model.playback.phase == .paused && model.playback.snapshot == storedQueue)
+    }
+    func checkSavedSelection() {
+        check(model.downloadsSnapshot?.context == model.downloadsContext && model.hasSavedOriginal(retainedTrack))
+        check(model.offlineTracks.contains(retainedTrack) && model.canStart(retainedTrack, policy: .downloadedOnly))
+        check(model.downloadedPlaylists?.context == model.downloadsContext && model.downloadedPlaylists?.isRefreshing == false)
     }
     func assertLocked() async throws {
         try await waitFor("fresh profile directory") {
@@ -221,7 +227,7 @@ private actor HomeTransport: SyntheticOriginalTransport {
             print("NOT RUN: sole native driver's explicit execution marker required")
             return
         }
-        let cases = ["initial401", "initial498", "refresh", "server", "library", "more", "playlist", "download", "artwork", "palette", "resolver", "timeout", "pms", "staleLibrary", "staleTimeout", "newProfile", "device", "commitCancel", "commitRetry"]
+        let cases = ["initial401", "initial498", "savedAtUnlock", "refresh", "server", "library", "more", "pageRetry", "playlist", "download", "artwork", "palette", "resolver", "timeout", "pms", "staleLibrary", "staleTimeout", "newProfile", "device", "commitCancel", "commitRetry"]
         let requested = ProcessInfo.processInfo.environment["REVAMPED_HOME_LOCK_CASE"]
         check(requested == nil || cases.contains(requested!))
         for name in cases where requested == nil || requested == name {
@@ -238,6 +244,28 @@ private actor HomeTransport: SyntheticOriginalTransport {
             await fixture.transport.arm("/api/v2/resources", .init(status: name == "initial401" ? 401 : 498))
             await fixture.unlock()
             try await fixture.assertLocked()
+            return
+        }
+        if name == "savedAtUnlock" {
+            try await fixture.seedProtectedState()
+            try await fixture.preparePicker()
+            let sections = ResponseGate(), songs = ResponseGate()
+            await fixture.transport.arm("/library/sections", .init(gate: sections))
+            await fixture.transport.arm("/library/sections/7/all", .init(gate: songs))
+            let unlock = Task { await fixture.unlock() }
+            defer { sections.release(); songs.release(); unlock.cancel() }
+            try await waitFor("automatic server selection") { sections.entered }
+            check(fixture.model.selectedServer != nil && fixture.model.selectedLibrary == nil)
+            fixture.checkSavedSelection()
+            sections.release()
+            try await waitFor("automatic library selection") { songs.entered }
+            check(fixture.model.selectedLibrary?.id == "7" && fixture.model.tracks.isEmpty)
+            fixture.checkSavedSelection()
+            songs.release()
+            await unlock.value
+            fixture.checkSavedSelection()
+            check(fixture.model.hasMoreTracks && fixture.model.playback.snapshot == fixture.storedQueue)
+            check(await fixture.transport.unexpectedRequests == 0)
             return
         }
         if name.hasPrefix("commit") {
@@ -265,6 +293,29 @@ private actor HomeTransport: SyntheticOriginalTransport {
             return
         }
         try await fixture.selected()
+        if name == "pageRetry" {
+            let model = fixture.model
+            let first = model.tracks, lists = model.playlists
+            check(first.map(\.id.key) == ["1"] && model.hasMoreTracks)
+            guard let page = model.musicPageAction else { preconditionFailure("Missing second page") }
+            await fixture.transport.arm("/library/sections/7/all", .init(timeout: true))
+            await model.loadMore(page)
+            check(model.musicPageAction?.problem == .request && !model.isLoading)
+            check(model.tracks == first && model.playlists == lists)
+            check(model.connectionError == nil && model.playlistRefreshMessage == nil)
+            check(model.playback.snapshot == fixture.storedQueue)
+            fixture.checkSavedSelection()
+            await model.loadMore(page)
+            check(model.tracks == first && model.musicPageAction?.problem == .request)
+            await model.loadMore()
+            check(model.tracks.map(\.id.key) == ["1", "2"] && !model.hasMoreTracks)
+            check(model.playlists == lists && model.playback.snapshot == fixture.storedQueue)
+            let stored = await fixture.store.catalog(account: "1", server: "fixture-server", library: "7")
+            check(stored == model.tracks)
+            fixture.checkSavedSelection()
+            check(await fixture.transport.unexpectedRequests == 0)
+            return
+        }
         if ["staleLibrary", "staleTimeout", "newProfile", "device"].contains(name) {
             let gate = ResponseGate()
             await fixture.transport.arm("/playlists/90/items", .init(status: name == "staleTimeout" ? nil : 401, timeout: name == "staleTimeout", gate: gate))
@@ -311,7 +362,12 @@ private actor HomeTransport: SyntheticOriginalTransport {
                 await fixture.transport.arm("/playlists/90/items", .init(status: 401), count: 2)
                 _ = await fixture.model.loadPlaylist(fixture.model.playlists[0])
             }
-            check(fixture.model.error != nil && fixture.model.accountID == "1" && fixture.model.canUseSelectedLibrary)
+            if name == "timeout" {
+                check(fixture.model.connectionError != nil && fixture.model.musicRefreshMessage != nil)
+            } else {
+                check(fixture.model.error != nil)
+            }
+            check(fixture.model.accountID == "1" && fixture.model.canUseSelectedLibrary)
             check(fixture.model.canPlay(fixture.retainedTrack) && fixture.model.offlineTracks.count == 1)
             check(fixture.model.playback.snapshot == fixture.storedQueue)
             check(!(try await fixture.client.homeSelectionRequired()))

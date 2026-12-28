@@ -19,6 +19,7 @@ final class FixtureState {
     var contextID: UUID? = UUID()
     var catalog: MusicIntentCatalog?
     var bootstrapCalls = 0
+    var carCommands = MusicIntentCommandFence()
 }
 
 private struct CheckFailure: Error { let message: String }
@@ -484,6 +485,69 @@ struct BridgeChecks {
         try check(true, "attached Pause postcallback guard rejects configuration replacement")
     }
 
+    @MainActor private static func carPlaySelectionChecks() async throws {
+        let state = FixtureState(), bridge = IntegrationBridge()
+        state.queue = true
+        state.offline = state.currentTracks
+        let context = MusicCommandContext(contextID: UUID(), profileGeneration: UUID(), accountID: nil,
+            authorizationAccountID: nil, deviceLibraryID: nil, devicePlaylistSessionID: UUID(),
+            collectionSessionID: UUID(), systemPlaybackSessionID: UUID())
+        let revision = UUID()
+        func admit(_ command: MusicUserCommand) throws {
+            guard let claim = state.carCommands.admit(command, context: context, snapshot: .init(),
+                queueRevisionID: revision, isShuffled: false, eligible: true),
+                state.carCommands.recordDispatch(claim) else { throw CheckFailure(message: "Refused fixture command") }
+        }
+        var config = configuration(state)
+        config.commandRevision = { state.carCommands.revision }
+        config.presentationID = { context.contextID }
+        config.pause = { try admit(.pause); state.commands.append("pause") }
+        config.playDownloadedTrack = { id in try admit(.namedTrack(id)); state.commands.append("offline") }
+        config.playSavedPlaylist = { _ in state.commands.append("saved") }
+        let unavailable = IntegrationSavedPlaylist(id: "missing", readID: UUID(), title: "Missing",
+                                                   availableCount: 0, totalCount: 2)
+        config.browseRows = { _ in .init(offline: state.offline, saved: [unavailable]) }
+        bridge.configure(config)
+        let display = CarPlayNavigation(maximumTabs: 4, maximumItems: 1, maximumSections: 1)
+        guard let page = bridge.browse(limit: 1), let track = page.rows.offline.first else {
+            throw CheckFailure(message: "Missing synthetic offline page")
+        }
+        let song = CarPlayNavigation.Choice.song(track, .offline)
+        try check(display.sections(for: .downloads, page: page).flatMap(\.choices) == [song],
+                  "one Downloads slot keeps the playable song ahead of a disabled explanation")
+        let tap = bridge.captureSelection(song, in: page.scope)
+        bridge.notifyLibraryChanged()
+        try await bridge.playSelection(tap)
+        try check(state.commands == ["offline"], "an identical refresh and the selection's own admission remain valid")
+        state.offline = [.init(id: track.id, title: "Changed", artist: track.artist)]
+        do { try await bridge.playTrack(id: track.id, offlineOnly: true, in: page.scope)
+            throw CheckFailure(message: "Replaced title accepted") }
+        catch IntegrationError.contentUnavailable {}
+        try check(state.commands == ["offline"], "same-key offline replacement cannot inherit an old selection")
+        state.offline = [track]
+
+        for duringRestore in [false, true] {
+            for pause in [false, true] {
+                state.commands = []
+                state.carCommands.retire()
+                let gate = SuspensionGate()
+                config.ensureReady = { if duringRestore { await gate.suspend() } }
+                bridge.configure(config)
+                guard let scope = bridge.browse(limit: 1)?.scope else { throw CheckFailure(message: "Missing scope") }
+                let pending = bridge.captureSelection(song, in: scope)
+                let task = Task { @MainActor in try await bridge.playSelection(pending) }
+                if duringRestore { await gate.waitForArrival() }
+                if pause { try await bridge.pause() } else { state.carCommands.retire() }
+                if duringRestore { gate.resume() }
+                do { try await task.value; throw CheckFailure(message: "Obsolete car tap dispatched") }
+                catch is CancellationError {}
+                let event = pause ? "pause" : "retirement"
+                let phase = duringRestore ? "during restore" : "before the task"
+                try check(state.commands == (pause ? ["pause"] : []), "CarPlay \(event) \(phase) wins silently")
+            }
+        }
+    }
+
     @MainActor static func main() async throws {
         let bridge = IntegrationBridge()
         let state = FixtureState()
@@ -559,6 +623,7 @@ struct BridgeChecks {
         try await storeChecks()
         try await additiveBridgeChecks()
         try await attachedPauseChecks()
+        try await carPlaySelectionChecks()
         let report = try JSONSerialization.data(withJSONObject: ["status": "PASS", "count": passed.count,
             "cases": passed, "scope": "Actual helper, fence, Bridge and temporary LibraryStore CPU checks; app/model/audio/voice/native NOT RUN"],
             options: [.sortedKeys])

@@ -47,7 +47,7 @@ PROJECT_SKILLS = set("""
     .agents/skills/revamped-plex-integration/SKILL.md
 """.split())
 ROOTS = set(".agents apps contracts docs packages prompts research scripts tests RevAMPed.xcodeproj".split())
-TOP = set(".gitignore AGENTS.md Package.resolved Package.swift README.md README.recovered.md project.yml skills.md".split())
+TOP = set(".gitignore AGENTS.md TASKS.md Package.resolved Package.swift README.md README.recovered.md project.yml skills.md".split())
 EXTENSIONS = set("""
     .c .cs .csproj .entitlements .fixture .h .icns .java .json .kts .lock
     .manifest .md .pbxproj .plist .png .props .ps1 .py .resolved .sh
@@ -329,12 +329,31 @@ LANDMARKS = {
         RevAMPed.xcodeproj/xcshareddata/xcschemes/RevAMPed-Release27_2.xcscheme
         apps/ios/Composition/RevAMPedApp.swift apps/ios/Composition/AppModel.swift
         apps/ios/Composition/MusicWindow.swift apps/shared/PersonalPlaylists.swift
+        apps/ios/Composition/Tests/run-app-model-checks.sh apps/ios/Composition/Tests/model_driver.py
+        apps/ios/Composition/Tests/AppModelChecks.swift.fixture apps/ios/Composition/Tests/HomeProfileLockChecks.swift.fixture
+        apps/ios/Features/DownloadedPlaylistViews.swift apps/macos/Sources/Views/MacDownloadedPlaylistViews.swift
+        apps/ios/Features/ConnectionViews.swift apps/ios/Features/ListeningViews.swift apps/ios/Features/LibraryViews.swift
         apps/ios/Downloads/DownloadController.swift apps/ios/Tests/NavigationTests.swift
         apps/ios/Integrations/CarPlay/CarPlaySceneDelegate.swift apps/ios/Integrations/IntegrationBridge.swift
         apps/macos/RevAMPed.xcodeproj/project.pbxproj apps/macos/Sources/App/RevAMPedMacApp.swift
+        apps/macos/Sources/App/MacAppModel.swift apps/macos/Tests/PersonalIntegration/replay_controls.py
+        apps/macos/Tests/PersonalIntegration/OriginalOpen.swift.fixture
+        apps/macos/Tests/PersonalIntegration/DeviceQueue.swift.fixture
+        apps/macos/Tests/PersonalIntegration/DownloadedSongs.swift.fixture
         apps/macos/RevAMPed.xcodeproj/xcshareddata/xcschemes/RevAMPedMac.xcscheme""",
     "shared": """Package.swift Package.resolved packages/RevAMPedDomain/Package.swift
         packages/LibraryStore/Package.swift packages/PlaybackKit/Package.swift
+        packages/LibraryStore/Sources/LibraryStore/LibraryStore.swift packages/LibraryStore/Sources/LibraryStore/StorageModels.swift
+        packages/LibraryStore/Sources/LibraryStore/DownloadsSnapshot.swift
+        packages/LibraryStore/Tests/LibraryStoreTests/DownloadedCollectionOccurrenceTests.swift
+        packages/LibraryStore/Tests/LibraryStoreTests/ProtectedOfflineEnrollmentTests.swift
+        packages/PlaybackKit/Sources/PlaybackKit/QueuePolicy.swift packages/PlaybackKit/Sources/PlaybackKit/PlaybackController.swift
+        packages/PlaybackKit/Tests/PlaybackKitTests/QueuePolicyTests.swift
+        packages/ArtworkKit/Sources/ArtworkKit/ArtworkPaletteExtractor.swift packages/ArtworkKit/Tests/ArtworkKitTests/ArtworkPalettePixelTests.swift
+        packages/LibraryStore/Sources/LibraryStore/LocalMusicImport.swift
+        packages/PlaybackKit/Sources/PlaybackKit/PlaybackSourceAcquisition.swift
+        packages/PlaybackKit/Tests/PlaybackKitTests/PCMNativePairTests.swift
+        tests/LinuxAdapters/FiniteRenderJourney.swift
         packages/DesignSystem/Package.swift packages/ArtworkKit/Package.swift packages/PlexKit/Package.swift
         packages/RevAMPedDomain/Sources/PrismCore/PrismCore.c
         packages/RevAMPedDomain/Sources/PrismCore/include/PrismCore.h
@@ -344,7 +363,8 @@ LANDMARKS = {
     "Android": """apps/android/build.gradle.kts apps/android/settings.gradle.kts
         apps/android/src/main/AndroidManifest.xml apps/android/src/connected/AndroidManifest.xml
         apps/android/src/main/java/dev/revamped/MainActivity.java
-        apps/android/src/main/java/dev/revamped/PlaybackService.java
+        apps/android/src/main/java/dev/revamped/PlaybackService.java apps/android/src/main/java/dev/revamped/Player.java
+        apps/android/src/test/java/dev/revamped/ActivityEditionTest.java
         apps/android/src/connected/java/dev/revamped/ServiceFactory.java
         apps/android/src/offline/java/dev/revamped/ServiceFactory.java
         apps/android/src/main/cpp/prism_jni.c apps/android/src/main/cpp/CMakeLists.txt
@@ -356,18 +376,24 @@ LANDMARKS = {
         apps/windows/Desktop/App.xaml.cs apps/windows/Desktop/MainWindow.xaml
         apps/windows/Listening/RevAMPed.Listening.csproj apps/windows/Tests/RevAMPed.Tests.csproj
         apps/windows/Listening/PlexMedia.cs apps/windows/Tests/AdmissionChecks.cs
+        apps/windows/Listening/PlaybackPosition.cs apps/windows/Tests/PlaybackPositionChecks.cs
+        apps/windows/Desktop/MediaBackend.cs apps/windows/Desktop/Transport.cs
         apps/windows/Desktop/packages.lock.json apps/windows/Listening/packages.lock.json
         apps/windows/Tests/packages.lock.json apps/windows/Directory.Build.props
         apps/windows/verify.sh apps/windows/package_private.py apps/windows/.gitignore apps/windows/README.md""",
-    "evidence": """AGENTS.md README.md docs/ACCEPTANCE.md docs/PRODUCTION_POLISH_HANDOVER.md
+    "evidence": """AGENTS.md TASKS.md README.md docs/ACCEPTANCE.md docs/PRODUCTION_POLISH_HANDOVER.md
         docs/POLISH_WORK_QUEUE.md docs/FEATURES_AND_OPTIONS.md docs/SETTINGS_AND_PLAYBACK_SPEC.md
         docs/cloud/README.md docs/cloud/ANDROID_REVIEW.md docs/cloud/WINDOWS_REVIEW.md
         docs/cloud/CARPLAY.md docs/cloud/CODECS.md docs/cloud/CONNECTED_SERVICES.md
         docs/cloud/DESIGN_REVIEW.md docs/cloud/RELEASE_REVIEW.md docs/cloud/MACOS.md docs/cloud/LIBRARY.md
         docs/IMPORT_STATUS_2026-12-26.md docs/import/source-manifest.json
         scripts/verify-cloud.py scripts/verify-release-inputs.py scripts/verify-decode-lineage.py
-        tests/LinuxAdapters/TransportOrdering/Scenarios.swift tests/LinuxAdapters/QueueLifetime/Scenarios.swift
-        tests/verify-codec-receipt.py tests/verify-release-inputs.py
+        tests/LinuxAdapters/TransportOrdering/Scenarios.swift tests/LinuxAdapters/TransportOrdering/EndScenarios.swift
+        tests/LinuxAdapters/TransportOrdering/Controller.swift.fixture tests/LinuxAdapters/TransportOrdering/Platform.swift.fixture
+        tests/LinuxAdapters/TransportOrdering/assemble.py tests/LinuxAdapters/QueueLifetime/Scenarios.swift
+        tests/LinuxAdapters/QueueLifetime/Host.swift tests/LinuxAdapters/QueueLifetime/assemble.py
+        tests/verify-codec-receipt.py tests/verify-finite-receipt.py tests/verify-release-inputs.py tests/verify-guidance.py
+        tests/verify-ios-model-driver.py
         scripts/verify-apple-sources.py scripts/verify-apple-adapters.py scripts/verify-contracts.py
         scripts/verify-native-core.sh scripts/verify-codecs.py scripts/validate_pack.py
         tests/ListeningBridgeTests/CarPlayLibraryTests.swift tests/NativeCodecs/BoundaryProbe.c""",

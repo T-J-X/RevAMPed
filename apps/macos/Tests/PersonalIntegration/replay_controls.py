@@ -53,7 +53,12 @@ def assemble():
     catalog = (MAC / "Sources/Integrations/MacMusicIntentCatalog.swift").read_text()
     base = (HERE / "MacPersonalJourney.swift").read_text()
     setup = base[:base.index("    @Test ")] + "}\n"
-    scenarios = (HERE / "HostScenarios.swift.fixture").read_text()
+    scenarios = "\n".join((HERE / name).read_text() for name in
+                          ("HostScenarios.swift.fixture", "OriginalOpen.swift.fixture", "DeviceQueue.swift.fixture",
+                           "DownloadedSongs.swift.fixture"))
+    factory = (MAC.parents[1] / "packages/PlaybackKit/Sources/PlaybackKit/PreparedPlaybackAsset.swift").read_text()
+    if not factory.startswith("import AVFoundation\n"):
+        raise ValueError("Missing native asset factory import")
     markers = set()
 
     def insert(match):
@@ -64,6 +69,18 @@ def assemble():
         if mark == "Back":
             button = declaration(library, 'Button("Back", systemImage: "chevron.left")')
             return button[button.index("{") + 1:button.rindex("}")]
+        if mark == "DeviceDeparture":
+            # Capture the final device write, teardown and synchronous presentation
+            # change together. Stop before initializing the incoming account.
+            account = declaration(host, "private func restoreAccount(")
+            start = account.index("        saveQueue()")
+            return account[start:account.index("        resetOutputRoutingContext()", start)].rstrip()
+        if mark == "PlaybackAcquisition":
+            # Keep both lease overloads, the complete resolver and its release callback together.
+            start = "    private struct PlaybackAcquisitionContext {"
+            _, methods = host.split(start)
+            methods, _ = methods.split("    private func releaseLease()")
+            return start + methods
         if mark == "DeviceSearchAction":
             # The result has already passed the window's search and selection checks.
             # Preserve both the capture at the click and the deferred task body.
@@ -76,12 +93,14 @@ def assemble():
             return declaration(catalog, mark.removeprefix("Catalog "))
         if mark.startswith("View "):
             return declaration(view, mark.removeprefix("View "))
+        if mark.startswith("Songs "):
+            return declaration(host, mark.removeprefix("Songs "))
         return declaration(host, mark)
 
     replay = re.sub(r"(?m)^ *// INSERT (.+)$", insert, scenarios)
     if not markers or "// INSERT" in replay:
         raise ValueError("Unresolved or missing app declaration")
-    return setup + "\nimport PlexKit\n" + replay + "\n#endif\n"
+    return setup + "\nimport PlexKit\n" + replay + "\n" + factory.removeprefix("import AVFoundation\n") + "\n#endif\n"
 
 
 def main():

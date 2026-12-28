@@ -117,6 +117,19 @@ struct MacRetainedMusic: Equatable, Sendable {
               track.matchesRetainedOriginal(edition) else { return nil }
         return file
     }
+
+    /// Capture the retained edition at the click. Repeated songs have
+    /// independent queue occurrences, even when they share the same file.
+    func playbackOriginals(for entries: [QueueEntry]) -> [UUID: UUID]? {
+        guard entries.first?.playbackPolicy == .downloadedOnly else { return [:] }
+        var ids = [UUID: UUID](minimumCapacity: entries.count)
+        for entry in entries {
+            guard entry.playbackPolicy == .downloadedOnly, entry.listeningReference == nil,
+                  let original = file(for: entry.track),
+                  ids.updateValue(original.artifactID, forKey: entry.id) == nil else { return nil }
+        }
+        return ids
+    }
 }
 
 enum MacDownloadRemovalError: LocalizedError {

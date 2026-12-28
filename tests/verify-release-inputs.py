@@ -72,6 +72,8 @@ class ReleaseChecks(unittest.TestCase):
             with self.subTest(name), self.assertRaises(V["Refusal"]):
                 V["Paths"]().add(name, False, 1)
         paths = V["Paths"]()
+        paths.add("TASKS.md", False, 1)
+        self.reject("root", paths.add, "TASKS.backup.md", False, 1)
         paths.add("docs/File.md", False, 1)
         self.reject("pathCollision", paths.add, "docs/file.md", False, 1)
         self.reject("pathCollision", paths.add, "docs/File.md/a.md", False, 1)

@@ -6,12 +6,13 @@ import LibraryStore
 struct ListenView: View {
     let model: AppModel
     @Binding var showsPlayer: Bool
+    let openServices: () -> Void
 
     var body: some View {
         if model.isUsingDeviceLibrary && !model.canUseSelectedLibrary {
             DeviceListeningRecovery(model: model)
         } else {
-            ListeningLibraryContent(model: model, showsPlayer: $showsPlayer)
+            ListeningLibraryContent(model: model, showsPlayer: $showsPlayer, openServices: openServices)
                 .id(model.libraryPresentationID)
         }
     }
@@ -20,13 +21,25 @@ struct ListenView: View {
 private struct ListeningLibraryContent: View {
     let model: AppModel
     @Binding var showsPlayer: Bool
+    let openServices: () -> Void
+    @Environment(MusicWindow.self) private var musicWindow
     @State private var catalog: ListeningCatalog?
+
+    private var emptySelection: Bool {
+        model.tracks.isEmpty && !model.isUsingDeviceLibrary && !model.isDesignStudy
+            && model.selectedLibrary != nil && model.canUseSelectedLibrary
+    }
+
+    private var loading: Bool {
+        model.isLoading || (emptySelection && (model.isRestoringLibrary || model.isUnlockingProfile))
+    }
 
     var body: some View {
         let input = ListeningCatalogInput(contextID: model.libraryPresentationID, tracks: model.tracks,
                                           records: model.isUsingDeviceLibrary ? model.localMusicRecords : [])
         // Never display prepared albums from an earlier catalog or library lifetime.
         let prepared = catalog?.input == input ? catalog : nil
+        let message = model.musicNeedsReopen ? AppModel.MusicPageAction.reopenMessage : model.error ?? model.musicRefreshMessage
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 24) {
                 VStack(alignment: .leading, spacing: 0) {
@@ -35,8 +48,8 @@ private struct ListeningLibraryContent: View {
                         DailyListening(model: model)
                     }
                 }
-                if let error = model.error ?? model.musicRefreshMessage { StatusMessage(title: error) }
-                if model.isLoading { ProgressView("Loading your collection…") }
+                if let message, !emptySelection { StatusMessage(title: message) }
+                if loading { ProgressView("Loading your collection…") }
                 if let prepared, !prepared.collections.isEmpty {
                     CollectionShelf(model: model, collections: prepared.collections)
                     if model.isUsingDeviceLibrary {
@@ -46,27 +59,34 @@ private struct ListeningLibraryContent: View {
                     ProgressView("Preparing your albums…")
                 } else if model.isUsingDeviceLibrary && model.localMusicRecords.isEmpty {
                     DeviceListeningEmpty(model: model)
-                } else if !model.isLoading && model.error == nil && model.musicRefreshMessage == nil {
-                    ContentUnavailableView("Make room for music", systemImage: "music.note", description: Text("Your albums will appear here after your library loads."))
+                } else if emptySelection {
+                    if model.musicNeedsReopen {
+                        SavedMusicReopenNotice()
+                    } else if !loading {
+                        emptyLibrary(message: message, contextID: input.contextID)
+                    }
+                } else if !loading && message == nil {
+                    ContentUnavailableView("No albums to show", systemImage: "music.note")
                 }
                 if model.isUsingDeviceLibrary, let prepared {
                     DeviceListeningSummary(model: model, playableCount: prepared.playableCount)
                 }
-                if model.error != nil || model.musicRefreshMessage != nil {
+                // A storage or audio warning does not mean the catalogue failed.
+                if !emptySelection, !model.musicNeedsReopen, model.error == nil, let issue = model.musicRefreshMessage {
                     Button("Try again", systemImage: "arrow.clockwise") {
                         Task {
-                            guard model.libraryPresentationID == input.contextID else { return }
-                            await model.refresh()
+                            guard !emptySelection, model.error == nil, model.musicRefreshMessage == issue else { return }
+                            await refreshIfCurrent(input.contextID)
                         }
                     }
-                        .accessibilityIdentifier("listen.retry")
-                        .buttonStyle(.glass)
-                        .disabled(model.isLoading)
+                    .accessibilityIdentifier("listen.retry")
+                    .buttonStyle(.glass)
+                    .disabled(!canRefresh(input.contextID))
                 }
             }
             .padding(20)
         }
-        .refreshable { await model.refresh() }
+        .refreshable { await refreshIfCurrent(input.contextID) }
         .navigationBarTitleDisplayMode(.inline)
         .scrollEdgeEffectStyle(.soft, for: .bottom)
         .task(id: input) {
@@ -76,6 +96,73 @@ private struct ListeningLibraryContent: View {
                   (model.isUsingDeviceLibrary ? model.localMusicRecords : []) == input.records else { return }
             catalog = prepared
         }
+    }
+
+    // A gesture can be delivered after this window leaves Listen or while
+    // a cached selection is waiting for its own catalogue to be restored.
+    private func canRefresh(_ contextID: UUID) -> Bool {
+        musicWindow.destination == .listen && model.libraryPresentationID == contextID
+            && model.canUseSelectedLibrary && !model.isDesignStudy && !model.isLoading
+            && !model.isLoadingDeviceLibrary && !model.isRestoringLibrary && !model.isUnlockingProfile
+    }
+
+    private func refreshIfCurrent(_ contextID: UUID) async {
+        guard !Task.isCancelled, canRefresh(contextID) else { return }
+        await model.refresh()
+    }
+
+    private func canRecover(_ contextID: UUID) -> Bool {
+        emptySelection && canRefresh(contextID)
+    }
+
+    private func emptyLibrary(message: String?, contextID: UUID) -> some View {
+        let hasDownloads = !model.offlineTracks.isEmpty
+        let refreshButton = Button("Refresh library", systemImage: "arrow.clockwise") {
+            Task {
+                guard canRecover(contextID) else { return }
+                await model.refresh()
+            }
+        }
+        .controlSize(.large)
+        .accessibilityIdentifier(message == nil ? "listen.refresh" : "listen.retry")
+        return ContentUnavailableView {
+            if hasDownloads {
+                Label("Listen offline", systemImage: "arrow.down.circle")
+            } else {
+                Label("No songs to show", systemImage: "music.note")
+            }
+        } description: {
+            if let message {
+                Text(message)
+            } else if hasDownloads {
+                Text("Browse your downloads, or refresh this library to look for more music.")
+            } else {
+                Text("Refresh to check for music, or choose another library in Settings → Connected Services.")
+            }
+        } actions: {
+            GlassEffectContainer(spacing: 8) {
+                VStack(spacing: 12) {
+                    if hasDownloads {
+                        Button("Open Downloads", systemImage: "arrow.down.circle") {
+                            guard canRecover(contextID), !model.offlineTracks.isEmpty else { return }
+                            musicWindow.show(.downloads)
+                        }
+                        .buttonStyle(.glassProminent)
+                        .controlSize(.large)
+                        .accessibilityIdentifier("listen.downloads")
+                        if !model.musicNeedsReopen { refreshButton.buttonStyle(.glass) }
+                    } else if !model.musicNeedsReopen {
+                        refreshButton.buttonStyle(.glassProminent)
+                    }
+                    OpenServicesButton {
+                        guard canRecover(contextID) else { return }
+                        openServices()
+                    }
+                }
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("listen.library.empty")
     }
 }
 
@@ -396,12 +483,30 @@ private struct CollectionShelf: View {
     }
 }
 
+/// An unconfirmed local write says nothing about the number or size of
+/// saved songs. Do not offer setup or a network retry for this state.
+struct SavedMusicReopenNotice: View {
+    var body: some View {
+        ContentUnavailableView("Saved music needs a check", systemImage: "externaldrive.badge.exclamationmark",
+            description: Text(AppModel.MusicPageAction.reopenMessage))
+            .accessibilityIdentifier("offline.reopen")
+    }
+}
+
 struct DownloadsView: View {
     let model: AppModel
     let openServices: () -> Void
     @State private var showsPlaylists = false
 
     var body: some View {
+        if model.musicNeedsReopen {
+            SavedMusicReopenNotice()
+        } else {
+            browser
+        }
+    }
+
+    private var browser: some View {
         VStack(spacing: 0) {
             Picker("Browse downloads", selection: $showsPlaylists) {
                 Text("Music").tag(false)
@@ -510,6 +615,8 @@ private struct TransfersView: View {
                     if let openingScope, openingScope != scope {
                         ContentUnavailableView("Music source changed", systemImage: "square.stack",
                             description: Text("Reopen Transfers from the selected source."))
+                    } else if model.musicNeedsReopen {
+                        SavedMusicReopenNotice()
                     } else if let context = input.context {
                         if let operation = input.operation {
                             CurrentOperation(operation: operation) {
@@ -622,7 +729,7 @@ private struct TransfersView: View {
     }
 
     private func refresh(_ context: AppModel.DownloadsContext, presentationID: UUID) async {
-        guard context == model.downloadsContext, !Task.isCancelled,
+        guard context == model.downloadsContext, !model.musicNeedsReopen, !Task.isCancelled,
               presentationID == model.libraryPresentationID,
               openingScope == nil || openingScope == OpeningScope(context: context, presentationID: presentationID) else { return }
         await model.refreshDownloads(context: context)
@@ -1095,10 +1202,6 @@ struct MusicSearchView: View {
                     )
                     if input.isDevice && input.onlyAvailableOriginals {
                         Button("Include unavailable originals") { onlyAvailableOriginals = false }
-                    } else if !input.isDevice && !input.usesDownloads && model.hasMoreTracks {
-                        Button("Load more music", systemImage: "arrow.down") { loadMore(context: input.context, mount: mount) }
-                            .buttonStyle(.glass)
-                            .disabled(model.isLoading)
                     }
                 } else if let prepared, prepared.input == input {
                     let availableCount = prepared.result.playableMatches.count
@@ -1114,6 +1217,13 @@ struct MusicSearchView: View {
                     }
                 } else {
                     ProgressView("Searching music…")
+                }
+                if !input.isDevice, !input.usesDownloads, !input.isOpeningDevice, input.isReady,
+                   !input.terms.isTooLong, !input.terms.isEmpty, prepared?.input == input,
+                   let page = model.musicPageAction {
+                    MusicPageControl(page: page, isLoading: model.isLoading, identifier: "search.loadmore") {
+                        loadMore(page, input: input, mount: mount)
+                    }
                 }
             }
             .padding(20)
@@ -1197,18 +1307,18 @@ struct MusicSearchView: View {
         }
     }
 
-    private func loadMore(context: SearchContext, mount: UUID?) {
-        guard let mount, mountID == mount, context.matches(model), model.canUseSelectedLibrary,
-              !model.isUsingDeviceLibrary, model.hasMoreTracks, !model.isLoading else { return }
+    private func loadMore(_ page: AppModel.MusicPageAction, input: SearchInput, mount: UUID?) {
+        guard let mount, mountID == mount, input.context.matches(model), input == searchInput,
+              !input.isDevice, !input.usesDownloads, model.canUseSelectedLibrary,
+              model.musicPageAction == page, !model.isLoading else { return }
         retireAction()
         let id = UUID()
         playActionID = id
         playTask = Task { @MainActor in
             defer { if playActionID == id { playTask = nil; playActionID = nil } }
-            guard !Task.isCancelled, mountID == mount, playActionID == id, context.matches(model),
-                  model.canUseSelectedLibrary, !model.isUsingDeviceLibrary,
-                  model.hasMoreTracks, !model.isLoading else { return }
-            await model.loadMore()
+            guard !Task.isCancelled, mountID == mount, playActionID == id,
+                  input.context.matches(model), input == searchInput else { return }
+            await model.loadMore(page)
         }
     }
 

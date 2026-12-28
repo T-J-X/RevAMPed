@@ -179,7 +179,11 @@ final class PlaybackTransitionCoordinator {
         let context = old.contextID
         outgoingCleanup = Task { @MainActor [self, old] in
             do {
-                try await old.waitUntilAvailable(context: context)
+                if let claim {
+                    try await old.waitForRetirement(of: claim)
+                } else {
+                    try await old.waitUntilAvailable(context: context)
+                }
                 let failure = if let claim { claim.acquisition.releaseFailure } else { old.lastReleaseFailure }
                 if let failure { lastReleaseFailure = failure }
                 if outgoing === old { outgoing = nil }

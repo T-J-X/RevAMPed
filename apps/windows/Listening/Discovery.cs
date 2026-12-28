@@ -130,6 +130,9 @@ public static class Discovery
         var artists = new Dictionary<(string id, string credit), int>();
         var albums = new Dictionary<string, int>(StringComparer.Ordinal);
         var genres = new Dictionary<string, int>(StringComparer.Ordinal);
+        // A null value marks a title with distinct credits in this playable view.
+        // Display disambiguation never changes the ranking keys or recording IDs.
+        var titleCredits = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
         var rows = new int[tracks.Length * 8];
         bool hasLikes = false, hasRatings = false, hasHistory = false;
         for (int i = 0; i < tracks.Length; ++i)
@@ -139,7 +142,16 @@ public static class Discovery
             int at = i * 8;
             rows[at] = i + 1;
             if (Meaningful(song.ArtistID, song.Artist, "Unknown artist", prefix, song.Remote))
+            {
                 rows[at + 1] = Ordinal(artists, (song.ArtistID!, song.Artist!));
+                if (DisplayCredit(song) is { } credit)
+                {
+                    string title = song.Title.Trim();
+                    if (!titleCredits.TryAdd(title, credit) &&
+                        !credit.Equals(titleCredits[title], StringComparison.OrdinalIgnoreCase))
+                        titleCredits[title] = null;
+                }
+            }
             if (Meaningful(song.AlbumID, song.Album, "Unknown album", prefix, song.Remote))
                 rows[at + 2] = Ordinal(albums, song.AlbumID!);
             if (Genre(song) is { } tag && MusicQuery.Fold(tag) is { Length: > 0 } normalized)
@@ -164,6 +176,26 @@ public static class Discovery
                 rows[at + 7] = evidence.DaysAgo;
                 hasHistory = true;
             }
+        }
+
+        static string? DisplayCredit(Track song)
+        {
+            string? artist = song.Artist?.Trim();
+            return artist is { Length: > 0 and <= 256 } && !artist.Any(char.IsControl) &&
+                !artist.Equals("unknown", StringComparison.OrdinalIgnoreCase) ? artist : null;
+        }
+
+        string EvidenceTitle(Track song)
+        {
+            string title = song.Title.Trim();
+            string quoted = $"“{song.Title}”";
+            const StringComparison comparison = StringComparison.OrdinalIgnoreCase;
+            if (!titleCredits.TryGetValue(title, out var soleCredit) || soleCredit != null ||
+                !Meaningful(song.ArtistID, song.Artist, "Unknown artist", prefix, song.Remote) ||
+                DisplayCredit(song) is not { } artist || title.Equals(artist, comparison) ||
+                title.EndsWith($" by {artist}", comparison) || title.EndsWith($" ({artist})", comparison) ||
+                title.StartsWith($"{artist} - ", comparison)) return quoted;
+            return $"{quoted} ({artist})";
         }
 
         int today = (utcDay.DayNumber - new DateOnly(1970, 1, 1).DayNumber) & 65535;
@@ -207,7 +239,7 @@ public static class Discovery
                 {
                     1 when Shared(1) => $"More by {song.Artist}",
                     2 when Shared(2) => $"Also on “{song.Album}”",
-                    3 when Shared(3) => $"{Genre(song)}, like “{source.Title}”",
+                    3 when Shared(3) => $"{Genre(song)}, like {EvidenceTitle(source)}",
                     4 when seeds == null && to == from && (rows[to + 5] & Liked) != 0 =>
                         favourites.Contains(song.Id) ? "In your favourites" : "You rated this highly",
                     5 when seeds == null && to == from && rows[to + 6] >= 2 && rows[to + 7] >= 30 =>
@@ -220,7 +252,7 @@ public static class Discovery
             return new Mix(picks.ToArray()) { Summary = count == 0 ? "" : summary };
         }
 
-        if (request.Song is { } explicitSong) return Pass([explicitSong.Id], $"Inspired by “{explicitSong.Title}”");
+        if (request.Song is { } explicitSong) return Pass([explicitSong.Id], $"Inspired by {EvidenceTitle(explicitSong)}");
         if (playlist != null) return Pass(playlist.Entries.Select(x => x.TrackID).ToHashSet(), $"From “{playlist.Name}”");
         if (hasLikes || hasRatings || hasHistory)
         {
@@ -233,7 +265,7 @@ public static class Discovery
         if (!request.DailyFallbacks) return new([]);
         if (library.Queue.Current is { } current && unique.TryGetValue(current.TrackID, out var playing))
         {
-            var around = Pass([playing.Id], $"Inspired by “{playing.Title}”");
+            var around = Pass([playing.Id], $"Inspired by {EvidenceTitle(playing)}");
             if (around.Items.Length > 0 || around.Problem != null) return around;
         }
         var membership = library.Playlists.SelectMany(x => x.Entries).Select(x => x.TrackID).ToHashSet();

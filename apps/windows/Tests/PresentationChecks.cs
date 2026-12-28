@@ -96,6 +96,23 @@ internal static class PresentationChecks
             foreach (var ms in new[] { 0, 209, 2600, 45_432, 3_702_017 })
                 Require(ListeningLabels.Milliseconds(ms / 1000d) == ms);
         });
+        await check("source.selection-progress-independent-of-dock-and-import", () =>
+        {
+            using var stream = typeof(PresentationChecks).Assembly.GetManifestResourceStream("MainWindow.xaml");
+            XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
+            var main = XDocument.Load(stream!);
+            XElement Named(string name) => main.Descendants().Single(el => (string?)el.Attribute(x + "Name") == name);
+            var progress = Named("SelectionProgress");
+            Require(progress.Parent == Named("Root") && (string?)progress.Attribute("Visibility") == "Collapsed");
+            Require(Named("Toggle").Ancestors().Contains(Named("Dock")) &&
+                (string?)Named("Toggle").Attribute("Click") == "ToggleClicked");
+            foreach (var sibling in new[] { "Dock", "Notice" })
+                Require((string?)progress.Attribute("Grid.Row") != (string?)Named(sibling).Attribute("Grid.Row"));
+            var message = Named("SelectionMessage");
+            Require(message.Ancestors().Contains(progress) && Named("SelectionCancel").Ancestors().Contains(progress) &&
+                (string?)message.Attribute("TextWrapping") == "Wrap" &&
+                (string?)message.Attribute("AutomationProperties.LiveSetting") == "Polite");
+        });
         await check("source.C12a.xaml-focus-toggle-seek-and-automation-contract", () =>
         {
             XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";

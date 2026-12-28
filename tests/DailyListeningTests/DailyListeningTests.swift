@@ -171,7 +171,13 @@ struct DailyListeningTests {
         let measured = try #require(songs[0].retainedEdition(bytes: 8_864))
         var mix = request(songs, saved: [measured, songs[1]], offline: true)
         mix.mixAnchor = measured
-        #expect(await mix.prepare(favourites: []).picks.map(\.id) == [songs[1].id])
+        let selection = await mix.prepare(favourites: [])
+        #expect(selection.picks.map(\.id) == [songs[1].id])
+        #expect(selection.picks.first?.anchor == measured)
+        var partial = request([], saved: [measured, songs[1]], offline: true)
+        partial.mixAnchor = songs[0]
+        let savedOnly = await partial.prepare(favourites: [])
+        #expect(savedOnly.picks.first?.anchor == songs[0])
         mix.mixAnchor = songs[0].retainedEdition(bytes: 8_866)
         #expect(await mix.prepare(favourites: []).picks.isEmpty)
         var changed = songs
@@ -180,6 +186,28 @@ struct DailyListeningTests {
         var conflict = request(changed, saved: [measured, second], offline: true)
         conflict.mixAnchor = songs[0]
         #expect(await conflict.prepare(favourites: []).picks.isEmpty)
+    }
+
+    @Test func currentSavedSongUsesVerifiedLengthWithoutBorrowingAnEdition() async throws {
+        let songs = [track(0), track(1)]
+        let measured = try #require(songs[0].retainedEdition(bytes: 8_864))
+        func picks(_ current: Track, saved: [Track]) async -> DailyLibrary.Selection {
+            var study = request(songs, current: current.id, queued: [.init(track: current)], saved: saved)
+            study.currentEdition = current
+            return await study.prepare(favourites: [])
+        }
+        let valid = await picks(measured, saved: [measured])
+        #expect(valid.picks.map(\.id) == [songs[1].id])
+        #expect(valid.basis == .current(songs[0].title))
+        #expect(await picks(measured, saved: []).picks.isEmpty)
+        let wrongSize = try #require(songs[0].retainedEdition(bytes: 8_866))
+        #expect(await picks(wrongSize, saved: [measured]).picks.isEmpty)
+        var renamed = measured
+        renamed.title = "Different title"
+        #expect(await picks(renamed, saved: [measured]).picks.isEmpty)
+        var otherVersion = measured
+        otherVersion.parts = [.init(id: "p0", path: "/synthetic", size: 8_864, mediaVersionID: "301")]
+        #expect(await picks(otherVersion, saved: [measured]).picks.isEmpty)
     }
 
     @Test func explicitPreferencesTakePrecedenceOverTheCurrentTrack() async {

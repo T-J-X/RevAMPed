@@ -45,12 +45,16 @@ final class PlexCatalog {
         return Vault.hash(value.getBytes(StandardCharsets.UTF_8));
     }
     static PlexCatalog open(PlexServer server, PlexServer.Section section, Gate gate) throws Problem {
+        return server.tracks(gate, section, pages -> collect(server, section, gate, pages));
+    }
+    private static PlexCatalog collect(PlexServer server, PlexServer.Section section, Gate gate,
+                                       PlexServer.Pages pages) throws Problem {
         String scope = opaque(String.join("/", "plex", server.profile.owner, server.profile.person, server.id, section.id));
         Library library = new Library(false, scope);
         Map<Track, Recording> playable = new IdentityHashMap<>();
         Set<String> seen = new HashSet<>();
         int[] missing = {0};
-        server.tracks(gate, section, row -> {
+        pages.read(row -> {
             gate.check(Stage.CATALOG);
             String key = digits(row.opt("ratingKey"), Stage.CATALOG);
             if (!seen.add(key)) throw new Problem(Stage.CATALOG, Kind.INVALID);
@@ -84,6 +88,8 @@ final class PlexCatalog {
                 int year = row.optInt("year", 0);
                 JSONObject media = row.getJSONArray("Media").getJSONObject(0);
                 JSONObject part = media.getJSONArray("Part").getJSONObject(0);
+                server.checkMachine(media, Stage.CATALOG);
+                server.checkMachine(part, Stage.CATALOG);
                 JSONObject audio = audioStream(part);
                 String codec = PlexServer.label(media, "audioCodec", "");
                 int bitrate = sourceInteger(media, "bitrate");
@@ -223,7 +229,7 @@ final class PlexCatalog {
         }
     }
     private void sourceIdentity(JSONObject source, Recording track, Stage stage) throws Problem {
-        matches(source, "machineIdentifier", server.id, stage);
+        server.checkMachine(source, stage);
         matches(source, "librarySectionID", section, stage);
         matches(source, "ratingKey", track.key, stage);
     }
@@ -320,9 +326,10 @@ final class PlexCatalog {
             this.gate = gate; this.lease = lease; authorized = record; this.session = session;
         }
         void close() { gate.retire(); }
-        long length() throws Problem { lease.check(gate, Stage.PLAYBACK); return authorized.bytes; }
+        void checkActive() throws Problem { lease.check(gate, Stage.PLAYBACK); }
+        long length() throws Problem { checkActive(); return authorized.bytes; }
         synchronized int read(long position, byte[] buffer, int offset, int size) throws Problem {
-            lease.check(gate, Stage.PLAYBACK);
+            checkActive();
             if (position < 0 || buffer == null || offset < 0 || size < 0 || size > buffer.length - offset) {
                 throw new Problem(Stage.PLAYBACK, Kind.INVALID);
             }

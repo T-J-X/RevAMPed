@@ -1,6 +1,6 @@
 # CarPlay · RevAMPed first release
 
-**Cloud verification · 26 December 2026 · Linux x86-64 · Swift 6.4.4**
+**Cloud verification · 26–27 December 2026 · Linux x86-64 · Swift 6.4.4**
 
 CarPlay remains a required first-release surface. The portable bridge and offline eligibility checks pass. **C01 is blocked** and the native portions of C02–C07 remain open. This report describes the [scene](../../apps/ios/Integrations/CarPlay/CarPlaySceneDelegate.swift), [bridge](../../apps/ios/Integrations/IntegrationBridge.swift) and [phone playback owner](../../apps/ios/Composition/AppModel.swift) after the earlier design review. Earlier SDK results in the restored project belong to their original snapshots.
 
@@ -15,13 +15,14 @@ CarPlay remains a required first-release surface. The portable bridge and offlin
 
 The scene uses Apple templates, system symbols and localized text. The vehicle controls appearance, focus and motion. Account setup stays in **Settings → Connected Services** on iPhone. The car provides a parked-only reminder and recovery choices. It never exposes an account form or prompts for a protected profile PIN. See [Apple’s CarPlay design guidance](https://developer.apple.com/design/human-interface-guidelines/carplay).
 
-The scene fits the reported tab, section and item limits. It folds missing tabs into Listen and combines extra sections while preserving each action. A merged row still identifies recent, favourite or downloaded music. Each template has at most 100 items across all sections. Under tighter limits the available choices share that budget. On a change, only lists whose rows or session changed receive replacement sections. Unchanged queue availability, playback position and metering do not trigger periodic catalogue rebuilds. See [tab templates](https://developer.apple.com/documentation/carplay/cptabbartemplate), [list templates](https://developer.apple.com/documentation/carplay/cplisttemplate) and [the total item limit](https://developer.apple.com/documentation/carplay/cplisttemplate/maximumitemcount).
+The scene fits the reported tab, section and item limits. It folds missing tabs into Listen and combines extra sections while preserving each action. A merged row still identifies recent, favourite or downloaded music. Each template has at most 100 items across all sections. Shelves share the available slots one playable choice at a time. Disabled explanations fill remaining slots in their original order. On a change, only lists whose rows or session changed receive replacement sections. Unchanged queue availability, playback position and metering do not trigger periodic catalogue rebuilds. See [tab templates](https://developer.apple.com/documentation/carplay/cptabbartemplate), [list templates](https://developer.apple.com/documentation/carplay/cplisttemplate) and [the total item limit](https://developer.apple.com/documentation/carplay/cplisttemplate/maximumitemcount).
 
 ## Selection and failure behaviour
 
 - Personal rows come from confirmed favourite identities and qualifying plays in the active library. Future dates, missing device files, other people, other servers and other libraries are excluded. Ranking runs away from the main actor while the car has an observer. A catalogue change, opt-out, profile switch or disconnect retires stale results. No car history store, external history request or analytics upload is added.
-- A tap must still match its current source, presentation and device session after bootstrap. An encoded media ID is only a lookup key. The app resolves the exact row in the active account and uses the existing playback command authority. Repeated selections and old connections cannot present another person’s result.
-- Saved playlists have a separate offline action. The app checks the current download read, account, collection identity, provenance, occurrence IDs, track order, retained parts and available set, then verifies the first local file before replacing the queue. It checks cancellation, the command claim, unchanged queue and current presentation again before dispatch. A mismatch requires a fresh choice. A server playlist with the same identifier cannot substitute.
+- The scene captures the displayed choice and the phone’s command revision before scheduling playback. A newer accepted command, route retirement or interruption silently cancels a pending tap. Cleaning up a cancelled earlier selection leaves its replacement valid.
+- After preparation, a song must still match the displayed row on the same shelf and in the same session. An identical song refresh stays valid. A changed title, artist or retained original requires a new choice. The phone checks the original with the Store even before its display has refreshed. The file identifier stays in memory and never enters a voice or route ID.
+- Saved playlists have a separate offline action tied to one read. A fresh playlist read requires a fresh choice. The Store checks account, collection identity, provenance, occurrence IDs, song order, retained parts, original identities and the available set, then verifies the first local file before replacing the queue. It checks cancellation, the command claim, unchanged queue and current presentation again before dispatch. A mismatch requires a fresh choice. A server playlist with the same identifier cannot substitute.
 - Each available occurrence goes into the existing queue with `downloadedOnly` policy. The normal resolver must still verify and lease each file when needed. A check at selection cannot establish future file availability. A protected profile without current access stays closed. Playback with expired credentials, a cold protected launch or an unreachable server still requires native evidence.
 - The app completes list selections on success, error and cancellation. It presents short in-car failures and offers Downloads when present. No raw service error, token or file path reaches an alert. See [selection handlers](https://developer.apple.com/documentation/carplay/cpselectablelistitem/handler), [the system player](https://developer.apple.com/documentation/carplay/cpnowplayingtemplate) and [alerts](https://developer.apple.com/documentation/carplay/cpalerttemplate).
 
@@ -41,15 +42,27 @@ An isolated, single-job host package compiled the real bridge and intent catalog
 | CP-08 | PASS | The original unmodified `IntegrationBridgeChecks.swift.fixture` entry point passed 61 named assertions in the host harness. |
 | CP-09 | PASS · syntax only | The app model, scene, bridge and intent catalogue parsed with and without `DEBUG`. Only the portable bridge and catalogue received a host type check. Apple frameworks were unavailable. |
 
-The [new tests](../../tests/ListeningBridgeTests/CarPlayLibraryTests.swift) and [existing browser tests](../../tests/ListeningBridgeTests/BrowserSelectionTests.swift) run from the root package. Use the same scratch directory for the package and [adapter runner](../../scripts/verify-apple-adapters.py). The standalone stress probe was a separate cloud exercise. These commands run the bridge coverage in the project.
+### C70 · Constrained menus and pending commands
+
+On 27 December, a synthetic one-slot Downloads menu showed only a disabled playlist while a playable song was available. Replacing a song or playlist under the same key during preparation also dispatched both stale actions. The same Swift driver now shows the offline song, retains the disabled explanation with two slots and dispatches neither stale action. The original and corrected output SHA-256 values are `809713e96a05d684b1110751831a559f75c51cd2cb01fa88df60fee41a619203` and `e75ebd38ab2d4cf5cf8a0b584bf9ba2c1059e257b1e42da36d63a727c3e95c49`.
+
+A separate check reproduced a pending tap overtaking Pause during preparation. The [bridge fixture](../../apps/ios/Integrations/Tests/IntegrationBridgeChecks.swift.fixture) covers both Pause and retirement before the task starts and during a suspended restore. A follow-up test then exposed a cancelled first tap invalidating the second. The [two-tap regression](../../tests/ListeningBridgeTests/BrowserSelectionTests.swift) failed with `CancellationError` and passed after correcting conditional cleanup in the [command fence](../../apps/ios/Integrations/AppIntents/MusicIntentCatalog.swift). These checks observe callback dispatch only. Native scene behaviour, spoken feedback, audio routes and sound remain open.
+
+**PASS on Linux.** The isolated Swift host ran 31 methods in three suites, 55 cases with arguments expanded, both serially and concurrently. All 71 named adapter checks passed on three runs with identical output SHA-256 `25961821b6049ef08bc1ed990a73ed0a59e1033564d60740f5df4e5e3b3e1433`. The app model and scene passed syntax checks with and without `DEBUG`. UIKit and CarPlay type checking remain open.
+
+The [menu tests](../../tests/ListeningBridgeTests/CarPlayLibraryTests.swift), [browser tests](../../tests/ListeningBridgeTests/BrowserSelectionTests.swift) and [command tests](../../tests/ListeningBridgeTests/MusicCommandRevisionTests.swift) run from the root package. Use the same scratch directory for the package and [adapter runner](../../scripts/verify-apple-adapters.py).
 
 ```sh
-swift test --no-parallel --filter 'CarPlayLibraryTests|BrowserSelectionTests'
-swift test --filter 'CarPlayLibraryTests|BrowserSelectionTests'
+swift test --no-parallel --filter 'CarPlayLibraryTests|BrowserSelectionTests|MusicCommandRevisionTests'
+swift test --filter 'CarPlayLibraryTests|BrowserSelectionTests|MusicCommandRevisionTests'
 python3 scripts/verify-apple-adapters.py --scratch-path .build
 ```
 
 For further waves record the source digest, platform, OS and SDK versions, build mode, vehicle or simulator class, test-case ID, expected result, observed result, count and disposition. Keep fixture labels synthetic. Omit account and media identifiers, server addresses, library names, listening details, paths, tokens, headers and signed URLs.
+
+### C80 · Replacing a saved original
+
+A synthetic test changed one sample and imported a second valid file under the same recording, part and byte count. The earlier menu could dispatch a stale saved playlist. The [regression](../../tests/ListeningBridgeTests/CarPlayLibraryTests.swift) now refuses the old song and playlist before the phone refreshes, then accepts a fresh choice. It covers a repeated first song and a later song. The [queue replay](LIBRARY.md#playing-a-saved-playlist) separately checks replacement after dispatch. These are Linux checks of the bridge, Store and command paths. Confirm template updates, spoken errors and real output on the native route.
 
 ## Remaining qualification
 

@@ -358,6 +358,87 @@ def lossless_seek(case, path, source, reference):
     return facts
 
 
+def sample_edges(case, index):
+    """Independent repeats on ten representative original files. Keep the first part's own end."""
+    if index == 0 and (not case.lossless or case.container == "caf"
+                       or case.container == "flac" and case.depth == 24 and case.channels == 2
+                       and case.rate in (44100, 48000)):
+        end = LENGTHS[index]
+        return (0, 1, case.rate // 25, end // 2, end - 7, end - 1, end, end + 101, case.rate // 25)
+    return ()
+
+
+def decode_samples(path, start, end, extra=""):
+    # Count decoded frames from origin. A timestamp seek can count from a
+    # nonzero PTS instead. The exclusive end is verified for this fixture.
+    return run(*FFMPEG, "-i", path, "-map", "0:a:0", "-threads", "1",
+               "-af", f"atrim=start_sample={start}:end_sample={end}" + extra,
+               "-c:a", "pcm_s32le", "-f", "s32le", *ALLOW, "pipe:1")
+
+
+def sample_controls(case, index, reference):
+    """Seven actual CLI variants of the same bounded stereo FLAC, with an independent byte oracle."""
+    if index != 0 or case != Case("flac", "flac", 48000, 24):
+        return {}
+    start, end = case.rate // 25, LENGTHS[index]
+    wanted = reference[start * 8:]
+    swap = b"".join(wanted[i+4:i+8] + wanted[i:i+4] for i in range(0, len(wanted), 8))
+    reverse = b"".join(wanted[i:i+8] for i in reversed(range(0, len(wanted), 8)))
+    return {
+        "early": (start - 1, end - 1, "", reference[(start - 1) * 8:-8]),
+        "late": (start + 1, end, ",apad=pad_len=1", wanted[8:] + bytes(8)),
+        "short": (start, end - 1, "", wanted[:-8]),
+        "extra": (start, end, ",apad=pad_len=1", wanted + bytes(8)),
+        "silence": (start, end, ",volume=0", bytes(len(wanted))),
+        "channels": (start, end, ",pan=stereo|c0=c1|c1=c0", swap),
+        "reverse": (start, end, ",areverse", reverse),
+    }
+
+
+def sample_seek(case, index, path, reference, presented):
+    """Only generated, bounded, seekable originals. Never infer trim from silence or a pipe."""
+    start, end = case.rate // 25, LENGTHS[index]
+    stride = case.channels * 4
+
+    def matches(actual, position):
+        return actual == presented[position * stride:]
+
+    suffix = decode_samples(path, start, end)
+    require(matches(suffix, start), "sample-seek-mismatch")
+    fidelity(case, reference[start * stride:], suffix)
+    result = {"startFrame": start, "frames": len(suffix) // stride, "suffixSHA256": sha(suffix)}
+    if edges := sample_edges(case, index):
+        result["edgeSHA256"] = []
+        for position in edges:
+            actual = decode_samples(path, position, end)
+            require(matches(actual, position), "sample-edge-mismatch")
+            result["edgeSHA256"].append(sha(actual))
+    if variants := sample_controls(case, index, reference):
+        result["controlSHA256"] = {}
+        for name, (first, last, extra, expected) in variants.items():
+            actual = decode_samples(path, first, last, extra)
+            require(actual == expected and not matches(actual, start), "sample-control")
+            result["controlSHA256"][name] = sha(actual)
+    return result
+
+
+def sample_report(rows, summary):
+    # Bind the sample evidence to the original parts and their sequential
+    # decode, independently of the observed direct and pipe gates.
+    parts = [part["sampleSeek"] for row in rows.values() for part in row["parts"]]
+    inputs = {key: [row["decodedSHA256"], [[p["encodedSHA256"], p["sampleSeek"]] for p in row["parts"]]]
+              for key, row in rows.items()}
+    return {
+        "status": "PASS", "method": "decode-from-origin-by-sample-v1",
+        "requires": "same-authorized-seekable-original",
+        "parts": len(parts), "edgeSeeks": sum(len(p.get("edgeSHA256", [])) for p in parts),
+        "negativeControls": sum(len(p.get("controlSHA256", {})) for p in parts),
+        "directFailuresCovered": summary["losslessInputSeekFailed"] + summary["lossyInputSeekFailed"],
+        "pipeFailuresConditional": summary["pipeFailed"],
+        "evidenceSHA256": sha(json.dumps(inputs, sort_keys=True, separators=(",", ":")).encode()),
+    }
+
+
 def render(exe, rate, channels, joined, lengths=LENGTHS):
     receipt = json.loads(run(exe, str(rate), str(channels), *map(str, lengths), data=joined))
     require(receipt["frames"] == sum(lengths), "render-count")
@@ -390,6 +471,12 @@ def verify_pair(case, directory, exe):
                 row["lossySeek"] = lossy_seek(case, path, reference, raw)
             else:
                 row["losslessSeek"] = lossless_seek(case, path, pcm, reference)
+        # Keep the raw transport evidence even if the separate replay fails.
+        try:
+            facts["sampleSeek"] = sample_seek(case, index, path, reference, decoded)
+            require(sha(path.read_bytes()) == facts["encodedSHA256"], "sample-source-changed")
+        except Failure as error:
+            facts["sampleSeek"] = {"error": str(error)}
         row["parts"].append(facts)
         joined.extend(decoded)
         start = stop
@@ -491,6 +578,33 @@ def check_lossy_seek(case, seek, tail):
         require(seek["reason"] in {"lossy-clipped", "lossy-shift", "lossy-snr"}, "seek-fidelity")
 
 
+def check_sample_seek(case, index, measured, reference):
+    start, length = case.rate // 25, LENGTHS[index]
+    stride = case.channels * 4
+    keys = {"startFrame", "frames", "suffixSHA256"}
+    require(type(measured["startFrame"]) is int and measured["startFrame"] == start
+            and type(measured["frames"]) is int and measured["frames"] == length - start,
+            "sample-range")
+    suffix = measured["suffixSHA256"]
+    require(valid_hash(suffix) and suffix != sha(b""), "sample-suffix")
+    if case.lossless:
+        require(suffix == sha(reference[start * stride:]), "sample-canonical")
+    if positions := sample_edges(case, index):
+        keys.add("edgeSHA256")
+        hashes = measured["edgeSHA256"]
+        require(isinstance(hashes, list) and len(hashes) == len(positions), "sample-edges")
+        for position, digest in zip(positions, hashes):
+            require(valid_hash(digest) and (digest == sha(b"")) == (position >= length)
+                    and (digest == suffix) == (position == start), "sample-edge")
+            if case.lossless:
+                require(digest == sha(reference[position * stride:]), "sample-edge-canonical")
+    if variants := sample_controls(case, index, reference):
+        keys.add("controlSHA256")
+        expected = {key: sha(values[-1]) for key, values in variants.items()}
+        require(measured["controlSHA256"] == expected and suffix not in expected.values(), "sample-controls")
+    require(set(measured) == keys, "sample-fields")
+
+
 def check_pair(case, row):
     metadata = {"codec": case.codec, "container": case.container, "encoder": case.encoder or case.codec,
                 "sourceBits": case.depth, "channels": case.channels, "rate": case.rate, "lossless": case.lossless}
@@ -501,8 +615,11 @@ def check_pair(case, row):
         require(row["decodedSHA256"] == sha(canonical), "lossless-hash")
     check_render(row["render"])
     parts = row["parts"]
-    require(len(parts) == len(LENGTHS), "missing-part")
-    for part, length in zip(parts, LENGTHS):
+    require(isinstance(parts, list) and len(parts) == len(LENGTHS), "missing-part")
+    stride = case.channels * 4
+    for index, (part, length) in enumerate(zip(parts, LENGTHS)):
+        offset = sum(LENGTHS[:index])
+        check_sample_seek(case, index, part["sampleSeek"], canonical[offset * stride:(offset + length) * stride])
         require(valid_hash(part["encodedSHA256"]) and part["sampleFormat"]
                 and part["layout"] in (None, "mono" if case.channels == 1 else "stereo"), "stream-facts")
         require(all(type(part[key]) is int and part[key] >= 0
@@ -583,6 +700,10 @@ def validate_receipt(data):
         require(data["summary"] == summary and all(type(v) is int for v in data["summary"].values())
                 and summary["losslessPairs"] == 50 and summary["lossyPairs"] == 7
                 and summary["edgeSeeks"] == 40 and summary["smallBlockSeekPassed"] == 11, "coverage-totals")
+        measured = sample_report(rows, summary)
+        require(measured["parts"] == 114 and measured["edgeSeeks"] == 90 and measured["negativeControls"] == 7
+                and data["sampleSeek"] == measured
+                and all(type(data["sampleSeek"][k]) is type(v) for k, v in measured.items()), "sample-summary")
         bad_seek = summary["losslessInputSeekFailed"] + summary["lossyInputSeekFailed"]
         require(data["directSeek"] == ("FAILED" if bad_seek else "PASS")
                 and data["forwardOnly"] == ("FAILED" if summary["pipeFailed"] else "PASS"), "path-status")
@@ -623,8 +744,14 @@ def check(report, directory):
     completed = "NOT RUN" if failed else "PASS"
     report["directSeek"] = "FAILED" if summary["losslessInputSeekFailed"] or summary["lossyInputSeekFailed"] else completed
     report["forwardOnly"] = "FAILED" if summary["pipeFailed"] else completed
+    sample_failures = {f"{key}:{i}": p["sampleSeek"]["error"] for key, row in rows.items()
+                       for i, p in enumerate(row["parts"]) if "error" in p["sampleSeek"]}
+    if sample_failures or failed:
+        report["sampleSeek"] = {"status": "FAILED" if sample_failures else "NOT RUN", "failures": sample_failures}
+    else:
+        report["sampleSeek"] = sample_report(rows, summary)
     require(source_hashes() == report["sources"], "source-changed-during-run")
-    report["status"] = "FAILED" if failed else "PASS"
+    report["status"] = "FAILED" if failed or sample_failures else "PASS"
 
 
 def main():
@@ -673,6 +800,8 @@ def main():
           json.dumps(report.get("summary") or report.get("missing") or report.get("error")))
     if report.get("failures"):
         print(json.dumps(report["failures"], sort_keys=True))
+    if report.get("sampleSeek"):
+        print("Sample-index replay requires the same authorized seekable original", json.dumps(report["sampleSeek"]))
     if report.get("directSeek"):
         print(f"{report['directSeek']} complete input-side seek coverage")
         print(f"{report['forwardOnly']} complete forward-only parity")

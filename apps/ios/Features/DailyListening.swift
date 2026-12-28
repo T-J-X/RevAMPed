@@ -40,7 +40,7 @@ struct DailyLibrary: Equatable, Sendable {
         var accessible = [Track]()
         var prepared: PersonalDiscovery.Catalog?
         var ready = Set<MediaID>()
-        var verifiedMixSource: Track?
+        var retainedSeed: Track?
         switch scope {
         case .device(let library):
             // The loaded registry is authoritative even when another item looks identical.
@@ -77,16 +77,12 @@ struct DailyLibrary: Equatable, Sendable {
                 guard !Task.isCancelled, local.matchesRetainedOriginal(local),
                       saved.updateValue(local, forKey: local.id) == nil else { return empty }
             }
+            if let id = mixAnchor?.id ?? current { retainedSeed = saved[id] }
             var seen = Set<MediaID>()
             for track in tracks where belongs(track.id) {
                 guard !Task.isCancelled, seen.insert(track.id).inserted else { return empty }
                 if let local = saved.removeValue(forKey: track.id), track.matchesRetainedOriginal(local) {
                     ready.insert(track.id)
-                    if let mixAnchor, mixAnchor.id == track.id, let bytes = local.parts.first?.size,
-                       mixAnchor.matchesRetainedOriginal(local),
-                       track.retainedEdition(bytes: bytes) == mixAnchor.retainedEdition(bytes: bytes) {
-                        verifiedMixSource = track
-                    }
                 } else if !track.matchesRetainedOriginal(track) {
                     continue
                 }
@@ -137,8 +133,8 @@ struct DailyLibrary: Equatable, Sendable {
             return Selection(picks: [], hasDownloads: !ready.isEmpty, basis: nil)
         }
         if let mixAnchor {
-            let selected = verifiedMixSource ?? mixAnchor
-            let picks = PersonalDiscovery.songMix(around: selected, in: catalog, favourites: liked,
+            let picks = PersonalDiscovery.songMix(around: mixAnchor, in: catalog,
+                retainedAnchor: retainedSeed, favourites: liked,
                 excluding: excluded, offlineReady: ready, offlineOnly: downloadsOnly,
                 history: listened, day: rankingTime)
             return Selection(picks: picks, hasDownloads: !ready.isEmpty,
@@ -163,7 +159,8 @@ struct DailyLibrary: Equatable, Sendable {
             if !selection.picks.isEmpty { return selection }
         }
         guard !Task.isCancelled else { return empty }
-        if let current, let anchor = catalog.track(for: current), currentEdition == nil || currentEdition == anchor {
+        if let current, let anchor = catalog.track(for: current),
+           currentEdition.map({ anchor.matchesDiscoverySeed($0, retained: ready.contains(current) ? retainedSeed : nil) }) ?? true {
             let selection = rank([current], basis: .current(anchor.title))
             if !selection.picks.isEmpty { return selection }
         }

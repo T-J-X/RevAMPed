@@ -356,6 +356,72 @@ extension QueueLifetime {
         && controller.player.playPositions.count == previousStarts + 1)
   }
 
+  static func searchNextPage(_ w: World) async throws {
+    let model = w.model
+    let a = w.saved.track
+    let b = Track(id: MediaID(account: a.id.account, server: a.id.server, library: a.id.library, key: "next"),
+                  title: "Next", artist: a.artist, album: "Study")
+    model.plex.discovered = [try unwrap(model.selectedServer)]
+    model.plex.sections = [try unwrap(model.selectedLibrary)]
+    model.plex.songs = [a]
+    model.plex.total = 2
+    model.plex.next = 1
+    await model.refresh()
+    let first = try unwrap(model.musicPageAction)
+    let search = SearchFixture(model: model)
+    try await search.find(a.artist)
+    check("search.page.has-matches", search.matchCount == 1)
+    model.plex.songs = [b]
+    model.plex.next = nil
+
+    let dismissed = try unwrap(search.request(first))
+    search.disappear()
+    await dismissed.value
+    check("search.page.dismissed", model.plex.pageStarts == [0] && model.musicPageAction == first)
+
+    try await search.find("No matching artist")
+    check("search.page.empty", search.matchCount == 0)
+    let edited = try unwrap(search.request(first))
+    search.edit("Different search")
+    await edited.value
+    check("search.page.edited", model.plex.pageStarts == [0] && model.tracks == [a])
+
+    try await search.find(a.artist)
+    let filtered = try unwrap(search.request(first))
+    search.downloadsOnly(true)
+    await filtered.value
+    check("search.page.filter", model.plex.pageStarts == [0] && model.musicPageAction == first)
+    search.downloadsOnly(false)
+    try await search.find(a.artist)
+
+    let gate = AppModel.LeaseGate()
+    model.plex.suspend = { await gate.wait() }
+    let waiting = try unwrap(search.request(first))
+    while gate.pending == nil { await Task.yield() }
+    check("search.page.loading", model.isLoading && model.plex.pageStarts == [0, 1])
+    search.disappear()
+    gate.release()
+    await waiting.value
+    model.plex.suspend = nil
+    check("search.page.cancelled", model.tracks == [a] && model.musicPageAction == first && !model.isLoading)
+
+    try await search.find(a.artist)
+    model.plex.fault = .offline
+    let failed = try unwrap(search.request(first))
+    await failed.value
+    let retry = try unwrap(model.musicPageAction)
+    check("search.page.retry", retry.problem == .request && !retry.needsRefresh && retry != first)
+    check("search.page.no-duplicate", search.request(first) == nil && model.plex.pageStarts == [0, 1, 1])
+    model.plex.fault = nil
+    let successful = try unwrap(search.request(retry))
+    await successful.value
+    check("search.page.recovered", model.tracks == [a, b] && model.musicPageAction == nil
+      && model.plex.pageStarts == [0, 1, 1, 1])
+    try await search.find(a.artist)
+    check("search.page.both", search.matchCount == 2 && search.request(retry) == nil)
+    check("search.page.quiet", model.playback.snapshot == w.legacy && model.playback.player.playPositions.isEmpty)
+  }
+
   static func searchDismissal(_ w: World) async throws {
     let model = w.model
     let controller = model.playback
@@ -582,6 +648,7 @@ extension QueueLifetime {
   }
 
   static func main() async {
+    await endScenarios()
     await run("refused", refusalAndExplicitRetry)
     await run("latest", latestScrubFirst)
     await run("precision", seekPrecision)
@@ -616,6 +683,7 @@ extension QueueLifetime {
       await run("dismiss.\(action.rawValue)") { try await queueDismissal($0, action: action) }
     }
     await run("dismiss.search", searchDismissal)
+    await run("search.page", searchNextPage)
     await run("button", buttonPlay)
     await run("resume", savedPosition)
     #endif

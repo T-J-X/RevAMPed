@@ -31,7 +31,7 @@ struct RootView: View {
         TabView(selection: Binding(get: { window.destination }, set: { window.show($0) })) {
             Tab("Listen", systemImage: MusicDestination.listen.symbol, value: MusicDestination.listen) {
                 DestinationNavigation(model: model, destination: .listen, settings: $settings, queueContext: queueContext, openQueue: presentQueue) {
-                    ListenView(model: model, showsPlayer: $showsPlayer)
+                    ListenView(model: model, showsPlayer: $showsPlayer) { settings = .connectedServices }
                 }
             }
             Tab("Library", systemImage: MusicDestination.library.symbol, value: MusicDestination.library) {

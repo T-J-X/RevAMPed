@@ -2,6 +2,7 @@
 import AppIntents
 #endif
 import Foundation
+import LibraryStore
 import PlaybackKit
 import RevAMPedDomain
 import Synchronization
@@ -93,6 +94,13 @@ struct MusicIntentCatalog: Sendable {
         try Task.checkCancellation()
         return .init(contextID: contextID, libraryID: libraryID, playlistSessionID: playlistSessionID,
                      songs: songs, albums: albums, playlists: choices, canSetEqualizer: canSetEqualizer)
+    }
+
+    /// An offline row is pinned to one retained edition for the duration
+    /// of a tap. Never encode its private artifact ID in a route or intent.
+    static func selectedOriginalID(_ track: Track, in item: OfflineTrack?) -> UUID? {
+        guard let item, item.id == track.id, item.retainedEdition == track else { return nil }
+        return item.artifactID
     }
 
     static func mediaID(_ id: MediaID) -> String {
@@ -227,6 +235,9 @@ struct MusicUserCommandClaim: Equatable, Sendable {
     let queueRevisionID: UUID
     let currentID: UUID?
     let isShuffled: Bool
+    /// Synchronous tap evidence for Downloads. Never persisted or included
+    /// in a route. An empty selection is valid only for a local device or study.
+    let downloadedOriginals: [MediaID: UUID]?
 
     func matchesQueue(revision: UUID, entries: [QueueEntry], currentID: UUID?, isShuffled: Bool) -> Bool {
         queueRevisionID == revision && self.currentID == currentID &&
@@ -236,16 +247,20 @@ struct MusicUserCommandClaim: Equatable, Sendable {
 
 /// Pure bookkeeping used by the one real model. Eligibility remains the model's authority.
 struct MusicIntentCommandFence: Sendable {
+    /// A CarPlay tap can wait for launch before it has a claim. Keep an
+    /// independent stamp so even an empty-to-empty retirement cancels it.
+    private(set) var revision = UUID()
     private(set) var current: MusicUserCommandClaim?
     private var dispatchedID: UUID?
 
     mutating func admit(_ command: MusicUserCommand, context: MusicCommandContext,
                         snapshot: QueueSnapshot, queueRevisionID: UUID, isShuffled: Bool,
-                        eligible: Bool) -> MusicUserCommandClaim? {
+                        eligible: Bool, downloadedOriginals: [MediaID: UUID]? = nil) -> MusicUserCommandClaim? {
         guard eligible else { return nil }
         let claim = MusicUserCommandClaim(id: UUID(), context: context, command: command,
             queueEntries: snapshot.entries, queueRevisionID: queueRevisionID,
-            currentID: snapshot.currentID, isShuffled: isShuffled)
+            currentID: snapshot.currentID, isShuffled: isShuffled, downloadedOriginals: downloadedOriginals)
+        revision = claim.id
         current = claim
         dispatchedID = nil
         return claim
@@ -263,11 +278,18 @@ struct MusicIntentCommandFence: Sendable {
         isCurrent(claim) && dispatchedID == claim.id
     }
 
-    mutating func retire() { current = nil; dispatchedID = nil }
+    mutating func retire() {
+        revision = UUID()
+        current = nil
+        dispatchedID = nil
+    }
 
     @discardableResult mutating func retire(ifCurrent claim: MusicUserCommandClaim) -> Bool {
         guard isCurrent(claim) else { return false }
-        retire()
+        // Deferred cancellation only cleans up this claim. A newer tap
+        // may already be waiting with the same command revision.
+        current = nil
+        dispatchedID = nil
         return true
     }
 }

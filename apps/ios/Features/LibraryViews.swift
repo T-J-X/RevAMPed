@@ -220,7 +220,7 @@ struct CollectionBrowser: View {
                 } else {
                     LibrarySourceHeader(title: model.selectedLibrary?.title, server: model.selectedServer?.name, count: tracks.count)
                 }
-                if let error = model.error ?? (offline ? nil : model.musicRefreshMessage), !tracks.isEmpty {
+                if let error = model.error ?? (offline || model.musicPageAction != nil ? nil : model.musicRefreshMessage), !tracks.isEmpty {
                     StatusMessage(title: error)
                 }
                 Picker("Browse by", selection: $category) {
@@ -268,7 +268,7 @@ struct CollectionBrowser: View {
                                 ContentUnavailableView.search(text: input.query)
                                     .accessibilityIdentifier(offline ? "offline.search.empty" : "library.search.empty")
                             }
-                            if !offline && !isDevice && model.hasMoreTracks {
+                            if !offline && !isDevice && model.hasMoreTracks && model.musicPageAction?.problem == nil {
                                 Text("Search covers the music loaded so far. Load more to include the rest of your library.")
                                     .font(.subheadline).foregroundStyle(Prism.secondaryText)
                                     .fixedSize(horizontal: false, vertical: true)
@@ -788,6 +788,8 @@ private struct LibraryBrowserEmptyState: View {
                 .accessibilityIdentifier("library.device.empty")
         } else if !offline && model.isLoading {
             ProgressView("Loading music…").frame(maxWidth: .infinity, minHeight: 160)
+        } else if offline && model.musicNeedsReopen {
+            SavedMusicReopenNotice()
         } else if offline {
             ContentUnavailableView {
                 Label("Music that goes with you", systemImage: "arrow.down.circle")
@@ -810,12 +812,63 @@ private struct LibraryBrowserEmptyState: View {
             }
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("offline.empty")
+        } else if model.musicNeedsReopen {
+            ContentUnavailableView("Library needs to reopen", systemImage: "externaldrive.badge.exclamationmark")
+                .accessibilityIdentifier("library.reopen")
         } else if model.error != nil || model.musicRefreshMessage != nil {
             ContentUnavailableView("Music couldn’t be loaded", systemImage: "wifi.exclamationmark", description: Text("Try refreshing the selected library. Your downloaded music is available in Downloads."))
                 .accessibilityIdentifier("library.error.empty")
         } else {
             ContentUnavailableView("Your library is empty", systemImage: "music.note", description: Text("Refresh to check for music, or choose another library in Settings → Connected Services."))
                 .accessibilityIdentifier("library.empty")
+        }
+    }
+}
+
+/// Library and Search present one recovery action for the same catalog page.
+struct MusicPageControl: View {
+    let page: AppModel.MusicPageAction
+    let isLoading: Bool
+    let identifier: String
+    let submit: () -> Void
+
+    private var explanation: LocalizedStringKey? {
+        switch page.problem {
+        case .request: "More songs couldn’t be loaded. Your current list is still available."
+        case .save: "More songs couldn’t be saved. Your current list is unchanged."
+        case .changed: "The next songs didn’t match this list. Refresh your library to continue."
+        case .refresh: "Music couldn’t be refreshed. Showing the last available songs."
+        case .reopen: LocalizedStringKey(AppModel.MusicPageAction.reopenMessage)
+        case nil: nil
+        }
+    }
+
+    private var title: LocalizedStringKey {
+        if isLoading { return "Loading music…" }
+        if page.needsRefresh { return "Refresh library" }
+        return page.problem == nil ? "Load more music" : "Try loading more music"
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let explanation, !isLoading {
+                Text(explanation)
+                    .font(.subheadline)
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier(identifier + ".message")
+            }
+            if page.problem != .reopen {
+                Button(action: submit) {
+                    Label(title, systemImage: page.problem == nil ? "arrow.down" : "arrow.clockwise")
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .buttonStyle(.glass)
+                .disabled(isLoading)
+                .accessibilityIdentifier(identifier)
+            }
         }
     }
 }
@@ -828,21 +881,16 @@ private struct LibraryBrowserRecovery: View {
         if !offline && !model.isUsingDeviceLibrary {
             let context = model.libraryPresentationID
             VStack(alignment: .leading, spacing: 12) {
-                if model.hasMoreTracks {
-                    Button {
+                if let page = model.musicPageAction {
+                    MusicPageControl(page: page, isLoading: model.isLoading, identifier: "library.loadmore") {
                         Task {
                             guard context == model.libraryPresentationID else { return }
-                            await model.loadMore()
+                            await model.loadMore(page)
                         }
-                    } label: {
-                        Label(model.isLoading ? "Loading more music…" : "Load more music", systemImage: "arrow.down")
-                            .frame(maxWidth: .infinity, minHeight: 44)
                     }
-                    .buttonStyle(.glass)
-                    .disabled(model.isLoading)
-                    .accessibilityIdentifier("library.loadmore")
                 }
-                if model.error != nil || model.musicRefreshMessage != nil || (!model.isLoading && model.tracks.isEmpty) {
+                if model.musicPageAction == nil,
+                   model.error != nil || model.musicRefreshMessage != nil || (!model.isLoading && model.tracks.isEmpty) {
                     Button("Refresh library", systemImage: "arrow.clockwise") {
                         Task {
                             guard context == model.libraryPresentationID else { return }
@@ -1163,10 +1211,12 @@ struct CollectionDetailView: View {
                         }
                         CollectionTrackList(model: model, tracks: snapshot.tracks, downloadedIDs: snapshot.downloadedIDs, offline: offline)
                     }
-                    if !offline && library == nil && model.hasMoreTracks {
-                        Text("This collection includes the music loaded so far. Load more to include additional tracks.")
-                            .font(.subheadline).foregroundStyle(Prism.secondaryText)
-                            .fixedSize(horizontal: false, vertical: true)
+                    if !offline, library == nil, let page = model.musicPageAction {
+                        if page.problem == nil {
+                            Text("This collection includes the music loaded so far. Load more to include additional tracks.")
+                                .font(.subheadline).foregroundStyle(Prism.secondaryText)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                         LibraryBrowserRecovery(model: model, offline: false)
                     }
                 } else {

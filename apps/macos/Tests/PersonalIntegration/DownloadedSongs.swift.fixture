@@ -1,0 +1,303 @@
+// The Linux replay uses the app's Play, Play Next, Add to Queue and
+// acquisition bodies. No view, provider, audio session or device is opened.
+// INSERT struct MacDownloadedPlaylistContext:
+// INSERT enum MacDownloadedPlaylistPhase:
+// INSERT struct MacDownloadedPlaylistOperationState:
+// INSERT enum MacDownloadedPlaylistError:
+// INSERT enum MacPlaybackActionError:
+extension ReviewHost {
+    // INSERT Songs var personalQueueStamp:
+    // INSERT Songs private var queueCommand:
+    // INSERT func captureDownloadedPlaylistContext()
+    // INSERT func matchesDownloadedPlaylistContext(
+    // INSERT private func checkDownloadedPlaylistContext(
+    // INSERT private func hideRetiredDownloads(
+    // INSERT private func clearSavedListings()
+    // INSERT private static func downloadedPlaylistRemovalKey(
+    // INSERT private func publishDownloadedPlaylists(
+    // INSERT private func publishRetainedFiles(
+    // INSERT func refreshDownloadedPlaylists(
+    // INSERT private func canDispatchQueueAction(
+    // INSERT func play(_ selection:
+    // INSERT private func startQueuePlay(
+    // INSERT func intentPause()
+
+    func deliverOlderRead(_ saved: MacSavedMusicInventory, context: MacDownloadedPlaylistContext) {
+        publishDownloadedPlaylists(saved.playlists, context: context)
+        publishRetainedFiles(saved.retained)
+    }
+
+    func reportFailedStore(_ store: LibraryStore) async -> Bool {
+        await hideRetiredDownloads(in: store)
+    }
+
+    func settleSong() async {
+        await savedPlayCheck?.value
+        await playbackTask?.value
+    }
+}
+
+extension MacPersonalJourney {
+    private enum SongControl: CaseIterable { case play, next, append }
+    private enum SongSurface: CaseIterable { case track, album, search, mix }
+
+    private func songHost() async throws -> ReviewHost {
+        let app = ReviewHost(host, store)
+        app.accountID = "person"
+        app.contextID = context.presentationID
+        app.retainedMusic = try await MacRetainedMusic.read(in: store, account: "person")
+        let prior = [QueueEntry(track: retained.track), QueueEntry(track: retained.track)]
+        app.restoringQueue = true
+        let restored = app.apply(.init(entries: prior, currentID: prior[0].id, position: 0.02))
+        app.restoringQueue = false
+        try #require(restored)
+        return app
+    }
+
+    private func songChoice(_ surface: SongSurface, app: ReviewHost,
+                            window: MacMusicSearchSession) async throws -> MacQueueSelection {
+        let track = retained.track, scope = app.musicSearchScope
+        switch surface {
+        case .track:
+            return .init(tracks: [track], policy: .downloadedOnly, presentation: scope.presentation)
+        case .album:
+            let plan = MacAlbumPlayback([track, track], source: .saved(personID: "person", originals: app.retainedOriginals),
+                                        presentation: scope.presentation)
+            try #require(plan.availableCount == 2)
+            return plan.selection
+        case .search:
+            let request = MacMusicSearchRequest("garden", scope: scope, onlyOnDisk: true)
+            await window.update(request, inventory: .init(scope: scope, tracks: [], records: [],
+                retained: app.retainedMusic.tracks, ready: app.downloadedIDs, editions: app.retainedOriginals),
+                groupCollections: false, debounce: false)
+            let results = try #require(window.current(request))
+            let row = try #require(results.songs.first)
+            var selected = try #require(results.selection(row, request: request, current: scope))
+            let admission = try #require(window.admission)
+            selected.search = admission
+            return selected
+        case .mix:
+            var candidate = track
+            candidate.genres = ["Ambient"]
+            let anchor = Track(id: .init(account: "person", server: "fixture", library: "music", key: "2"),
+                               title: "Second seed", artist: track.artist, album: track.album,
+                               genres: candidate.genres, parts: track.parts)
+            let file = folder.root.appendingPathComponent("LocalFilenameOnly.wav")
+            _ = try await store.importOriginalFile(file, track: candidate, part: try #require(candidate.parts.first),
+                                                    retentionID: "manual")
+            _ = try await store.importOriginalFile(file, track: anchor, part: try #require(anchor.parts.first),
+                                                    retentionID: "mix")
+            app.retainedMusic = try await MacRetainedMusic.read(in: store, account: "person")
+            let source = MacListeningSource.plex(principal, server: "fixture", library: "music")
+            let seed = MacQueueSelection(tracks: [anchor], policy: .downloadedOnly, presentation: scope.presentation)
+            let launch = try #require(MacSongMixSource(seed, scope: scope, source: source))
+            let input = MacDailyListening(source: source, tracks: [], retained: app.retainedMusic.tracks,
+                readyIDs: app.downloadedIDs, downloadsOnly: true, mixAnchor: anchor,
+                day: Date(timeIntervalSince1970: 10_000), editions: app.retainedOriginals)
+            let mix = await input.prepare()
+            return try #require(launch.queueChoice([candidate], from: mix))
+        }
+    }
+
+    private func replaceSong(_ original: OfflineTrack) async throws -> OfflineTrack {
+        let file = folder.root.appendingPathComponent("LocalFilenameOnly.wav")
+        let part = try #require(original.track.parts.first)
+        let fresh = try await store.importOriginalFile(file, track: original.track, part: part, retentionID: "manual")
+        try #require(fresh.artifactID != original.artifactID && fresh.track == original.track && fresh.bytes == original.bytes)
+        return fresh
+    }
+
+    @Test(arguments: SongSurface.allCases, SongControl.allCases)
+    private func downloadedSongChoiceStaysBoundUntilOpen(surface: SongSurface, control: SongControl) async throws {
+        let app = try await songHost(), search = MacMusicSearchSession()
+        let prior = app.playback.queue
+        let choice = try await songChoice(surface, app: app, window: search)
+        let chosen = try #require(app.retainedMusic.files[retained.id])
+        let accepted = control == .play ? app.play(choice) : app.append(choice, playNext: control == .next)
+        try #require(accepted)
+        search.retire()
+        await app.settleSong()
+        let rows = app.playback.queue.filter { !prior.contains($0) }
+        try #require(rows.map(\.track) == choice.tracks)
+        #expect(Set(rows.map(\.id)).count == rows.count)
+        #expect(rows.allSatisfy { app.playback.selectedOriginalID(for: $0) == chosen.artifactID })
+        switch control {
+        case .play: #expect(app.playback.queue == rows && app.playback.currentEntryID == rows.first?.id)
+        case .next: #expect(app.playback.queue == [prior[0]] + rows + [prior[1]])
+        case .append: #expect(app.playback.queue == prior + rows)
+        }
+        let row = try #require(rows.last)
+        let first = try await app.openSaved(row)
+        #expect(await store.leases[chosen.artifactID] == 1)
+        try await first.close()
+        _ = try await replaceSong(chosen)
+        await #expect(throws: PlaybackSourceResolutionError.downloadedOnlyRequiresLocalFile) {
+            let unexpected = try await app.openSaved(row)
+            try await unexpected.close()
+        }
+        #expect(app.playbackLeaseIDs.isEmpty)
+        #expect(await store.leases.isEmpty)
+    }
+
+    private enum BeforeSong: CaseIterable {
+        case replaced, missing, corrupt, unconfirmedWrite, pause, edit, departure, cancelled, newListing, newerSavedPlaylist
+    }
+    @Test(arguments: BeforeSong.allCases)
+    private func interruptedDownloadedPlayPreservesQueue(before: BeforeSong) async throws {
+        let app = try await songHost()
+        let choice = try await songChoice(.track, app: app, window: MacMusicSearchSession())
+        let old = app.playback.snapshot, revision = app.playback.queueRevisionID
+        if before == .replaced { _ = try await replaceSong(retained) }
+        if before == .unconfirmedWrite {
+            let fault = Mutex(false)
+            let uncertain = try LibraryStore(root: folder.root, manifestWriter: { data, destination in
+                try data.write(to: destination, options: .atomic)
+                if fault.withLock({ $0 }) { throw LocalMusicImportError.storageFailure }
+            })
+            app.store = uncertain
+            fault.withLock { $0 = true }
+            await #expect(throws: MusicError.self) { try await uncertain.saveQueue(old, account: "person") }
+            try #require(await uncertain.manifestRequiresReopen)
+        }
+        if before == .missing || before == .corrupt {
+            let url = try #require(try await store.localURL(for: retained.id))
+            try #require(url.path.hasPrefix(folder.root.path + "/"))
+            if before == .missing {
+                try FileManager.default.removeItem(at: url)
+            } else {
+                var bytes = try Data(contentsOf: url)
+                bytes[100] ^= 1
+                try bytes.write(to: url, options: .atomic)
+            }
+        }
+        let command = app.musicIntentCommands.current
+        try #require(app.play(choice))
+        switch before {
+        case .pause: try await app.intentPause()
+        case .edit:
+            let extra = QueueEntry(track: retained.track)
+            let appended = app.playback.model.append(entries: [extra])
+            try #require(appended)
+            app.playback.model.undo()
+        case .departure: app.contextID = UUID()
+        case .cancelled: (app.savedPlayCheck ?? app.playbackTask)?.cancel()
+        case .newListing: app.catalogRevision = UUID()
+        case .newerSavedPlaylist: app.downloadedPlaylistPlaybackRequest = UUID()
+        default: break
+        }
+        await app.settleSong()
+        #expect(app.playback.snapshot == old)
+        if before != .edit { #expect(app.playback.queueRevisionID == revision) }
+        if before == .pause { #expect(app.playback.pauses == 1) }
+        else { #expect(app.musicIntentCommands.current == command) }
+        if before == .newListing { #expect(app.message != nil) }
+        if before == .newerSavedPlaylist { #expect(app.message == nil) }
+        if before == .unconfirmedWrite {
+            #expect(app.message?.contains("Reopen your library") == true)
+            #expect(await app.store?.leases.isEmpty == true)
+        }
+        if before == .replaced || before == .missing || before == .corrupt {
+            #expect(app.message != nil)
+            if before == .replaced {
+                let current = try #require(app.retainedMusic.file(for: retained.track))
+                try #require(current.artifactID != retained.artifactID)
+                try #require(app.play(choice))
+                await app.settleSong()
+                let row = try #require(app.playback.queue.first)
+                #expect(app.playback.selectedOriginalID(for: row) == current.artifactID)
+            }
+        }
+        #expect(app.playbackLeaseIDs.isEmpty)
+        #expect(await store.leases.isEmpty)
+    }
+
+    @Test func downloadedCheckDoesNotReplaceNewerAutomaticPlay() async throws {
+        let app = try await songHost()
+        let saved = try await songChoice(.album, app: app, window: MacMusicSearchSession())
+        try #require(app.play(saved))
+        let automatic = MacQueueSelection(tracks: [retained.track], policy: .automatic, presentation: app.contextID)
+        try #require(app.play(automatic))
+        await app.settleSong()
+        let current = try #require(app.playback.queue.first)
+        #expect(app.playback.queue.count == 1 && current.playbackPolicy == .automatic)
+        #expect(app.playback.selectedOriginalID(for: current) == nil)
+        #expect(app.message == nil)
+    }
+
+    private enum RetiredDiscovery: CaseIterable { case play, refresh, saveQueue, acquire }
+
+    @Test(arguments: RetiredDiscovery.allCases)
+    private func retiredDownloadsCannotReachQueue(after: RetiredDiscovery) async throws {
+        let app = try await songHost()
+        let fault = Mutex(false)
+        let live = try LibraryStore(root: folder.root, manifestWriter: { data, destination in
+            try data.write(to: destination, options: .atomic)
+            if fault.withLock({ $0 }) { throw LocalMusicImportError.storageFailure }
+        })
+        app.store = live
+        try await live.saveDownloadedPlaylistSnapshot(collectionID: "old", account: "person", title: "Synthetic",
+            occurrences: [.init(track: retained.track)])
+        let context = try #require(app.captureDownloadedPlaylistContext())
+        try await app.refreshDownloadedPlaylists(expectedContext: context)
+        try #require(app.downloadedPlaylistSnapshots.count == 1)
+        let prior = try await MacSavedMusicInventory.read(in: live, account: "person")
+        let choice = try await songChoice(.track, app: app, window: MacMusicSearchSession())
+        try #require(app.canAppend(choice))
+        let old = app.playback.snapshot, revision = app.playback.queueRevisionID
+        fault.withLock { $0 = true }
+        if after == .saveQueue {
+            app.lastSavedQueue = nil
+            app.notify()
+            await app.queueSaveTask?.value
+        } else {
+            await #expect(throws: MusicError.self) { try await live.saveQueue(old, account: "person") }
+        }
+        try #require(await live.manifestRequiresReopen)
+        switch after {
+        case .play:
+            try #require(app.play(choice))
+            await app.settleSong()
+        case .refresh:
+            await #expect(throws: MusicError.self) { try await app.refreshDownloadedPlaylists(expectedContext: context) }
+        case .saveQueue: break
+        case .acquire:
+            let row = QueueEntry(track: retained.track, playbackPolicy: .downloadedOnly)
+            await #expect(throws: MusicError.self) { _ = try await app.openSaved(row) }
+        }
+        #expect(app.downloadsRequireReopen)
+        #expect(app.downloadedIDs.isEmpty && app.downloadedPlaylistSnapshots.isEmpty)
+        app.deliverOlderRead(prior, context: context)
+        #expect(app.downloadedIDs.isEmpty && app.downloadedPlaylistSnapshots.isEmpty)
+        #expect(!app.canAppend(choice))
+        #expect(!app.append(choice, playNext: true))
+        #expect(!app.append(choice, playNext: false))
+        #expect(app.playback.snapshot == old && app.playback.queueRevisionID == revision)
+        #expect(await live.leases.isEmpty)
+        await #expect(throws: MacDownloadedPlaylistError.reopenLibrary) {
+            try await app.refreshDownloadedPlaylists(expectedContext: context)
+        }
+
+        // A late failure from an abandoned Store cannot retire the new one.
+        let reopened = try LibraryStore(root: folder.root)
+        let fresh = ReviewHost(host, reopened)
+        fresh.accountID = "person"
+        let current = try #require(fresh.captureDownloadedPlaylistContext())
+        try await fresh.refreshDownloadedPlaylists(expectedContext: current)
+        let retired = await fresh.reportFailedStore(live)
+        #expect(!retired && !fresh.downloadsRequireReopen)
+        #expect(fresh.downloadedIDs.contains(retained.id) && fresh.downloadedPlaylistSnapshots.count == 1)
+
+        if after == .saveQueue {
+            let reject = Mutex(false)
+            let rollback = try LibraryStore(root: folder.root, manifestWriter: { data, destination in
+                if reject.withLock({ $0 }) { throw LocalMusicImportError.storageFailure }
+                try data.write(to: destination, options: .atomic)
+            })
+            fresh.store = rollback
+            reject.withLock { $0 = true }
+            await #expect(throws: MusicError.self) { try await rollback.saveQueue(.init(), account: "person") }
+            let ambiguous = await fresh.reportFailedStore(rollback)
+            #expect(!ambiguous && !fresh.downloadsRequireReopen && fresh.downloadedIDs.contains(retained.id))
+        }
+    }
+}

@@ -1051,7 +1051,7 @@ struct MacDownloadedPlaylistFlowChecks {
                 let entries = try await f.model.downloadedPlaylistQueueEntries(saved.id, expectedContext: context)
                 #expect(entries.map(\.track) == before.occurrences.map(\.track))
                 #expect(entries.allSatisfy { $0.playbackPolicy == .downloadedOnly })
-                try await f.model.enqueueDownloadedPlaylist(saved.id, expectedContext: context)
+                try await f.model.enqueueDownloadedPlaylist(current, expectedContext: context)
                 try await f.model.retryDownloadedPlaylist(saved.id, expectedContext: context)
                 await f.model.settleDownloadedPlaylistFlowChecks()
                 let retried = try await f.saved(saved.id)
@@ -1226,7 +1226,7 @@ struct MacDownloadedPlaylistFlowChecks {
             let entries = try await f.model.downloadedPlaylistQueueEntries(saved.id, expectedContext: current)
             #expect(entries.map(\.track) == saved.occurrences.prefix(2).map(\.track))
             #expect(entries.count == 2 && entries.allSatisfy { $0.playbackPolicy == .downloadedOnly })
-            try await f.model.enqueueDownloadedPlaylist(saved.id, expectedContext: current)
+            try await f.model.enqueueDownloadedPlaylist(surviving, expectedContext: current)
             try await f.model.retryDownloadedPlaylist(saved.id, expectedContext: current)
             await f.model.settleDownloadedPlaylistFlowChecks()
             let retried = try await f.saved(saved.id)
@@ -1482,6 +1482,55 @@ struct MacDownloadedPlaylistFlowChecks {
         }
     }
 
+    @Test func savedPlaylistActionsRequireTheDisplayedOriginalsAndAnExplicitRetry() async throws {
+        try await withFixture { f in
+            let context = try f.context()
+            let original = try await f.seedManual()
+            let rows: [DownloadedPlaylistOccurrence] = [
+                .init(track: original.track), .init(track: f.track("102")), .init(track: original.track)
+            ]
+            _ = try await f.store.saveDownloadedPlaylistSnapshot(collectionID: "mac-playlist:" + UUID().uuidString.lowercased(),
+                account: f.account, title: "Repeat", occurrences: rows)
+            try await f.model.refreshDownloadedPlaylists(expectedContext: context)
+            let displayed = try #require(f.model.downloadedPlaylistSnapshots.first)
+            #expect(displayed.availableOccurrenceCount == 2 && displayed.containsOriginal(original))
+            let stamp = f.model.personalQueueStamp
+            let before = f.model.transport.queueEntries
+            let calls = await f.transport.ledger()
+            let replacement = try await f.seedManual()
+            #expect(replacement.artifactID != original.artifactID)
+            await #expect(throws: MacDownloadedPlaylistError.selectionChanged) {
+                try await f.model.playDownloadedPlaylist(displayed, expectedContext: context, stamp: stamp)
+            }
+            try await f.model.refreshDownloadedPlaylists(expectedContext: context)
+            let partial = try #require(f.model.downloadedPlaylistSnapshots.first)
+            #expect(partial.containsOriginal(replacement) && partial.availableOccurrenceIDs == displayed.availableOccurrenceIDs)
+            _ = try await f.seedManual("102")
+            let selected = Set(rows.reversed().map(\.id))
+            await #expect(throws: MacDownloadedPlaylistError.selectionChanged) {
+                try await f.model.enqueueDownloadedPlaylist(partial, selectedOccurrenceIDs: selected,
+                    playNext: true, expectedContext: context, stamp: stamp)
+            }
+            try await f.model.refreshDownloadedPlaylists(expectedContext: context)
+            let ready = try #require(f.model.downloadedPlaylistSnapshots.first)
+            #expect(ready.availableOccurrenceCount == 3)
+            await #expect(throws: MacDownloadedPlaylistError.selectionChanged) {
+                try await f.model.enqueueDownloadedPlaylist(partial, expectedContext: context, stamp: stamp)
+            }
+            #expect(f.model.transport.queueEntries == before && f.model.personalQueueStamp == stamp)
+            #expect(!f.model.transport.isPlaying)
+            try await f.model.enqueueDownloadedPlaylist(ready, selectedOccurrenceIDs: selected,
+                                                        expectedContext: context, stamp: stamp)
+            await f.model.settleDownloadedPlaylistFlowChecks()
+            let queued = f.model.transport.queueEntries
+            #expect(queued.map(\.track) == rows.map(\.track))
+            #expect(Set(queued.map(\.id)).count == 3)
+            #expect(queued.allSatisfy { $0.playbackPolicy == .downloadedOnly })
+            #expect(await f.store.queue(account: f.account).entries == queued)
+            #expect(await f.transport.ledger() == calls)
+        }
+    }
+
     @Test func scopedSnapshotsAndCanonicalQueueSelectionKeepFreshOfflineOccurrenceIDs() async throws {
         try await withFixture { f in
             let context = try f.context()
@@ -1504,12 +1553,12 @@ struct MacDownloadedPlaylistFlowChecks {
             let unavailable = Set([try #require(partial.occurrences.last?.id)])
             #expect(try await f.model.downloadedPlaylistQueueEntries(partial.id, selectedOccurrenceIDs: unavailable, expectedContext: context).isEmpty)
             await #expect(throws: MacDownloadedPlaylistError.invalidSelection) {
-                try await f.model.enqueueDownloadedPlaylist(partial.id, selectedOccurrenceIDs: unavailable, expectedContext: context)
+                try await f.model.enqueueDownloadedPlaylist(partial, selectedOccurrenceIDs: unavailable, expectedContext: context)
             }
             await #expect(throws: MacDownloadedPlaylistError.invalidSelection) {
                 try await f.model.downloadedPlaylistQueueEntries(partial.id, selectedOccurrenceIDs: [UUID()], expectedContext: context)
             }
-            try await f.model.enqueueDownloadedPlaylist(partial.id, selectedOccurrenceIDs: selected, expectedContext: context)
+            try await f.model.enqueueDownloadedPlaylist(partial, selectedOccurrenceIDs: selected, expectedContext: context)
             await f.model.settleDownloadedPlaylistFlowChecks()
             let queued = f.model.transport.queueEntries
             #expect(queued.map(\.track) == partial.occurrences.prefix(2).map(\.track))
@@ -1540,7 +1589,7 @@ struct MacDownloadedPlaylistFlowChecks {
             #expect(current.id != context.id)
             let beforeStaleQueue = f.model.transport.queueEntries
             await #expect(throws: MacDownloadedPlaylistError.contextChanged) {
-                try await f.model.enqueueDownloadedPlaylist(partial.id, expectedContext: context)
+                try await f.model.enqueueDownloadedPlaylist(partial, expectedContext: context)
             }
             #expect(f.model.transport.queueEntries == beforeStaleQueue)
             try await f.model.refreshDownloadedPlaylists(expectedContext: current)

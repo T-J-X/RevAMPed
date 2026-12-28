@@ -1,6 +1,6 @@
 # Private source review and signing
 
-**Status · Development only.** The canonical branch is `T-J-X/RevAMPed:main`. The initial signed recovery commit was `a759ed2b3982769c7c564c2ddea07e8eef76a6b0` with tree `310673653a831870d1bc3a1471d1aed20ea21520`. The [work queue](../POLISH_WORK_QUEUE.md) names the integration branch. A candidate is a local index tree until the owner signs it. Treat the import record as provenance for the original material.
+**Status · Development only.** The canonical branch is `T-J-X/RevAMPed:main`. The initial signed recovery commit was `a759ed2b3982769c7c564c2ddea07e8eef76a6b0` with tree `310673653a831870d1bc3a1471d1aed20ea21520`. The signed merge `4003ef1a0d1b1b49120448783671d6f490e343ae` already contains the C69 tree `805915e0e15b5cb71603464f584be37a0757bfa5`. Use the [work queue](../POLISH_WORK_QUEUE.md) for the integration branch. A candidate is a local index tree until the owner signs it. Treat the import record as provenance for the original material.
 
 ## Check the source export
 
@@ -32,7 +32,7 @@ A match establishes source identity. Inspect the actual test results, failed con
 
 Record each case with UTC, wave ID, exact parent and candidate tree, command, exit status, input and result digests, target and runtime, synthetic fixture, expected and observed result, and open gate. Preserve failed waves. Use PASS, FAILED, BLOCKED or NOT RUN per observation. Use PARTIAL for an aggregate with open gates. For UI add entry point, device class, size, appearance, text scale, accessibility, motion and power settings. Use opaque case identifiers. Exclude personal listening data, identities, raw requests, paths, PINs, tokens and private captures.
 
-1. Read the current verified GitHub head, branches and open reviews. Reconcile if the signed base changed. Review the exact staged paths and full diff including binary and mode changes.
+1. Save outstanding tracked edits, reviewed new source paths and useful test receipts separately from generated output. Read the current verified GitHub head, branches and open reviews. Compare tree IDs before replaying a previous patch. If it is already integrated, generate only the remaining delta. Reconcile if the signed base changed. Review the exact staged paths and full diff including binary and mode changes.
 2. Export the patch with `git diff --cached --binary --full-index --unified=1 --no-ext-diff --no-textconv --no-renames --no-color "$parent"`. Record SHA-256, parent, tree and target branch outside the patch. Include the passing inventory plus the four platform input records above. Bind the files with a package digest.
 3. Send the private package to Dot for owner-local GPG signing. The owner checks the current parent and the signed commit's tree and signature. Continue independent work on clearly based checkpoints. This review authorizes no remote writes or distribution.
 

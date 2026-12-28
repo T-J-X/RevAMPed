@@ -262,7 +262,7 @@ if __name__ == "__main__":
         raise SystemExit(f"Cannot run the Android tools. Check executable permissions and the writable cache. {error}")
     if any(sha(ROOT / name) != expected for name, expected in inputs.items()):
         raise SystemExit("Inputs changed while verifying. Capture a fresh wave.")
-    receipt = {"wave": "C25e", "runUTC": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    receipt = {"wave": "C81", "runUTC": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                "build": "unsigned", "flavor": flavor, "permissions": permissions, "api": 35, "scope": "synthetic", "device": "NOT RUN",
                "classes": "PASS", "tests": "NOT RUN" if args.build_only else "PASS",
                "results": outcomes, "artifact": "unsigned API 35, min API 30, arm64-v8a and x86_64",
@@ -271,6 +271,28 @@ if __name__ == "__main__":
                "inputs": inputs,
                "outputs": {p.name: sha(p) for p in [apk, out / "badging.txt", *sorted(out.glob("*.png"))]}}
     if not args.build_only:
+        retired = json.loads((out / "retired-copy.json").read_text())
+        assert retired == {"playEnabled": False, "seekEnabled": False, "hasLibraryRoute": True,
+                           "staleMenuEnabled": False}
+        focus = json.loads((out / "play-focus.json").read_text())
+        assert focus == {"pauseFocused": True, "playFocused": True, "searchCaretPreserved": True}
+        actions = {}
+        for group, count in [("48-large-player-actions", 4), ("49-large-search-actions", 7), ("50-large-presets", 4)]:
+            sizes = json.loads((out / (group + ".json")).read_text())
+            assert len(sizes) == count
+            assert all(48 <= s["width"] == s["visibleWidth"] and 48 <= s["height"] == s["visibleHeight"]
+                       for s in sizes.values())
+            actions[group] = sizes
+        receipt["playerControls"] = {"retiredCopy": retired, "keyboard": focus, "visibleActions": actions,
+                                     "layout": "320x640 mdpi, 1.6 font scale, high contrast and reduced motion"}
+        credits = {}
+        for name, adds in [("51-listen-credits", 0), ("52-listen-credits-large", 0),
+                           ("53-playlist-credits", 3), ("54-playlist-credits-large", 3)]:
+            row = json.loads((out / (name + ".json")).read_text())
+            assert row["identifiedRows"] == 3 and row["sameTitle"] == 2 and row["singleArtistReason"] == 1
+            assert row["minimumTargetDp"] >= 48 and row["addActions"] == adds
+            credits[name] = row
+        receipt["recommendationCredits"] = credits
         controls = json.loads((out / "equalizer-controls.json").read_text())
         assert controls["configuredBands"] == 10 and controls["preamp"] and controls["keyboardGainStepDb"] == 1
         assert controls["highContrast"] and controls["reducedMotion"] and controls["fontScale"] >= 1.59
@@ -284,7 +306,58 @@ if __name__ == "__main__":
         undo = json.loads((out / "undo-boundary.json").read_text())
         assert undo == {"activeOriginalIndex": 2, "samePlaybackGeneration": True, "sameOccurrence": True,
                         "positionPreserved": True, "effects": 1, "qualifiedPlays": 1}
+        resume_cases = [
+            "savedPositionWaitsForSeekBeforePlaybackAndSessionProgress",
+            "newestPositionWinsIncludingScrubBackToZeroDuringResume",
+            "pausedSeekCannotRestartItsReplacementAndKeepsTheQueuePosition",
+            "focusLossDuringResumeKeepsTheTargetAndLateSeekStaysSilent",
+            "completionBeforeResumeCannotAdvanceOrOverrideDeliberateNext",
+            "missingResumeConfirmationFailsClosedAndAllowsExplicitRetry",
+        ]
+        passed = outcomes["robolectricActivity"]["cases"]
+        resume = {name: passed["dev.revamped.ActivityEditionTest." + name] for name in resume_cases}
+        assert set(resume.values()) == {"PASS"}
+        live_cases = [
+            "ActivityEditionTest.liveSeekRejectsAnEarlierEndAndRearmsNormalCompletion",
+            "ActivityEditionTest.liveSeekKeepsLatestTargetThroughEarlierReplyAndPause",
+            "ActivityEditionTest.liveSeekLatestZeroOutlivesFirstTimeoutAndKeepsTheSession",
+            "ActivityEditionTest.liveSeekTimeoutKeepsPositionForExplicitRetry",
+            "ActivityEditionTest.liveSeekKeepsTheFocusedPositionControl",
+            "ActivityEditionTest.liveSeekFocusLossAndDeliberateSkipRetireCallbacks",
+            "ActivityTransitionTest.liveSeekRetiresThePendingBoundaryAndItsDecoder",
+        ]
+        if flavor == "connected":
+            live_cases.append("ActivityConnectionTest.liveSeekCannotOutliveTheConnectedLibrary")
+        live = {name: passed["dev.revamped." + name] for name in live_cases}
+        assert set(live.values()) == {"PASS"}
+        lifecycle_cases = [
+            "ActivityEditionTest.serviceLossStopsLiveSeekAndKeepsLastPosition",
+            "ActivityEditionTest.serviceLossStopsHeldResumeAndRetainsNewerTarget",
+            "ActivityEditionTest.serviceStopRetiresControlsBeforeExplicitReplay",
+            "ActivityEditionTest.serviceLossKeepsTheSavedEditionAndItsPlayingPosition",
+        ]
+        if flavor == "connected":
+            lifecycle_cases += [
+                "ActivityConnectionTest.revokedStreamRejectsSeekReplyAfterWorkerDenialBeforeUiDispatch",
+                "ActivityConnectionTest.revokedStreamCannotStartWhileTheProfileStaysOpen",
+            ]
+        lifecycle = {name: passed["dev.revamped." + name] for name in lifecycle_cases}
+        assert set(lifecycle.values()) == {"PASS"}
+        admission_cases = [
+            "queueAdmissionDamagedLibraryTapKeepsPausedQueueAndUndo",
+            "queueAdmissionRechecksReplacementAtConfirmationDuringPlayback",
+            "queueAdmissionRejectsWholeAlbumAndInsertionsWithoutDroppingOccurrences",
+            "localRepairSameDigestSaveSupersedesHeldFailure",
+            "localRepairDeviceReimportSupersedesHeldFailure",
+            "localRepairCannotRestartAPausedRequestOrItsRepeatedSuccessor",
+            "localRepairRechecksBytesBeforeAnyDecoderCanStart",
+            "localRepairOfDifferentTrackStillReportsCurrentDamage",
+        ]
+        admission = {name: passed["dev.revamped.ActivityEditionTest." + name] for name in admission_cases}
+        assert set(admission.values()) == {"PASS"}
         receipt["playbackStudy"] = {"scope": "Generated tones, injected callbacks and effect backend. No rendered audio.",
+                                    "resumeSeek": resume, "liveSeek": live, "lifecycle": lifecycle,
+                                    "queueAdmissionAndRepair": admission,
                                     "equalizerControls": controls, "sourceRate": rate, "transition": boundary,
                                     "undoAfterTransition": undo}
         vectors = json.loads((out / "search-vectors.json").read_text())
@@ -323,6 +396,31 @@ if __name__ == "__main__":
     if flavor == "connected" and not args.build_only:
         receipt["injectedDenials"] = json.loads((out / "rejections.json").read_text())
         receipt["catalogScale"] = json.loads((out / "scale.json").read_text())
+        paging_cases = [
+            "PlexContinuityTest.catalogRenewalDiscardsEarlierPagesEvenWhenTheCountIsStable",
+            "PlexContinuityTest.catalogRefusesAnotherDenialWithoutAThirdGrant",
+            "PlexContinuityTest.catalogRejectsTheWrongSectionEvenWhenEmpty",
+            "PlexContinuityTest.catalogSectionListRestartsWithOneVerifiedGrant",
+            "PlexContinuityTest.catalogCancellationAndForbiddenPagesNeverRediscover",
+            "ActivityConnectionTest.catalogRenewalPublishesOnlyFreshRowsAndLeavesTheDeviceLibraryIntact",
+            "ActivityConnectionTest.catalogFailureRetainsDeviceAccessAndAllowsExplicitReconnect",
+        ]
+        confirmed = {**outcomes["hostJvmJni"]["cases"], **outcomes["robolectricActivity"]["cases"]}
+        paging = {name: confirmed["dev.revamped." + name] for name in paging_cases}
+        assert set(paging.values()) == {"PASS"}
+        receipt["catalogPaging"] = paging
+        identity_cases = [
+            "PlexContinuityTest.catalogScopeChecksDirectoryPagesAndTheirMusicRows",
+            "PlexContinuityTest.catalogScopeChecksEveryPageAndRowBeforeAdmission",
+            "PlexContinuityTest.catalogScopeRejectsForeignEmptyProofOrEmptyLibrary",
+            "PlexContinuityTest.catalogScopeChecksTheFirstRowAgainOnRenewal",
+            "PlexContinuityTest.catalogScopeAllowsMatchingAndAbsentMarkersButRequiresTheCurrentChoice",
+            "PlexContinuityTest.catalogScopeRejectsAForeignSelectedMediaVersionOrPart",
+            "ActivityConnectionTest.catalogScopeKeepsTheDeviceLibraryUntilFreshAdmission",
+        ]
+        identity = {name: confirmed["dev.revamped." + name] for name in identity_cases}
+        assert set(identity.values()) == {"PASS"}
+        receipt["catalogIdentity"] = identity
         cases = json.loads((out / "cancel-first.json").read_text()) + json.loads((out / "cancel-final.json").read_text())
         assert len(cases) == 15
         for item in cases:

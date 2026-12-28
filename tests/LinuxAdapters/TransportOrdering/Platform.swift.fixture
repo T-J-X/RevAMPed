@@ -25,10 +25,12 @@ final class AVAudioSession {
 struct CMTime: Sendable {
   let value: Int64
   let timescale: Int32
+  let epoch: Int64
   var seconds: Double { Double(value) / Double(timescale) }
-  init(value: Int64, timescale: Int32) {
+  init(value: Int64, timescale: Int32, epoch: Int64 = 0) {
     self.value = value
     self.timescale = timescale
+    self.epoch = epoch
   }
   init(seconds: Double, preferredTimescale: Int32) {
     // A Double-only spy hid requests rounded beyond the end of short items.
@@ -38,15 +40,29 @@ struct CMTime: Sendable {
   static let zero = CMTime(value: 0, timescale: 1)
 }
 
+// Exact ordering for the finite, positive-scale fixture values.
+func CMTimeCompare(_ a: CMTime, _ b: CMTime) -> Int32 {
+  let left = a.value.multipliedFullWidth(by: Int64(b.timescale))
+  let right = b.value.multipliedFullWidth(by: Int64(a.timescale))
+  return left == right ? 0 : (left < right ? -1 : 1)
+}
+
 @MainActor
 final class OutputSpy {
   final class Item {
-    enum Status { case ready, failed }
-    var status: Status = .ready
+    enum Status { case readyToPlay, failed }
+    var status: Status = .readyToPlay
+    var elapsed = CMTime.zero
+    var duration = CMTime(value: 8191, timescale: 48000)
+    func currentTime() -> CMTime { elapsed }
   }
   var atInitialSeek: (@MainActor () async -> Bool)?
   var holdScrub = false
-  private var pendingScrub: (CMTime, @Sendable (Bool) -> Void)?
+  private var pendingScrubs: [(CMTime, @Sendable (Bool) -> Void)] = []
+  enum Control { case playing, paused }
+  private(set) var timeControlStatus: Control = .paused
+  var rate: Double { timeControlStatus == .playing ? 1 : 0 }
+  var heldSeeks: Int { pendingScrubs.count }
   private(set) var currentItem: Item?
   private(set) var position = 0.0
   private(set) var playPositions: [Double] = []
@@ -54,8 +70,17 @@ final class OutputSpy {
   private(set) var seekTargets: [CMTime] = []
   private(set) var detachedSeeks = 0
 
-  func pause() {}
-  func play() { playPositions.append(position) }
+  func pause() { timeControlStatus = .paused }
+  func play() {
+    timeControlStatus = .playing
+    playPositions.append(position)
+  }
+  func reachEnd() {
+    guard let item = currentItem else { preconditionFailure("No attached item") }
+    item.elapsed = item.duration
+    position = item.duration.seconds
+    pause()
+  }
   func replaceCurrentItem(with item: Item?) {
     currentItem = item
     position = 0
@@ -66,6 +91,7 @@ final class OutputSpy {
       return false
     }
     position = time.seconds
+    currentItem?.elapsed = time
     seekTargets.append(time)
     seeks.append(position)
     return true
@@ -73,14 +99,14 @@ final class OutputSpy {
   func seek(to time: CMTime, toleranceBefore: CMTime, toleranceAfter: CMTime,
             completion: @escaping @Sendable (Bool) -> Void) {
     if holdScrub {
-      pendingScrub = (time, completion)
+      pendingScrubs.append((time, completion))
     } else {
       completion(record(time))
     }
   }
   func finishScrub(accepted: Bool) {
-    guard let (time, completion) = pendingScrub else { preconditionFailure("No held scrub") }
-    pendingScrub = nil
+    precondition(!pendingScrubs.isEmpty)
+    let (time, completion) = pendingScrubs.removeFirst()
     completion(accepted && record(time))
   }
   func seek(to time: CMTime, toleranceBefore: CMTime, toleranceAfter: CMTime) async -> Bool {
@@ -162,6 +188,14 @@ final class SearchFixture {
     let library = try QueueLifetime.unwrap(input.library)
     let result = try await searchIndex.search(library, query: input.terms, scope: input.context.presentationID)
     prepared = PreparedSearchResults(input: input, result: result)
+  }
+  var matchCount: Int { prepared?.result.matches.count ?? 0 }
+  func edit(_ text: String) { query = text }
+  func downloadsOnly(_ enabled: Bool) { onlyDownloads = enabled }
+  func request(_ page: AppModel.MusicPageAction) -> Task<Void, Never>? {
+    guard let prepared else { return nil }
+    loadMore(page, input: prepared.input, mount: mountID)
+    return playTask
   }
   func selectFirst() throws -> Task<Void, Never> {
     let match = try QueueLifetime.unwrap(prepared)

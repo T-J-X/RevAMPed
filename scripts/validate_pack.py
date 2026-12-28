@@ -3,17 +3,20 @@
 
 from __future__ import annotations
 
+import argparse
+import json
 from pathlib import Path
 import re
 import sys
 import urllib.parse
+import zipfile
 
 sys.dont_write_bytecode = True
 import bootstrap_skills
 
 ROOT = Path(__file__).resolve().parents[1]
 REQUIRED_DOCS = (
-    "README.md", "AGENTS.md", "skills.md",
+    "README.md", "AGENTS.md", "TASKS.md", "skills.md",
     "prompts/IOS_ORCHESTRATOR.md", "prompts/MACOS_ORCHESTRATOR.md",
     "apps/ios/AGENTS.md", "apps/ios/skills.md",
     "apps/macos/AGENTS.md", "apps/macos/skills.md",
@@ -33,11 +36,10 @@ LINK = re.compile(r"!?\[[^\]\n]*\]\((<[^>]+>|[^\s)]+)(?:\s+[^)]*)?\)")
 REFERENCE = re.compile(r"^\s{0,3}\[[^\]\n]+\]:\s*(<[^>]+>|[^\s]+)", re.MULTILINE)
 
 
-def check_links(path: Path) -> list[str]:
+def local_links(text: str):
     # Ignore fenced examples so planned future code/file snippets aren't treated as links.
     body = re.sub(r"(?ms)^\s*(`{3,}|~{3,}).*?^\s*\1\s*$",
-                  lambda match: "\n" * match.group(0).count("\n"), path.read_text())
-    errors = []
+                  lambda match: "\n" * match.group(0).count("\n"), text)
     for match in list(LINK.finditer(body)) + list(REFERENCE.finditer(body)):
         target = match.group(1).strip("<>")
         parsed = urllib.parse.urlsplit(target)
@@ -48,32 +50,73 @@ def check_links(path: Path) -> list[str]:
             continue
         # Markdown documentation may link a file at a line number.
         location = re.sub(r":\d+$", "", location)
-        resolved = (path.parent / location).resolve()
-        if not resolved.exists():
-            line = body.count("\n", 0, match.start()) + 1
-            errors.append(f"Broken local link: {path.relative_to(ROOT)}:{line} -> {target}")
-    return errors
+        yield body.count("\n", 0, match.start()) + 1, target, location
 
 
-def check_frontmatter(path: Path, expected_name: str) -> list[str]:
-    text = path.read_text()
-    relative = path.relative_to(ROOT)
-    if not text.startswith("---\n"):
-        return [f"Missing YAML frontmatter: {relative}"]
-    pieces = text.split("---", 2)
-    if len(pieces) != 3:
-        return [f"Unclosed YAML frontmatter: {relative}"]
-    frontmatter = pieces[1]
-    errors = []
-    for key in ("name", "description"):
-        if not re.search(rf"(?m)^{key}:\s*\S", frontmatter):
-            errors.append(f"Missing/empty {key}: {relative}")
-    if bootstrap_skills.skill_name(path.parent) != expected_name:
-        errors.append(f"Skill name differs from lock: {relative}")
-    return errors
+def check_links(path: Path) -> list[str]:
+    return [f"Broken local link: {path.relative_to(ROOT)}:{line} -> {target}"
+            for line, target, location in local_links(path.read_text())
+            if not (path.parent / location).resolve().exists()]
+
+
+def archive_pack(archive: Path) -> dict:
+    facts, absent, handoffs = bootstrap_skills.archive_evidence(archive)
+    skills = bootstrap_skills.SKILLS
+    directories = {parent for path in (*absent, *handoffs) for parent in path.parents}
+
+    def target(parent: Path, relative: str) -> Path:
+        # Resolve one component at a time. A local symlink, even a dangling
+        # one, cannot redirect a document into an approved missing skill.
+        if Path(relative).anchor:
+            raise ValueError("Expected a relative link")
+        for part in Path(relative).parts:
+            if parent not in directories and not parent.is_dir():
+                raise ValueError("Invalid link directory")
+            parent = parent.parent if part == ".." else parent / part
+            if not parent.is_relative_to(ROOT) or parent.is_symlink():
+                raise ValueError("Link outside checkout or through a symlink")
+        if parent in handoffs and parent.exists() and (not parent.is_file() or not parent.stat().st_size):
+            raise ValueError("Invalid local handoff")
+        if parent not in absent and parent not in handoffs and not parent.exists():
+            raise ValueError("Unresolved local link")
+        return parent
+
+    authored = [target(ROOT, name) for name in REQUIRED_DOCS]
+    for path in authored:
+        if path in absent or not path.is_file() or path.stat().st_nlink != 1 or not path.read_text().strip():
+            raise ValueError("Missing, linked or empty required document")
+    vendor = []
+    for path in [*skills.rglob("*.md"), *absent]:
+        if path.suffix == ".md":
+            project = path.relative_to(skills).parts[0] in bootstrap_skills.PROJECT_SKILLS
+            (authored if project else vendor).append(path)
+    linked = historical = vendor_links = 0
+    for path in [*authored, *vendor]:
+        text = absent[path].decode() if path in absent else path.read_text()
+        for _, _, location in local_links(text):
+            destination = target(path.parent, location)
+            if path in vendor:
+                vendor_links += 1
+            elif destination in absent:
+                linked += 1
+            elif destination in handoffs and not destination.exists():
+                historical += 1
+    return dict(facts, requiredDocuments=len(REQUIRED_DOCS), authoredMarkdown=len(authored),
+                archivedLinkTargets=linked, archivedHandoffLinks=historical, vendorMarkdownLinks=vendor_links)
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--archive", type=Path, help="Check absent vendor skill trees and historical handoff links against a pinned recovery ZIP")
+    args = parser.parse_args()
+    if args.archive is not None:
+        try:
+            facts = archive_pack(args.archive)
+        except (OSError, ValueError, KeyError, zipfile.BadZipFile):
+            print("Archive prompt-pack verification failed.", file=sys.stderr)
+            return 1
+        print(json.dumps(facts, sort_keys=True))
+        return 0
     errors = []
     authored_paths = []
     for relative in REQUIRED_DOCS:
@@ -95,7 +138,7 @@ def main() -> int:
             errors.extend(bootstrap_skills.inspect_skill(entry))
             path = bootstrap_skills.SKILLS / entry["directory"] / "SKILL.md"
             if path.is_file():
-                errors.extend(check_frontmatter(path, entry["skill_name"]))
+                errors.extend(bootstrap_skills.check_header(path.read_text(), entry["skill_name"], path.relative_to(ROOT)))
             if entry["source_type"] == "project-authored":
                 authored_paths.extend(path.parent.rglob("*.md"))
         for path in bootstrap_skills.SKILLS.iterdir():

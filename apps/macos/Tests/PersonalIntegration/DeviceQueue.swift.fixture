@@ -1,0 +1,269 @@
+// Linux-only Mac departure replay. The Store, queue, save, restore and
+// contiguous pre-suspension account-departure operations are production code.
+// The account UI, window, player, receiver and rendering effects are inert.
+import Synchronization
+
+extension ReviewHost.TestPlayer {
+    func clear() { model.clear() }
+}
+
+extension ReviewHost {
+    var libraryDefaults: ReviewHost { self }
+    static var deviceSelectionKey: String { "fixture" }
+    func removeObject(forKey key: String) {}
+    var isRemovingDownloads: Bool { get { false } set {} }
+    func retireDownloadedPlaylistContext() {}
+    func clearDevicePresentation() {
+        deviceCollection.deactivate()
+        deviceLibraryID = nil
+        deviceMusicProjection = nil
+    }
+    func releaseLease() {}
+    func departForProfile() {
+        // INSERT DeviceDeparture
+    }
+
+    var musicImportBatch: LocalMusicImportBatch? { get { nil } set {} }
+    var visualizerPreferences: ReviewHost { self }
+    enum PrismVisualizerPreferences {
+        static func deviceScopeID(libraryID: UUID) -> UUID { libraryID }
+    }
+    func switchScope(_ id: UUID) {}
+    var deviceReceiverSourceOwner: UUID? { nil }
+    func retireDeviceReceiverSourceOwner() -> UUID { deviceReceiverSourceOperation }
+    func synchronizeLyrics() {}
+    func scheduleCurrentAtmosphere() {}
+    var privateListening: ReviewHost { self }
+    enum Scope { case device(DeviceLibraryID) }
+    func activate(_ scope: Scope, store: LibraryStore) {}
+    func publishDeviceMusic(_ projection: DeviceMusicProjection?) { deviceMusicProjection = projection }
+    func prepareDeviceProjection(_ library: DeviceLibraryID, records: [LocalMusicRecord],
+                                 generation: UUID) async -> DeviceMusicProjection? {
+        try? await DeviceMusicProjection.prepare(library: library, records: records)
+    }
+    // INSERT private func restoreDeviceLibrary(
+    func returnToDevice(_ library: DeviceLibraryID) async {
+        contextID = UUID()
+        restoringQueue = false
+        accountID = nil
+        lastSavedQueue = nil
+        isLoadingDeviceLibrary = true
+        await restoreDeviceLibrary(library, context: contextID)
+    }
+}
+
+private final class DeviceQueueWriter: Sendable {
+    private let state = Mutex((remaining: Int?.none, failures: 0))
+    var failures: Int { state.withLock { $0.failures } }
+    func arm(after: Int = 0) { state.withLock { $0.remaining = after } }
+    func write(_ data: Data, to url: URL) throws {
+        let fail = state.withLock { state in
+            guard let remaining = state.remaining else { return false }
+            if remaining > 0 { state.remaining = remaining - 1; return false }
+            state.remaining = nil
+            state.failures += 1
+            return true
+        }
+        if fail { throw LocalMusicImportError.storageFailure }
+        try data.write(to: url, options: .atomic)
+    }
+}
+
+extension MacPersonalJourney {
+    private func deviceQueueHost() async throws
+        -> (ReviewHost, LibraryStore, DeviceLibraryID, DeviceQueueWriter, QueueSnapshot) {
+        let writer = DeviceQueueWriter()
+        let live = try LibraryStore(root: folder.root, manifestWriter: { try writer.write($0, to: $1) })
+        let library = try await live.deviceLibrary()
+        let first = QueueEntry(track: local.track, playbackPolicy: .automatic)
+        let old = QueueSnapshot(entries: [first], currentID: first.id, position: 0.011)
+        try await live.saveLocalMusicQueue(old, in: library)
+        let app = ReviewHost(host, live)
+        await app.returnToDevice(library)
+        try #require(app.playback.snapshot == old)
+        return (app, live, library, writer, old)
+    }
+
+    @Test(arguments: [false, true])
+    func deviceWriteFailureSurvivesDeparture(clear: Bool) async throws {
+        let (app, live, library, writer, old) = try await deviceQueueHost()
+        let first = try #require(old.entries.first)
+        let repeated = QueueEntry(track: local.track, playbackPolicy: .downloadedOnly)
+        if clear {
+            let removed = app.playback.model.remove([first.id])
+            try #require(removed && app.playback.queue.isEmpty)
+        } else {
+            let added = app.playback.model.append(entries: [repeated], next: false)
+            try #require(added)
+            app.playback.model.select(repeated.id)
+            app.playback.model.setPosition(0.037)
+        }
+        let latest = app.playback.snapshot
+        try #require(latest != old)
+        writer.arm()
+        app.departForProfile()
+        app.message = "New context"
+        await app.queueSaveTask?.value
+        try #require(writer.failures == 1)
+        try #require(await live.localMusicQueue(in: library) == old)
+        #expect(app.message == "New context" && app.playback.queue.isEmpty)
+        await app.returnToDevice(library)
+        let recovered = app.playback.snapshot == latest
+        print("deviceDeparture clear=\(clear) restored=\(recovered) rows=\(app.playback.queue.count) position=\(app.playback.snapshot.position)")
+        #expect(recovered)
+        await app.queueSaveTask?.value
+        #expect(app.message == "New context")
+        let reopened = try LibraryStore(root: folder.root)
+        let durable = await reopened.localMusicQueue(in: library) == latest
+        #expect(durable)
+        if clear {
+            // A fresh visit to an intentionally empty registry must still
+            // own the first addition and another deliberate clear.
+            let fresh = ReviewHost(MacPersonalListening(), reopened)
+            fresh.message = "Another action"
+            await fresh.returnToDevice(library)
+            try #require(fresh.playback.queue.isEmpty && fresh.message == "Another action")
+            let added = fresh.playback.model.append(entries: [repeated], next: false)
+            try #require(added)
+            fresh.notify()
+            await fresh.queueSaveTask?.value
+            #expect(await reopened.localMusicQueue(in: library).entries == [repeated])
+            let removed = fresh.playback.model.remove([repeated.id])
+            try #require(removed)
+            fresh.notify()
+            await fresh.queueSaveTask?.value
+            #expect(await reopened.localMusicQueue(in: library).entries.isEmpty)
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func latestDeviceSaveOwnsItsReply(failSecond: Bool) async throws {
+        let (app, live, library, writer, _) = try await deviceQueueHost()
+        writer.arm(after: failSecond ? 1 : 0)
+        // Admit both operations before the first writer can finish.
+        app.playback.model.setPosition(0.021)
+        app.notify()
+        app.playback.model.setPosition(0.039)
+        let latest = app.playback.snapshot
+        if failSecond { app.departForProfile() } else { app.notify() }
+        await app.queueSaveTask?.value
+        try #require(writer.failures == 1)
+        let saved = await live.localMusicQueue(in: library)
+        if failSecond {
+            #expect(saved.position == 0.021 && app.message == nil)
+            // The first success must not discard the second, failed save.
+            await app.returnToDevice(library)
+        } else {
+            #expect(saved == latest && app.message == nil && app.lastSavedQueue == latest)
+        }
+        #expect(app.playback.snapshot == latest)
+        await app.queueSaveTask?.value
+        #expect(await live.localMusicQueue(in: library) == latest)
+    }
+
+    @Test func devicePendingClearRetriesAfterSecondFailure() async throws {
+        let (app, live, library, writer, old) = try await deviceQueueHost()
+        writer.arm()
+        let removed = app.playback.model.remove(Set(old.entries.map(\.id)))
+        try #require(removed && app.playback.queue.isEmpty)
+        app.departForProfile()
+        await app.queueSaveTask?.value
+        writer.arm()
+        await app.returnToDevice(library)
+        await app.queueSaveTask?.value
+        try #require(writer.failures == 2)
+        #expect(app.playback.queue.isEmpty && app.message != nil)
+        #expect(await live.localMusicQueue(in: library) == old)
+        app.notify()
+        await app.queueSaveTask?.value
+        #expect(app.message == nil)
+        #expect(await live.localMusicQueue(in: library) == QueueSnapshot())
+
+        // Neither the writer's later failure nor a successful retry owns
+        // a different alert delivered after capture in this same visit.
+        let added = app.playback.model.append(entries: old.entries, next: false)
+        try #require(added)
+        writer.arm()
+        app.notify()
+        app.message = "Unrelated alert"
+        await app.queueSaveTask?.value
+        #expect(writer.failures == 3 && app.message == "Unrelated alert")
+        app.notify()
+        await app.queueSaveTask?.value
+        #expect(app.message == "Unrelated alert")
+        #expect(await live.localMusicQueue(in: library).entries == old.entries)
+    }
+
+    @Test func devicePendingQueueIsSeparateFromProfileAndPlaceholder() async throws {
+        let (app, live, library, writer, old) = try await deviceQueueHost()
+        app.playback.model.setPosition(0.033)
+        let latest = app.playback.snapshot
+        writer.arm()
+        app.departForProfile()
+        await app.queueSaveTask?.value
+        // The verified profile has a different, ordinary queue. Saving it
+        // cannot consume an imported recording or replace the device retry.
+        app.accountID = saved.track.id.account
+        let entry = QueueEntry(track: saved.track, playbackPolicy: .downloadedOnly)
+        let profile = QueueSnapshot(entries: [entry], currentID: entry.id)
+        let installed = app.apply(profile)
+        try #require(installed)
+        app.restoringQueue = false
+        app.playback.model.setPosition(0.017)
+        let positioned = app.playback.snapshot
+        app.notify()
+        await app.queueSaveTask?.value
+        #expect(await live.queue(account: saved.track.id.account) == positioned)
+        app.playback.clear()
+        app.accountID = nil
+        app.deviceLibraryID = library
+        app.contextID = UUID()
+        app.lastSavedQueue = nil
+        app.notify()
+        await app.queueSaveTask?.value
+        #expect(await live.localMusicQueue(in: library) == old)
+        await app.returnToDevice(library)
+        await app.queueSaveTask?.value
+        #expect(app.playback.snapshot == latest)
+        #expect(await live.localMusicQueue(in: library) == latest)
+        #expect(await live.queue(account: saved.track.id.account) == positioned)
+    }
+
+    @Test func deviceRetryCannotFollowAReopenedStore() async throws {
+        let (app, _, library, writer, old) = try await deviceQueueHost()
+        app.playback.model.setPosition(0.029)
+        writer.arm()
+        app.departForProfile()
+        await app.queueSaveTask?.value
+        try #require(writer.failures == 1)
+        let reopened = try LibraryStore(root: folder.root)
+        app.store = reopened
+        app.deviceCollection.configure(store: reopened)
+        await app.returnToDevice(library)
+        await app.queueSaveTask?.value
+        #expect(app.playback.snapshot == old)
+        #expect(await reopened.localMusicQueue(in: library) == old)
+    }
+
+    @Test(arguments: [false, true])
+    func invalidDeviceRecordingCannotBecomeARetry(sameID: Bool) async throws {
+        let (app, live, library, writer, old) = try await deviceQueueHost()
+        // A foreign ID fails Store admission. A substituted same-ID title
+        // reaches the writer, then fails exact projection validation on return.
+        let other = sameID
+            ? Track(id: local.track.id, title: "Changed", artist: "Synthetic", album: "Silence")
+            : saved.track
+        if sameID { writer.arm() }
+        let added = app.playback.model.append(entries: [QueueEntry(track: other)], next: false)
+        try #require(added)
+        app.departForProfile()
+        await app.queueSaveTask?.value
+        #expect(writer.failures == (sameID ? 1 : 0))
+        await app.returnToDevice(DeviceLibraryID(rawValue: UUID()))
+        #expect(app.deviceLibraryID == nil && app.playback.queue.isEmpty)
+        await app.returnToDevice(library)
+        await app.queueSaveTask?.value
+        #expect(app.playback.snapshot == old)
+        #expect(await live.localMusicQueue(in: library) == old)
+    }
+}

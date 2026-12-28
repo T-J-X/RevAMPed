@@ -126,12 +126,18 @@ public partial class MainWindow
         var bar = Bar();
         if (available.Length != 0)
             bar.Children.Add(ActionButton(available.Length == set.TrackIDs.Length ? "Play" : "Play verified songs",
-                () => AddToQueue(available, Placement.Now), true));
+                () =>
+                {
+                    if (!closed && ReferenceEquals(location, place) && ConnectedLibrary.SameView(openingView, connected, authority))
+                        AddToQueue(available, Placement.Now, set);
+                }, true));
         bar.Children.Add(ActionButton("Remove snapshot", () =>
         {
             if (MessageBox.Show(this, "Remove only this snapshot from Downloads? The local originals will remain in your library.",
                 "Remove snapshot", MessageBoxButton.OKCancel, MessageBoxImage.Question, MessageBoxResult.Cancel) == MessageBoxResult.OK &&
-                ConnectedLibrary.SameView(openingView, connected, authority) && Save(state.Unpin(set.Id))) Navigate(new(Screen.Downloads, Offline: true), false);
+                ConnectedLibrary.SameView(openingView, connected, authority) &&
+                state.Saved.Any(current => ReferenceEquals(current, set)) && Save(state.Unpin(set.Id)))
+                Navigate(new(Screen.Downloads, Offline: true), false);
         }));
         var title = $"{available.Length} of {set.TrackIDs.Length} originals verified   ·   Saved {set.SavedAt.LocalDateTime:d}";
         if (openingView?.PrivateSnapshot(set.Id) == true) title += "   ·   Private to this connected library";

@@ -684,7 +684,9 @@ public actor PlexClient {
         let rows = try await allRows(serverID: server.id, path: "/library/sections", element: "Directory")
         try check(epoch)
         let libraries = try rows.filter { $0.text("type") == "artist" }.map {
-            MusicLibrary(id: try PlexWire.identifier($0.text("key")), title: $0.text("title") ?? "Music")
+            let key = try PlexWire.identifier($0.text("key"))
+            try PlexWire.checkCatalogSource($0, server: server.id, section: key)
+            return MusicLibrary(id: key, title: $0.text("title") ?? "Music")
         }
         guard Set(libraries.map(\.id)).count == libraries.count else { throw PlexError.paginationChanged }
         return libraries
@@ -698,12 +700,20 @@ public actor PlexClient {
         let section = try PlexWire.pathID(library.id)
         let result = try await serverRequest(serverID: server.id, path: "/library/sections/\(section)/all", query: [URLQueryItem(name: "type", value: "10")], headers: Self.pageHeaders(start: start, count: count))
         try check(epoch)
+        let admission = try serverGrants.observe(server.id, matching: result)
         let container = try PlexWire.container(PlexWire.decode(result.data))
+        // An empty page still belongs to a section. Never replace a saved
+        // library with a response naming a different or malformed section.
+        try PlexWire.checkCatalogSource(container, server: server.id, section: section)
         let rawItems = try container.requiredObjects("Metadata")
-        let page = try PlexWire.pagination(container: container, headers: result.headers, requestedStart: start, count: rawItems.count, requestedCount: count)
-        let items = try rawItems.map { try PlexWire.track($0, account: account, server: server.id, library: library.id) }
-        guard items.allSatisfy({ $0.id.library == library.id }), Set(items.map(\.id)).count == items.count else { throw MusicError.invalidResponse }
-        return TrackPage(items: items, total: page.total, nextOffset: page.next)
+        let page = try PlexWire.pagination(container: container, headers: result.headers, requestedStart: start,
+                                           count: rawItems.count, requestedCount: count, trackListing: true)
+        let items = try rawItems.map { item in
+            try PlexWire.checkCatalogSource(item, server: server.id, section: section)
+            return try PlexWire.track(item, account: account, server: server.id, library: library.id)
+        }
+        guard Set(items.map(\.id)).count == items.count else { throw PlexError.paginationChanged }
+        return TrackPage(items: items, total: page.total, nextOffset: page.next, admission: admission)
     }
 
     /// Reads audio playlists. Playlist membership may span sections of this same server.
@@ -1500,14 +1510,20 @@ public actor PlexClient {
         let epoch = generation
         var offset = 0
         var rows: [WireObject] = []
+        var admission: PlexServerGrants.Observation?
         var expectedTotal: Int?
         let diagnostic = makeDiagnosticOperation()
         for _ in 0..<200 {
             let result = try await serverRequest(serverID: serverID, path: path, query: query,
                                                 headers: Self.pageHeaders(start: offset, count: 250), diagnostic: diagnostic)
             try check(epoch)
+            let current = try serverGrants.observe(serverID, matching: result)
+            if let admission, admission != current { throw PlexError.paginationChanged }
+            admission = current
             let container = try PlexWire.container(PlexWire.decode(result.data))
+            try PlexWire.checkCatalogSource(container, server: serverID)
             let pageRows = try container.requiredObjects(element)
+            for row in pageRows { try PlexWire.checkCatalogSource(row, server: serverID) }
             let page = try PlexWire.pagination(container: container, headers: result.headers, requestedStart: offset, count: pageRows.count, requestedCount: 250)
             if let expectedTotal, page.total != expectedTotal { throw PlexError.paginationChanged }
             expectedTotal = page.total

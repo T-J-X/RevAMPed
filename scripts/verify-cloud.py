@@ -28,7 +28,7 @@ MANIFEST = ("Package.swift", "Package.resolved", "project.yml", "RevAMPed.xcodep
 IGNORE = {".git", ".swiftpm", ".build", "DerivedData", "__pycache__", "xcuserdata", ".cache"}
 SWIFT_TARGETS = {
     "swiftPortable": {"ServerAccessTests", "ListeningBridgeTests", "MacListeningTests", "DailyListeningTests",
-                      "PlexKitTests", "PlaybackKitTests", "LibraryStoreTests", "DesignSystemTests"},
+                      "PlexKitTests", "PlaybackKitTests", "LibraryStoreTests", "DesignSystemTests", "ArtworkKitTests"},
     "swiftDomain": {"RevAMPedDomainTests"},
 }
 SWIFT_COUNTS = re.compile(r"Test run with (\d+) tests? in (\d+) suites? passed after")
@@ -66,16 +66,45 @@ def numeric_summary(obj):
             if re.fullmatch(r"[A-Za-z][A-Za-z0-9]{0,50}", k) and type(v) is int and 0 <= v < 10**10}
 
 
+def archived_guidance(label, output):
+    """Bind archive-backed diagnostics to this checkout, without logging paths."""
+    facts = json.loads(output)
+    expected = {
+        "schema": 1, "scope": "offline-guidance-archive",
+        "archiveSHA256": runpy.run_path(str(ROOT / "scripts/verify-decode-lineage.py"))["ARCHIVE"],
+        "lockSHA256": sha256((ROOT / ".agents/skills.lock.json").read_bytes()).hexdigest(),
+        "projectTrees": 5, "frontmatter": 31, "lockedTrees": 31, "lockedFiles": 206,
+        "localTrees": 5, "archivedOnlyTrees": 26, "archivedOnlyFiles": 199,
+    }
+    if label == "promptPack":
+        expected.update(requiredDocuments=28, authoredMarkdown=35, archivedLinkTargets=51,
+                        archivedHandoffLinks=20, vendorMarkdownLinks=2)
+    if facts != expected or any(type(facts[key]) is not type(value) for key, value in expected.items()):
+        raise ValueError("Incomplete archival evidence")
+    return expected
+
+
 def extract(label, output, base):
+    if label == "guidanceControls":
+        count = re.search(r"Ran (\d+) tests in [\d.]+s\s+OK\s*$", output)
+        if not count or int(count[1]) < 9:
+            raise ValueError("Incomplete offline guidance controls")
+        return {"methods": int(count[1])}
     if label == "projectSkills":
         if not re.fullmatch(r"OK: 5 project-authored skill trees match the lock \(offline verification\)\.", output.strip()):
             raise ValueError("Missing offline project skill evidence")
         return {"projectAuthored": 5}
-    if label == "codecReceiptControls":
-        controls = re.fullmatch(r"PASS codec receipt, (\d+) inconsistent results rejected", output.strip())
-        if not controls or int(controls[1]) < 67:
-            raise ValueError("Incomplete codec receipt controls")
+    if label == "finiteReceiptControls":
+        controls = re.fullmatch(r"PASS finite receipt, (\d+) inconsistent results rejected", output.strip())
+        if not controls or int(controls[1]) < 248:
+            raise ValueError("Incomplete finite receipt controls")
         return {"inconsistentRejected": int(controls[1])}
+    if label == "codecReceiptControls":
+        controls = re.fullmatch(r"PASS codec receipt, (\d+) inconsistent results rejected, "
+                                r"(\d+) exit checks passed", output.strip())
+        if not controls or int(controls[1]) < 98 or int(controls[2]) < 15:
+            raise ValueError("Incomplete codec receipt controls")
+        return {"inconsistentRejected": int(controls[1]), "exitChecks": int(controls[2])}
     if label == "swiftVersion":
         match = re.search(r"Swift version (\d+(?:\.\d+){1,2})", output)
         if not match:
@@ -98,7 +127,9 @@ def extract(label, output, base):
                 "warningLines": len(re.findall(r"(?i)warning:", output))}
     if label == "adapters":
         found = re.search(r"IntegrationBridgeChecks passed (\d+) named assertions", output)
-        if not found or not all(label + " passed" in output for label in ("LocalCollectionChecks", "DeviceCollectionChecks")):
+        device = re.search(r"^DeviceCollectionChecks passed (\d+) cases$", output, re.M)
+        if (not found or int(found[1]) < 71 or "LocalCollectionChecks passed" not in output
+                or not device or int(device[1]) < 11):
             raise ValueError("Adapter outcomes missing")
         large = re.search(r"LongCatalogue passed (\d+) tracks", output)
         if not large or int(large[1]) < 100_000:
@@ -108,24 +139,16 @@ def extract(label, output, base):
             raise ValueError("Large-search result missing")
         if "PreparedBoundaryJourney passed 6 synthetic lifetimes" not in output:
             raise ValueError("Incomplete boundary lifecycle run")
-        proof = re.search(r"^FiniteRenderJourney passed (.+)$", output, re.M)
-        if not proof:
-            raise ValueError("Missing complete PCM proof")
-        events = json.loads(proof[1])
-        if (len(events) != 3 or events[0].get("samples") != 16404 or events[0].get("split") != 4093 or
-                events[0].get("crossed") != [1, 126] or not events[1].get("skipped") or
-                events[2].get("samples") != 16404 or events[2].get("split") != 4093 or
-                events[2].get("signal") != "splitImpulses" or not events[2].get("heldOutgoingRelease") or
-                events[2].get("alteredOutputsRejected") != 5 or
-                [row.get("naturalSelections") for row in events] != [1, 0, 1] or
-                [row.get("positionBFrames") for row in events] != [4109, 0, 4109] or
-                [row.get("preservedUserSelection") for row in events] != [False, True, False] or
-                not all(row["resolutions"] == row["releases"] == 2 for row in events)):
-            raise ValueError("Incomplete PCM proof")
-        custody = re.search(r"^FiniteSessionChecks passed (.+)$", output, re.M)
-        sessions = json.loads(custody[1]) if custody else []
-        if len(sessions) != 8 or not all(row["resolutions"] == row["releases"] == 2 for row in sessions):
-            raise ValueError("Missing finite session release proof")
+        proof = re.findall(r"^FiniteRenderJourney passed (.+)$", output, re.M)
+        custody = re.findall(r"^FiniteSessionChecks passed (.+)$", output, re.M)
+        replacement = re.findall(r"^ReplacedIncoming passed (.+)$", output, re.M)
+        if len(proof) != 1 or len(custody) != 1 or len(replacement) != 1:
+            raise ValueError("Missing or repeated PCM proof")
+        events = json.loads(proof[0])
+        sessions = json.loads(custody[0])
+        finite = runpy.run_path(str(ROOT / "scripts/verify-apple-adapters.py"))
+        replaced = json.loads(replacement[0])
+        finite["verify_finite_receipts"](events, sessions, replaced)
         large_device = re.search(r"^LongDeviceDiscovery passed (.+)$", output, re.M)
         if not large_device or json.loads(large_device[1]).get("distinctPicks") != 48:
             raise ValueError("Missing device discovery result")
@@ -136,25 +159,38 @@ def extract(label, output, base):
         mobile = re.search(r"^QueueLifetime passed (\d+) assertions, 4 reads, 4 releases, 0 provider calls$", output, re.M)
         transport = re.search(r"^TransportOrdering passed (\d+) assertions, 0 provider calls$", output, re.M)
         route = re.search(r"^MacRouteOrdering passed (\d+) assertions, 0 provider calls$", output, re.M)
-        if not route or int(route[1]) < 120:
+        if not route or int(route[1]) < 403:
             raise ValueError("Missing Mac route ordering replay")
-        if not transport or int(transport[1]) < 268:
+        if not transport or int(transport[1]) < 560:
             raise ValueError("Missing iOS transport ordering replay")
         desktop = re.search(r"^MacPersonalJourney passed (\d+) tests$", output, re.M)
-        if not mobile or not desktop or int(mobile[1]) < 249 or int(desktop[1]) < 18:
+        if not mobile or not desktop or int(mobile[1]) < 762 or int(desktop[1]) < 18:
             raise ValueError("Missing Apple host-independent queue replays")
-        controls = re.search(r"^MacHostControls passed (\d+) tests$", output, re.M)
-        if not controls or int(controls[1]) < 16:
+        controls = re.search(r"^MacHostControls passed (\d+) tests including 12 original-open cases, 6 device queue tests and 27 saved song cases$",
+                             output, re.M)
+        if not controls or int(controls[1]) < 31:
             raise ValueError("Missing Mac control decisions")
         return {"fixtureEntryPoints": 14, "iosTransportAssertions": int(transport[1]),
+                "iosDevicePlaylistCases": int(device[1]),
                 "macRouteAssertions": int(route[1]),
-                "macHostTests": int(controls[1]),
+                "macHostTests": int(controls[1]), "macOriginalOpenCases": 12, "macDeviceQueueTests": 6,
+                "macSavedPlaylistOriginalCheck": "PASS", "macSavedSongCases": 27,
+                "iosSavedPlaylistControls": 4, "iosSavedReadRecovery": "PASS",
                 "syntheticBoundaryLifetimes": 6, "personalPlayback": json.loads(personal[1]),
                 "iosQueueAssertions": int(mobile[1]), "macPlaylistTests": int(desktop[1]),
                 "importedDiscovery": json.loads(large_device[1]),
+                "replacedIncoming": replaced,
                 "manualPCM": events, "manualSessionChecks": sessions, "decoder": "Linux FFmpeg reference, synthetic WAVE",
                 "bridgeAssertions": int(found[1]), "largeCatalogue": int(large[1]),
                 "largeSearch": int(search[1]), "searchVectors": int(search[2])}
+    if label == "iosModelDriver":
+        data = json.loads(output)
+        expected = {"entries": 2, "entryMutations": 21, "filesPerEntry": 11, "homeCases": 21,
+                    "invalidOptions": 12, "mismatchedHomeCases": 420, "nativeExecution": "NOT RUN",
+                    "rejectedResults": 31}
+        if json.dumps(data, sort_keys=True) != json.dumps(expected, sort_keys=True):
+            raise ValueError("The isolated iOS model launch controls are incomplete")
+        return data
     if label == "appleSyntax":
         data = json.loads(output)
         return {p: {**numeric_summary(data[p]), "targets": numeric_summary(data[p]["targetMembership"])}
@@ -189,28 +225,49 @@ def extract(label, output, base):
         return {"allocationHooks": "PASS", "addressSanitizer": "PASS", "undefinedBehaviorSanitizer": "PASS",
                 "measuredStereoFrames": 28_800}
     if label == "codecs":
-        raw = (base / "codecs.json").read_bytes()
+        path = base / "codecs.json"
+        if path.is_symlink() or not path.is_file():
+            raise ValueError("Missing codec receipt")
+        raw = path.read_bytes()
         data = json.loads(raw)
         if not isinstance(data, dict):
             raise ValueError("Expected a structured codec receipt")
+        if data.get("status") == "BLOCKED":
+            # The harness checks for missing tools before making any measurements.
+            missing = data.get("missing")
+            if (set(data) != {"schema", "scope", "host", "fixture", "nativeApp", "physicalOutput",
+                              "plex", "requireAllPaths", "status", "missing"}
+                    or type(data["schema"]) is not int or data["schema"] != 1
+                    or data["scope"] != "synthetic-offline-codec-harness"
+                    or type(data["requireAllPaths"]) is not bool
+                    or any(data[k] != "NOT RUN" for k in ("nativeApp", "physicalOutput", "plex"))
+                    or not isinstance(missing, list) or not missing
+                    or missing != [tool for tool in ("cc", "ffmpeg", "ffprobe") if tool in missing]):
+                raise ValueError("Invalid missing-tools receipt")
+            return {"sha256": sha256(raw).hexdigest(), "referenceHarness": "BLOCKED", "missing": missing}
         if data.get("status") == "PASS":
             proof = runpy.run_path(str(ROOT / "scripts/verify-codecs.py"))
             proof["validate_receipt"](data)
         for key in ["directSeek", "forwardOnly", "status"]:
             if data[key] not in ("PASS", "FAILED", "BLOCKED"):
                 raise ValueError("Missing codec result")
-        return {"sha256": sha256(raw).hexdigest(), "referenceHarness": data["status"],
-                "directSeek": data["directSeek"], "forwardOnly": data["forwardOnly"],
-                "summary": numeric_summary(data["summary"])}
+        facts = {"sha256": sha256(raw).hexdigest(), "referenceHarness": data["status"],
+                 "directSeek": data["directSeek"], "forwardOnly": data["forwardOnly"],
+                 "summary": numeric_summary(data["summary"])}
+        # Only a fully validated sample replay may contribute to this evidence.
+        # The direct and pipe results still decide whether the wave is partial.
+        if data["status"] == "PASS":
+            facts["sampleSeek"] = data["sampleSeek"]
+        return facts
     return {}
 
 
 # The curated repository intentionally has no mirrored third-party skill
-# trees, verbose historic handoffs or transient build logs. Keep the original
-# checks and their real exit codes. Only the independently observed, exact
-# omissions are PARTIAL. A new problem fails the run.
+# trees or verbose historical handoffs. The missing September artwork log is
+# now labelled as historical. Without the archive, keep the 97 remaining
+# diagnostics and their actual exit codes. An unexpected omission fails.
 IMPORTED_OMISSIONS = {
-    "promptPack": ("ef5ddeecf67364cd8d12e044139f97b37008bfc6644d29016f21fd316ecaf4d8", 98),
+    "promptPack": ("26f18c4ee5b70d2d54f47e9d52a0100c0447d325a717c0f1832b90af1974dfe0", 97),
     "lockedSkills": ("7f5782fe0f47cd28caa1ca77f45f6375579dd943e72c6cf2836d10ce0d24ef21", 26),
 }
 
@@ -258,19 +315,29 @@ def run_wave(args, base):
                                              stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT)
                 result["exit"] = process.returncode
                 status = "PASS" if process.returncode == 0 else "FAILED"
-                if process.returncode == 1 and label in IMPORTED_OMISSIONS:
+                if process.returncode == 1 and label in IMPORTED_OMISSIONS and not args.archive:
                     known = imported_issues(label, path.read_text(errors="replace"))
                     if known is not None:
                         result["facts"] = {"unchangedCuratedImportIssues": known}
                         status = "PARTIAL"
-                if process.returncode == 0 or label == "codecs" and (base / "codecs.json").is_file():
-                    result["facts"] = extract(label, path.read_text(errors="replace"), base)
                 if label == "codecs":
-                    facts = result.get("facts", {})
-                    if facts.get("referenceHarness") != "PASS":
-                        status = "BLOCKED" if process.returncode == 2 else "FAILED"
-                    elif facts.get("directSeek") != "PASS" or facts.get("forwardOnly") != "PASS":
+                    # A child can fail after replacing its receipt. Require both signals
+                    # to agree before exposing its facts or accepting partial evidence.
+                    status = "FAILED"
+                    facts = extract(label, "", base)
+                    harness = facts["referenceHarness"]
+                    if process.returncode != {"PASS": 0, "FAILED": 1, "BLOCKED": 2}[harness]:
+                        raise ValueError("Codec receipt and process exit disagree")
+                    result["facts"] = facts
+                    status = harness
+                    if harness == "PASS" and (facts["directSeek"] != "PASS" or facts["forwardOnly"] != "PASS"):
                         status = "PARTIAL"
+                elif process.returncode == 0:
+                    output = path.read_text(errors="replace")
+                    if args.archive and label in IMPORTED_OMISSIONS:
+                        result["facts"] = archived_guidance(label, output)
+                    else:
+                        result["facts"] = extract(label, output, base)
             except (FileNotFoundError, subprocess.TimeoutExpired) as exc:
                 result["diagnostic"] = type(exc).__name__
             except (OSError, KeyError, TypeError, ValueError, IndexError) as exc:
@@ -289,12 +356,14 @@ def run_wave(args, base):
     stage("swiftVersion", ["swiftc", "--version"])
     if args.mode in ("static", "full"):
         stage("projectSkills", [py, "scripts/bootstrap_skills.py", "--check-project"])
-        stage("promptPack", [py, "scripts/validate_pack.py"])
-        stage("lockedSkills", [py, "scripts/bootstrap_skills.py", "--check"])
+        archive = ["--archive", args.archive.absolute()] if args.archive else []
+        stage("promptPack", [py, "scripts/validate_pack.py", *archive])
+        stage("lockedSkills", [py, "scripts/bootstrap_skills.py", "--check", *archive])
+        stage("guidanceControls", [py, "tests/verify-guidance.py"])
         stage("contracts", [py, "scripts/verify-contracts.py"])
-        archive = ["--archive", args.archive.resolve()] if args.archive else []
         stage("decodeLineage", [py, "scripts/verify-decode-lineage.py", *archive])
         stage("appleSyntax", [py, "scripts/verify-apple-sources.py"])
+        stage("iosModelDriver", [py, "-B", "tests/verify-ios-model-driver.py"])
         for cc in ("gcc", "clang"):
             stage("nativeCore-" + cc, ["bash", "scripts/verify-native-core.sh"], extra={"CC": cc})
     if args.mode in ("swift", "full"):
@@ -309,12 +378,15 @@ def run_wave(args, base):
             command = ["swift", "test", *common, "--force-resolved-versions", "--no-parallel", "-j", str(args.jobs)]
             okay = stage(name, command, timeout=3600)
             if name == "swiftPortable":
-                stage("adapters", [py, "scripts/verify-apple-adapters.py", "--scratch-path", scratch],
-                      timeout=780, skip=not okay)
+                adapters = stage("adapters", [py, "scripts/verify-apple-adapters.py", "--scratch-path", scratch],
+                                 timeout=780, skip=not okay)
+                stage("finiteReceiptControls", [py, "tests/verify-finite-receipt.py", base / "receipt.json"],
+                      skip=not adapters)
     if args.mode in ("codecs", "full"):
         stage("codecs", [py, "scripts/verify-codecs.py", "--json", base / "codecs.json"], timeout=1800)
+        codec = report["stages"][-1]
         stage("codecReceiptControls", [py, "tests/verify-codec-receipt.py", base / "codecs.json"],
-              skip=report["stages"][-1].get("facts", {}).get("referenceHarness") != "PASS")
+              skip=codec.get("exit") != 0 or codec.get("facts", {}).get("referenceHarness") != "PASS")
     report["sourceUnchanged"] = report["source"] == source_digest()
     states = {entry["status"] for entry in report["stages"]}
     if not report["sourceUnchanged"]:
@@ -332,7 +404,7 @@ def main():
     parser.add_argument("--work-root", type=Path, default=Path(tempfile.gettempdir()))
     parser.add_argument("--mode", choices=["static", "swift", "codecs", "full"], default="full")
     parser.add_argument("--jobs", type=int, choices=range(1, 9), default=2)
-    parser.add_argument("--archive", type=Path, help="Optional private Drive recovery input for comparing P04 handoffs")
+    parser.add_argument("--archive", type=Path, help="Optional private recovery ZIP for the locked guidance, historical links and P04 handoffs")
     parser.add_argument("--swift-cache", type=Path, help="Optional existing SwiftPM dependency cache outside this tree")
     args = parser.parse_args()
     if not sys.platform.startswith("linux"):

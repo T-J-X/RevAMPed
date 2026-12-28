@@ -409,23 +409,7 @@ public class ActivityJourneyTest {
             app = (RevAMPed)activity.getApplication();
             settle();
             byte[] source = StudyTone.render(Library.read(true, DiscoveryTest.study(), null).tracks.get("t03"));
-            Uri selected = Uri.parse("content://dev.revamped.synthetic/test-audio");
-            shadowOf(app.getContentResolver()).registerInputStreamSupplier(selected, () -> {
-                // Only the platform extractor and tags are simulated. The URI boundary, copy, checksum,
-                // catalog write, picker result, duplicate recovery and playback verification are real.
-                File[] staging = app.vault.imports.listFiles(file -> file.getName().endsWith(".partial"));
-                if (staging == null || staging.length != 1) throw new IllegalStateException();
-                String path = staging[0].getAbsolutePath();
-                MediaFormat pcm = MediaFormat.createAudioFormat("audio/raw", 44100, 1);
-                ShadowMediaExtractor.addTrack(DataSource.toDataSource(path), pcm, source);
-                ShadowMediaMetadataRetriever.addMetadata(path, MediaMetadataRetriever.METADATA_KEY_DURATION, "12000");
-                ShadowMediaMetadataRetriever.addMetadata(path, MediaMetadataRetriever.METADATA_KEY_MIMETYPE, "audio/x-wav");
-                ShadowMediaMetadataRetriever.addMetadata(path, MediaMetadataRetriever.METADATA_KEY_BITS_PER_SAMPLE, "16");
-                ShadowMediaMetadataRetriever.addMetadata(path, MediaMetadataRetriever.METADATA_KEY_TITLE, "Test chime");
-                ShadowMediaMetadataRetriever.addMetadata(path, MediaMetadataRetriever.METADATA_KEY_ARTIST, "Local lab");
-                ShadowMediaMetadataRetriever.addMetadata(path, MediaMetadataRetriever.METADATA_KEY_ALBUM, "Synthetic wave");
-                return new ByteArrayInputStream(source);
-            });
+            Uri selected = syntheticDocument(source);
             pick(selected);
             assertEquals(app.report, 1, app.library.tracks.size());
             Track track = app.library.tracks.values().iterator().next();
@@ -473,6 +457,26 @@ public class ActivityJourneyTest {
         assertNotNull(input);
         input.setText(value);
         searched();
+    }
+    Uri syntheticDocument(byte[] source) {
+        Uri selected = Uri.parse("content://dev.revamped.synthetic/test-audio");
+        shadowOf(app.getContentResolver()).registerInputStreamSupplier(selected, () -> {
+            // Only the platform extractor and tags are simulated. The URI boundary, copy, checksum,
+            // catalog write, picker result, duplicate recovery and playback verification are real.
+            File[] staging = app.vault.imports.listFiles(file -> file.getName().endsWith(".partial"));
+            if (staging == null || staging.length != 1) throw new IllegalStateException();
+            String path = staging[0].getAbsolutePath();
+            MediaFormat pcm = MediaFormat.createAudioFormat("audio/raw", 44100, 1);
+            ShadowMediaExtractor.addTrack(DataSource.toDataSource(path), pcm, source);
+            ShadowMediaMetadataRetriever.addMetadata(path, MediaMetadataRetriever.METADATA_KEY_DURATION, "12000");
+            ShadowMediaMetadataRetriever.addMetadata(path, MediaMetadataRetriever.METADATA_KEY_MIMETYPE, "audio/x-wav");
+            ShadowMediaMetadataRetriever.addMetadata(path, MediaMetadataRetriever.METADATA_KEY_BITS_PER_SAMPLE, "16");
+            ShadowMediaMetadataRetriever.addMetadata(path, MediaMetadataRetriever.METADATA_KEY_TITLE, "Test chime");
+            ShadowMediaMetadataRetriever.addMetadata(path, MediaMetadataRetriever.METADATA_KEY_ARTIST, "Local lab");
+            ShadowMediaMetadataRetriever.addMetadata(path, MediaMetadataRetriever.METADATA_KEY_ALBUM, "Synthetic wave");
+            return new ByteArrayInputStream(source);
+        });
+        return selected;
     }
     void pick(Uri uri) throws Exception {
         tap("Add music");

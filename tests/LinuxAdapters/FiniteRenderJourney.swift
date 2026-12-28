@@ -99,7 +99,9 @@ extension PCMPlaybackTransport {
         for exercise in PCMFiniteProof.Exercise.allCases {
             custody.append(try await PCMFiniteProof.run(skip: false, exercise: exercise))
         }
-        let data = try encoder.encode(["journeys": [played, skip, marked], "custody": custody])
+        let replacement = try await PCMFiniteProof.rejectReplacedIncoming()
+        let data = try encoder.encode(["journeys": [played, skip, marked], "custody": custody,
+                                       "replacedIncoming": [replacement]])
         print(String(decoding: data, as: UTF8.self))
     }
 }

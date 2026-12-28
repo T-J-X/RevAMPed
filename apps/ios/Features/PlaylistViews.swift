@@ -79,7 +79,7 @@ struct PlaylistsView: View {
                         model.playlistRefreshMessage == nil && (model.selectedLibrary != nil || model.isDesignStudy) {
                         ContentUnavailableView("No playlists yet", systemImage: "music.note.list", description: Text("Pull to refresh your library playlists."))
                     }
-                    if model.error != nil || model.playlistRefreshMessage != nil {
+                    if !model.musicNeedsReopen, model.error != nil || model.playlistRefreshMessage != nil {
                         Button("Try again", systemImage: "arrow.clockwise") {
                             Task {
                                 guard session == model.libraryPresentationID else { return }

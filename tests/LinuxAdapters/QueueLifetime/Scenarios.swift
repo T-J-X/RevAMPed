@@ -911,9 +911,18 @@ extension QueueLifetime {
     model.tracks = [w.saved.track]
     model.libraries = [source]
     model.playlists = [MusicPlaylist(id: w.saved.track.id, title: "Old list")]
-    model.nextOffset = 200
-    model.hasMoreTracks = true
-    model.refreshedIDs = [w.saved.track.id]
+    model.plex.discovered = [server]
+    model.plex.sections = [source]
+    model.plex.songs = [w.saved.track]
+    model.plex.lists = model.playlists
+    model.plex.next = 1
+    await model.refresh()
+    let oldPage = try unwrap(model.musicPageAction)
+    model.plex.queriedServers = []
+    model.plex.pageStarts = []
+    model.plex.next = nil
+    model.plex.songs = []
+    model.plex.lists = []
     model.plex.discovered = [mirror]
     model.plex.sections = [similar]
     await model.refresh()
@@ -926,7 +935,7 @@ extension QueueLifetime {
       model.tracks.isEmpty && model.playlists.isEmpty && model.libraries.isEmpty)
     check(
       "catalogue.retires-old-cursor",
-      !model.hasMoreTracks && model.nextOffset == nil && model.refreshedIDs.isEmpty)
+      !model.hasMoreTracks && model.musicPageAction == nil)
     check(
       "catalogue.retires-old-actions",
       model.libraryPresentationID != oldRevision
@@ -938,6 +947,7 @@ extension QueueLifetime {
     check("catalogue.save-departure", stored?.rows.count == 3)
     check("catalogue.reject-old-command", !(await model.playPersonal(oldRequest)))
     check("catalogue.prompt-for-choice", model.connectionError != nil && !model.isLoading)
+    await model.loadMore(oldPage)
     await model.loadMore()
     await model.refresh()
     check(
@@ -979,12 +989,12 @@ extension QueueLifetime {
     model.plex.discovered = [server]
     model.plex.sections = [source]
     model.plex.songs = [w.saved.track]
-    model.plex.next = 200
+    model.plex.next = 1
     let before = model.libraryPresentationID
     await model.refresh()
     check(
       "catalogue.first-page-ready",
-      model.tracks == [w.saved.track] && model.nextOffset == 200 && model.hasMoreTracks)
+      model.tracks == [w.saved.track] && model.musicPageAction != nil && model.hasMoreTracks)
     model.plex.fault = .servers
     await model.refresh()
     check(
@@ -999,7 +1009,8 @@ extension QueueLifetime {
     check(
       "catalogue.playlists-only-error",
       model.musicRefreshMessage == nil && model.playlistRefreshMessage != nil)
-    check("catalogue.partial-songs-active", model.collection.activatedTracks == [w.saved.track])
+    check("catalogue.partial-songs-active", model.tracks == [w.saved.track]
+      && model.collection.activatedTracks == [w.saved.track] + model.offlineTracks)
     model.plex.fault = nil
     model.plex.sections = [replacement]
     await model.refresh()
@@ -1009,7 +1020,7 @@ extension QueueLifetime {
         && model.libraries == [replacement])
     check(
       "catalogue.no-stale-pager",
-      model.nextOffset == nil && !model.hasMoreTracks && model.refreshedIDs.isEmpty)
+      model.musicPageAction == nil && !model.hasMoreTracks)
     await model.refresh()
     check(
       "catalogue.changed-section-needs-choice",
@@ -1022,7 +1033,7 @@ extension QueueLifetime {
       "catalogue.first-page-failure-not-empty",
       model.musicRefreshMessage != nil && model.playlistRefreshMessage != nil && !model.isLoading)
     check(
-      "catalogue.first-page-failure-blocks-next", model.nextOffset == nil && !model.hasMoreTracks)
+      "catalogue.first-page-failure-blocks-next", model.musicPageAction == nil && !model.hasMoreTracks)
     model.plex.fault = nil
     await model.refresh()
     check(
@@ -1034,12 +1045,452 @@ extension QueueLifetime {
     check("catalogue.unchanged-scope-new-title", model.selectedLibrary?.title == "New title")
   }
 
+  static func automaticSelectionKeepsOriginals(_ w: World) async throws {
+    let model = w.model
+    let server = try unwrap(model.selectedServer)
+    let library = try unwrap(model.selectedLibrary)
+    let track = w.saved.track
+    model.selectedServer = nil
+    model.selectedLibrary = nil
+    await model.restoreDownloads()
+    func available(_ stage: String) {
+      let prefix = "catalogue.downloads." + stage
+      check(prefix + ".visible", model.offlineTracks == [track] && model.downloadedBytes > 0)
+      check(prefix + ".original", model.hasSavedOriginal(track) && model.canStart(track, policy: .downloadedOnly))
+      check(prefix + ".lists", model.downloadedPlaylists?.isRefreshing == false
+        && model.downloadedPlaylists?.context == model.downloadsContext)
+    }
+    available("restored")
+    model.plex.discovered = [server]
+    model.plex.fault = .libraries
+    await model.refresh()
+    check("catalogue.downloads.server-only", model.selectedServer == server && model.selectedLibrary == nil)
+    available("server")
+    model.plex.fault = nil
+    model.plex.sections = [library, MusicLibrary(id: "other", title: "Also available")]
+    await model.refresh()
+    check("catalogue.downloads.no-default", model.selectedLibrary == nil && model.plex.pageStarts.isEmpty)
+    available("choice")
+    model.plex.sections = [library]
+    model.plex.songs = [track]
+    let gate = AppModel.LeaseGate()
+    model.plex.suspend = { await gate.wait() }
+    let pending = Task { @MainActor in await model.refresh() }
+    while gate.pending == nil { await Task.yield() }
+    check("catalogue.downloads.page-pending", model.selectedLibrary == library && model.tracks.isEmpty)
+    available("pending")
+    pending.cancel()
+    gate.release()
+    await pending.value
+    check("catalogue.downloads.cancelled-page", model.tracks.isEmpty && !model.isLoading)
+    available("cancelled")
+    // A cancelled read can leave a valid scope without a corresponding snapshot.
+    model.storedDownloadsSnapshot = nil
+    model.storedDownloadedPlaylists = nil
+    model.plex.suspend = nil
+    model.plex.fault = .servers
+    await model.refresh()
+    available("retry")
+    model.plex.fault = nil
+    await model.refresh()
+    check("catalogue.downloads.refreshed", model.selectedLibrary == library && model.tracks == [track])
+    available("ready")
+    let readID = model.downloadsSnapshot?.readID
+    await model.refresh()
+    check("catalogue.downloads.avoid-repeat", readID != nil && model.downloadsSnapshot?.readID == readID)
+    model.profileGeneration = UUID()
+    check("catalogue.downloads.changed-person", model.downloadsSnapshot == nil && model.downloadedPlaylists == nil
+      && !model.canStart(track, policy: .downloadedOnly))
+  }
+
+  static func anotherSong(_ first: Track, key: String, server: String? = nil) -> Track {
+    let id = MediaID(account: first.id.account, server: server ?? first.id.server, library: first.id.library, key: key)
+    return Track(id: id, title: key, artist: "Fixture artist", album: "Page")
+  }
+
+  static func firstPage(_ w: World, total: Int, playlistError: Bool = false) async throws {
+    let model = w.model
+    model.plex.discovered = [try unwrap(model.selectedServer)]
+    model.plex.sections = [try unwrap(model.selectedLibrary)]
+    model.plex.songs = [w.saved.track]
+    model.plex.lists = [MusicPlaylist(id: w.saved.track.id, title: "Saved playlist")]
+    model.plex.next = 1
+    model.plex.total = total
+    model.plex.fault = playlistError ? .playlists : nil
+    await model.refresh()
+    guard model.hasMoreTracks, model.tracks.first == w.saved.track else { throw FixtureError.setup }
+  }
+
+  /// Inject the failure at the manifest boundary, after the page was admitted.
+  final class PageWriter: Sendable {
+    enum Action: String, Sendable {
+      case none, cancel, failBefore = "before", failAfter = "after"
+    }
+    private let state = Mutex(Action.none)
+    func arm(_ action: Action) { state.withLock { $0 = action } }
+    func write(_ data: Data, to url: URL) throws {
+      let action = state.withLock { current in
+        let armed = current
+        current = .none
+        return armed
+      }
+      if action == .failBefore { throw FixtureError.unavailable }
+      try data.write(to: url, options: .atomic)
+      if action == .failAfter { throw FixtureError.unavailable }
+      if action == .cancel { withUnsafeCurrentTask { $0?.cancel() } }
+    }
+  }
+
+  static func catalogCommit(_ w: World, first: Bool, fault: PageWriter.Action) async throws {
+    let writer = PageWriter()
+    let live = try LibraryStore(root: w.root, manifestWriter: { data, url in try writer.write(data, to: url) })
+    let model = AppModel()
+    let a = w.saved.track, b = anotherSong(a, key: "second")
+    let prefix = "catalogue.page." + (first ? "first-" : "next-") + fault.rawValue
+    model.enter(store: live, principal: w.context.principal, key: a.id)
+    model.registerLegacy(w.legacy)
+    model.plex.discovered = [try unwrap(model.selectedServer)]
+    model.plex.sections = [try unwrap(model.selectedLibrary)]
+    model.plex.songs = [a]
+    model.plex.lists = [MusicPlaylist(id: a.id, title: "Separate request")]
+    model.plex.next = 1
+    model.plex.total = 2
+    if !first {
+      await model.refresh()
+      guard model.hasMoreTracks, model.tracks == [a] else { throw FixtureError.setup }
+      model.plex.songs = [b]
+      model.plex.next = nil
+    }
+    let prior = model.musicPageAction
+    let expected = first ? [a] : [a, b]
+    let requests = first ? [0] : [0, 1]
+    var retired: [Bool] = []
+    IntegrationBridge.shared.onChange = {
+      if model.musicNeedsReopen {
+        retired.append(model.tracks == (first ? [] : [a]) && model.downloadsSnapshot == nil
+          && model.offlineTracks.isEmpty && model.downloadedPlaylists?.canShowEmptyState == false)
+      }
+    }
+    defer { IntegrationBridge.shared.onChange = nil }
+    writer.arm(fault)
+    let task = Task { @MainActor in
+      if first { await model.refresh() } else { await model.loadMore() }
+    }
+    await task.value
+    let notices = model.plex.noticesAtPage
+    check(prefix + ".requests", model.plex.pageStarts == requests && model.plex.playlistRequests == (first ? 0 : 1))
+    check(prefix + ".queue", !model.isLoading && model.queue == w.legacy.entries)
+    switch fault {
+    case .cancel:
+      check(prefix + ".cancelled", task.isCancelled)
+      check(prefix + ".display", model.tracks == expected && model.hasMoreTracks == first)
+      check(prefix + ".activated", model.collection.activatedTracks == expected + model.offlineTracks)
+      check(prefix + ".notified", IntegrationBridge.shared.notices == notices + 1)
+      check(prefix + ".saved", await live.catalog(account: a.id.account, server: a.id.server, library: a.id.library) == expected)
+      if first {
+        model.plex.songs = [b]
+        model.plex.next = nil
+        await model.loadMore()
+        check(prefix + ".next", model.tracks == [a, b] && model.plex.pageStarts == [0, 1] && !model.hasMoreTracks)
+      }
+    case .failBefore:
+      check(prefix + ".old", await live.catalog(account: a.id.account, server: a.id.server, library: a.id.library) == [a])
+      check(prefix + ".retry", model.tracks == [a] && model.musicPageAction?.problem == .save)
+      await model.loadMore()
+      check(prefix + ".success", model.plex.pageStarts == [0, 1, 1] && model.tracks == [a, b] && !model.hasMoreTracks)
+    case .failAfter:
+      check(prefix + ".ambiguous", await live.manifestRequiresReopen)
+      check(prefix + ".reopen", model.musicNeedsReopen && model.musicRefreshMessage != nil && !model.hasMoreTracks)
+      // Only the previously advertised downloads were withdrawn. No
+      // observer may see the proposed catalogue before it is confirmed.
+      check(prefix + ".unchanged", model.tracks == (first ? [] : [a]) && !model.hasSavedOriginal(a))
+      check(prefix + ".withdrew", retired == [true] && IntegrationBridge.shared.notices == notices + 1)
+      await model.loadMore()
+      await model.refresh()
+      check(prefix + ".blocked", model.plex.pageStarts == requests)
+    case .none:
+      throw FixtureError.setup
+    }
+    if let prior {
+      let starts = model.plex.pageStarts
+      await model.loadMore(prior)
+      check(prefix + ".retired", model.plex.pageStarts == starts)
+    }
+    let reopened = try LibraryStore(root: w.root)
+    let final = fault == .failAfter ? expected : [a, b]
+    check(prefix + ".disk", await reopened.catalog(account: a.id.account, server: a.id.server, library: a.id.library) == final)
+  }
+
+  static func playlistCommit(_ w: World, fault: PageWriter.Action) async throws {
+    let writer = PageWriter()
+    let live = try LibraryStore(root: w.root, manifestWriter: { data, url in try writer.write(data, to: url) })
+    let model = AppModel(), a = w.saved.track
+    let prefix = "catalogue.page.lists-" + fault.rawValue
+    model.enter(store: live, principal: w.context.principal, key: a.id)
+    model.registerLegacy(w.legacy)
+    let old = [MusicPlaylist(id: a.id, title: "Old")]
+    let fresh = [MusicPlaylist(id: a.id, title: "Refreshed")]
+    try await live.saveRemotePlaylists(old, account: a.id.account, server: a.id.server, library: a.id.library)
+    model.playlists = old
+    model.plex.discovered = [try unwrap(model.selectedServer)]
+    model.plex.sections = [try unwrap(model.selectedLibrary)]
+    model.plex.songs = [a]
+    model.plex.next = 1
+    model.plex.total = 2
+    model.plex.lists = fresh
+    var retired: [Bool] = []
+    IntegrationBridge.shared.onChange = {
+      if model.musicNeedsReopen {
+        retired.append(model.playlists == old && model.tracks == [a]
+          && model.downloadsSnapshot == nil && !model.hasSavedOriginal(a))
+      }
+    }
+    defer { IntegrationBridge.shared.onChange = nil }
+    model.plex.beforePlaylists = { writer.arm(fault) }
+    let task = Task { @MainActor in await model.refresh() }
+    await task.value
+    model.plex.beforePlaylists = nil
+    check(prefix + ".songs", model.tracks == [a] && !model.isLoading && model.queue == w.legacy.entries)
+    check(prefix + ".confirmed", model.playlists == (fault == .cancel ? fresh : old))
+    // A confirmed song page is followed by either the confirmed
+    // playlists, a withdrawal of stale saved songs, or no further notice.
+    check(prefix + ".notified", IntegrationBridge.shared.notices == model.plex.noticesAtPage + (fault == .failBefore ? 1 : 2))
+    check(prefix + ".withdrawal", retired == (fault == .failAfter ? [true] : []))
+    switch fault {
+    case .cancel:
+      check(prefix + ".cancelled", task.isCancelled && model.hasMoreTracks && model.playlistRefreshMessage == nil)
+    case .failBefore:
+      check(prefix + ".retry", model.hasMoreTracks && model.playlistRefreshMessage != nil
+        && model.musicRefreshMessage == nil && !model.musicNeedsReopen)
+      await model.refresh()
+      check(prefix + ".recovered", model.playlists == fresh && model.playlistRefreshMessage == nil)
+    case .failAfter:
+      check(prefix + ".reopen", model.musicNeedsReopen && model.musicRefreshMessage != nil
+        && model.playlistRefreshMessage == model.musicRefreshMessage && !model.hasMoreTracks)
+      await model.loadMore()
+      await model.refresh()
+      check(prefix + ".blocked", model.plex.pageStarts == [0] && model.plex.playlistRequests == 1)
+      let id = model.libraryPresentationID
+      await model.chooseLibrary(try unwrap(model.selectedLibrary))
+      await model.chooseServer(try unwrap(model.selectedServer))
+      check(prefix + ".selection", model.libraryPresentationID == id && model.plex.pageStarts == [0])
+    case .none:
+      throw FixtureError.setup
+    }
+    let reopened = try LibraryStore(root: w.root)
+    check(prefix + ".disk", await reopened.remotePlaylists(
+      account: a.id.account, server: a.id.server, library: a.id.library) == fresh)
+  }
+
+  static func retryNextPage(_ w: World) async throws {
+    let model = w.model
+    let a = w.saved.track
+    let b = anotherSong(a, key: "second"), c = anotherSong(a, key: "third")
+    var previous = b
+    previous.title = "Previous title"
+    let missing = anotherSong(a, key: "not-on-server")
+    model.tracks = [c, previous, missing]
+    try await firstPage(w, total: 3)
+    let lists = model.playlists
+    check("catalogue.page.prefix", model.tracks == [a, c, previous, missing])
+    model.plex.songs = [b]
+    model.plex.next = 2
+    model.plex.fault = .offline
+    await model.loadMore()
+    check("catalogue.page.kept", model.tracks == [a, c, previous, missing] && model.playlists == lists)
+    check("catalogue.page.isolated", model.musicRefreshMessage == nil && model.playlistRefreshMessage == nil
+      && model.connectionError == nil && !model.isLoading)
+    check("catalogue.page.cursor", model.hasMoreTracks && model.plex.pageStarts == [0, 1])
+    let retry = try unwrap(model.musicPageAction)
+    check("catalogue.page.request", retry.problem == .request && !retry.needsRefresh)
+    model.plex.fault = nil
+    await model.loadMore(retry)
+    await model.loadMore(retry)
+    check("catalogue.page.retry", model.hasMoreTracks && model.plex.pageStarts == [0, 1, 1])
+    check("catalogue.page.moved", model.tracks == [a, b, c, missing])
+    check("catalogue.page.cleared", model.musicRefreshMessage == nil && model.playlistRefreshMessage == nil
+      && model.connectionError == nil)
+    model.plex.songs = [c]
+    model.plex.next = nil
+    await model.loadMore()
+    check("catalogue.page.order", model.tracks == [a, b, c] && !model.hasMoreTracks)
+    check("catalogue.page.stored", await w.store.catalog(account: a.id.account, server: a.id.server,
+      library: a.id.library) == [a, b, c])
+    check("catalogue.page.collection", model.collection.activatedTracks == [a, b, c] + model.offlineTracks)
+    check("catalogue.page.queue", model.queue == w.legacy.entries && model.canStart(a, policy: .downloadedOnly))
+    await model.loadMore()
+    check("catalogue.page.terminal", model.plex.pageStarts == [0, 1, 1, 2])
+  }
+
+  static func separatePlaylistError(_ w: World) async throws {
+    let model = w.model
+    try await firstPage(w, total: 2, playlistError: true)
+    let message = model.connectionError
+    let warning = model.playlistRefreshMessage
+    check("catalogue.page.playlist-failed", message != nil && warning != nil && model.musicRefreshMessage == nil)
+    model.plex.songs = [anotherSong(w.saved.track, key: "second")]
+    model.plex.next = nil
+    model.plex.fault = .offline
+    await model.loadMore()
+    check("catalogue.page.playlist-kept", model.connectionError == message && model.playlistRefreshMessage == warning)
+    model.plex.fault = nil
+    await model.loadMore()
+    check("catalogue.page.playlist-pending", model.tracks.count == 2 && model.connectionError == message
+      && model.playlistRefreshMessage == warning && model.musicRefreshMessage == nil)
+    model.plex.songs.insert(w.saved.track, at: 0)
+    await model.refresh()
+    check("catalogue.page.playlist-recovered", model.connectionError == nil && model.playlistRefreshMessage == nil)
+  }
+
+  enum BadPage: String, CaseIterable {
+    case overlap, total, missing, server, gap, storage
+  }
+
+  static func rejectChangedPage(_ w: World, _ change: BadPage) async throws {
+    let model = w.model
+    let a = w.saved.track
+    let prefix = "catalogue.page." + change.rawValue
+    try await firstPage(w, total: 2)
+    let lists = model.playlists
+    var song = anotherSong(a, key: "second")
+    model.plex.next = nil
+    switch change {
+    case .overlap: song = a
+    case .total: model.plex.total = 3; model.plex.next = 2
+    case .missing: model.plex.total = nil
+    case .server: song = anotherSong(a, key: "second", server: "elsewhere")
+    case .gap: model.plex.next = 3
+    case .storage: song.artworkPath = "relative"
+    }
+    model.plex.songs = [song]
+    await model.loadMore()
+    check(prefix + ".kept", model.tracks == [a] && model.hasMoreTracks)
+    check(prefix + ".stored", await w.store.catalog(account: a.id.account, server: a.id.server,
+      library: a.id.library) == [a])
+    check(prefix + ".independent", model.playlists == lists && model.playlistRefreshMessage == nil
+      && model.connectionError == nil && !model.isLoading)
+    check(prefix + ".queue", model.queue == w.legacy.entries && model.canStart(a, policy: .downloadedOnly))
+    let restart = try unwrap(model.musicPageAction)
+    check(prefix + ".restart", restart.problem == .changed && restart.needsRefresh)
+    model.plex.fault = .servers
+    await model.loadMore(restart)
+    let retry = try unwrap(model.musicPageAction)
+    check(prefix + ".failed-refresh", retry.problem == .refresh && retry.needsRefresh
+      && retry != restart && model.plex.pageStarts == [0, 1] && model.musicRefreshMessage != nil)
+    model.plex.fault = nil
+    model.plex.songs = [a, anotherSong(a, key: "current-second")]
+    model.plex.total = 2
+    model.plex.next = nil
+    await model.loadMore(restart)
+    check(prefix + ".stale", model.plex.pageStarts == [0, 1] && model.musicPageAction == retry)
+    await model.loadMore(retry)
+    check(prefix + ".recovered", model.plex.pageStarts == [0, 1, 0] && model.tracks == model.plex.songs
+      && model.musicPageAction == nil && model.musicRefreshMessage == nil)
+  }
+
+  enum PageInterruption: String, CaseIterable {
+    case cancelled, visit, profile, bootstrap, device, ordinary, clientCancelled = "client-cancelled"
+  }
+
+  static func heldLibraryReply(_ w: World, _ mode: PageInterruption) async throws {
+    let model = w.model
+    let prefix = "catalogue.lock." + mode.rawValue
+    model.plex.discovered = [try unwrap(model.selectedServer)]
+    model.plex.sections = [try unwrap(model.selectedLibrary)]
+    let gate = AppModel.LeaseGate()
+    model.plex.suspend = { await gate.wait() }
+    model.plex.fault = mode == .ordinary ? .songs : (mode == .clientCancelled ? .cancelled : .locked)
+    let request = Task { @MainActor in await model.refresh() }
+    while gate.pending == nil { await Task.yield() }
+    check(prefix + ".saved", model.canStart(w.saved.track, policy: .downloadedOnly))
+    switch mode {
+    case .cancelled, .ordinary: request.cancel()
+    case .visit: model.libraryPresentationID = UUID()
+    case .profile: model.profileGeneration = UUID()
+    case .bootstrap: model.authorizationAccountID = "new-owner"
+    case .device: model.deviceLibraryID = w.device
+    case .clientCancelled: break
+    }
+    gate.release()
+    await request.value
+    await model.profileTask?.value
+    let revoked = mode == .cancelled || mode == .visit
+    check(prefix + ".selection", model.requiresProfileSelection == revoked)
+    check(prefix + ".continuation", model.chooserContinuations == (revoked ? 1 : 0))
+    check(prefix + ".quiet", model.connectionError == nil && model.musicRefreshMessage == nil
+      && model.playlistRefreshMessage == nil)
+    if revoked {
+      check(prefix + ".hidden", model.downloadsSnapshot == nil && model.downloadedPlaylists == nil
+        && !model.canStart(w.saved.track, policy: .downloadedOnly))
+    }
+  }
+
+  enum HeldAfterSave: String, CaseIterable {
+    case server, library, songs, offline, playlists, locked
+  }
+
+  // Pause a real refresh at each catalogue request. A concurrent removal
+  // commits on disk, then loses its reply. Only a profile lock outranks
+  // recovery of this unusable Store.
+  static func heldReplyAfterSave(_ w: World, _ mode: HeldAfterSave) async throws {
+    let ui = try await savedControls(w)
+    let writer = PageWriter()
+    let live = try LibraryStore(root: w.root, manifestWriter: { data, url in try writer.write(data, to: url) })
+    let model = AppModel(), song = w.saved.track
+    let tag = "saved.read.held-" + mode.rawValue + "."
+    model.enter(store: live, principal: w.context.principal, key: song.id)
+    model.registerLegacy(w.legacy)
+    let context = try unwrap(model.downloadsContext)
+    model.plex.discovered = mode == .server ? [] : [try unwrap(model.selectedServer)]
+    model.plex.sections = mode == .library ? [] : [try unwrap(model.selectedLibrary)]
+    model.plex.songs = [song]
+    model.plex.total = 1
+    let gate = AppModel.LeaseGate()
+    switch mode {
+    case .server: model.plex.hold = .servers
+    case .library: model.plex.hold = .libraries
+    case .songs: break
+    case .offline: model.plex.fault = .offline
+    case .playlists: model.plex.hold = .playlists; model.plex.fault = .playlists
+    case .locked: model.plex.fault = .locked
+    }
+    model.plex.suspend = { await gate.wait() }
+    let task = Task { @MainActor in await model.refresh() }
+    while gate.pending == nil { await Task.yield() }
+    writer.arm(.failAfter)
+    do {
+      try await live.removeRetention(ui.snapshot.id, account: context.accountID)
+      throw FixtureError.setup
+    } catch is MusicError {}
+    await model.refreshDownloads(context: context)
+    let action = model.musicPageAction
+    let state = model.tracks
+    check(tag + "pending", model.musicNeedsReopen && model.downloadsSnapshot == nil && model.isLoading)
+    gate.release()
+    await task.value
+    await model.profileTask?.value
+    if mode == .locked {
+      check(tag + "hidden", model.requiresProfileSelection && model.chooserContinuations == 1
+        && model.downloadsSnapshot == nil && model.downloadedPlaylists == nil)
+    } else {
+      check(tag + "held", !model.isLoading && model.musicNeedsReopen && model.musicPageAction == action
+        && model.downloadsContext == context && model.connectionError == nil)
+      check(tag + "unchanged", model.queue == w.legacy.entries && model.tracks == state
+        && model.downloadsSnapshot == nil && model.downloadedPlaylists?.canShowEmptyState == false)
+      model.plex.suspend = nil
+      await model.refresh()
+      await model.loadMore()
+      check(tag + "blocked", model.plex.discoveryRequests == 1 && model.plex.attempts == 0
+        && model.plex.playlistRequests == (mode == .playlists ? 1 : 0))
+    }
+  }
+
   static func suspendedRefreshDoesNotPublish(_ w: World) async throws {
     let model = w.model
     model.plex.discovered = [try unwrap(model.selectedServer)]
     model.plex.sections = [try unwrap(model.selectedLibrary)]
     model.plex.songs = [w.saved.track]
-    model.plex.next = 200
+    model.plex.next = 1
     let gate = AppModel.LeaseGate()
     model.plex.suspend = { await gate.wait() }
     let operation = Task { @MainActor in await model.refresh() }
@@ -1052,13 +1503,440 @@ extension QueueLifetime {
     check("catalogue.replaced-visit", model.libraryPresentationID != old)
     check(
       "catalogue.no-late-tracks",
-      model.tracks.isEmpty && model.nextOffset == nil && !model.hasMoreTracks)
+      model.tracks.isEmpty && model.musicPageAction == nil && !model.hasMoreTracks)
     check("catalogue.no-late-preferences", model.preferences.values.isEmpty)
     check(
       "catalogue.no-late-error", model.connectionError == nil && model.musicRefreshMessage == nil)
   }
+  static func coldRestore(_ w: World, leave: Bool) async throws {
+    let tag = leave ? "restore.replaced." : "restore.overlap."
+    let model = w.model
+    let first = AppModel.LeaseGate()
+    let old = Task { @MainActor in await model.restoreSavedLegacy(heldBy: first) }
+    while first.pending == nil { await Task.yield() }
+    check(tag + "pending", model.isRestoringLibrary && model.restoringQueue)
+    if leave {
+      model.enter(store: w.store, principal: w.context.principal, key: w.saved.track.id)
+      check(tag + "retired", !model.isRestoringLibrary)
+    } else { old.cancel() }
+    let second = AppModel.LeaseGate()
+    let current = Task { @MainActor in await model.restoreSavedLegacy(heldBy: second) }
+    while second.pending == nil { await Task.yield() }
+    first.release()
+    await old.value
+    check(tag + "late", model.isRestoringLibrary && model.restoringQueue)
+    second.release()
+    await current.value
+    check(tag + "complete", !model.isRestoringLibrary && !model.restoringQueue)
+    check(tag + "quiet", model.playback.snapshot == w.legacy && model.playback.starts == 0)
+  }
+
+  enum SavedControl: String, CaseIterable {
+    case play, occurrence, next, append
+    @MainActor func tap(_ controls: SavedPlaylistFixture) -> Task<Bool, Never>? {
+      switch self {
+      case .play: controls.play()
+      case .occurrence: controls.select(controls.snapshot.occurrences[2])
+      case .next: controls.next()
+      case .append: controls.append()
+      }
+    }
+  }
+
+  enum SavedChange: String, CaseIterable {
+    case reread, replaced, gained, removed, removing, unrelated, failed, late, cancelled, newer, person
+  }
+
+  static func savedControls(_ w: World) async throws -> SavedPlaylistFixture {
+    let a = w.saved.track
+    let b = Track(
+      id: .init(account: a.id.account, server: a.id.server, library: a.id.library, key: "later"),
+      title: "Other", artist: "Fixture", album: "Generated",
+      parts: [.init(id: "later", path: "/library/parts/later/fixture.wav", size: Int64(w.bytes.count))])
+    _ = try await w.store.saveDownloadedPlaylistSnapshot(
+      collectionID: "downloaded-playlist:fixture", account: a.id.account, title: "As saved",
+      occurrences: [a, b, a].map { DownloadedPlaylistOccurrence(track: $0) })
+    await w.model.restoreDownloads()
+    return SavedPlaylistFixture(model: w.model,
+      snapshot: try unwrap(w.model.downloadedPlaylists?.snapshots.first),
+      context: try unwrap(w.model.downloadsContext))
+  }
+
+  static func changeOriginal(_ w: World, _ track: Track) async throws {
+    let url = w.root.appendingPathComponent("reimport.wav")
+    var pcm = w.bytes
+    pcm[1112] ^= 1
+    try pcm.write(to: url)
+    _ = try await w.store.importOriginalFile(
+      url, track: track, part: try unwrap(track.parts.first), retentionID: "fixture")
+  }
+
+  static func savedAction(_ w: World, _ control: SavedControl, _ change: SavedChange) async throws {
+    let model = w.model, ui = try await savedControls(w)
+    let id = ui.snapshot.id
+    let tag = "saved." + control.rawValue + "." + change.rawValue + "."
+    let track = w.saved.track
+    let original = try unwrap(model.downloadsSnapshot?.byRecording[track.id])
+    guard ui.snapshot.availableOccurrenceCount == 2, model.appendToQueue([track]) else { throw FixtureError.setup }
+    let old = model.queue
+    let before = model.playback.queueRevisionID
+    switch change {
+    case .replaced: try await changeOriginal(w, track)
+    case .gained: try await changeOriginal(w, ui.snapshot.occurrences[1].track)
+    case .removed: try await w.store.removeRetention(id, account: track.id.account)
+    case .removing, .unrelated, .failed:
+      model.storedDownloadedPlaylistOperation = .init(
+        id: UUID(), context: ui.context, sourceID: nil, collectionID: change == .unrelated ? "another" : id,
+        title: "Saved", phase: change == .failed ? .failed : .removing,
+        totalDistinctItems: 0, outcomes: [], message: nil)
+    case .reread: await model.restoreDownloads()
+    default: break
+    }
+    let request = control.tap(ui)
+    var expected = old
+    if change == .cancelled { request?.cancel() }
+    if change == .newer {
+      guard model.appendToQueue([track]) else { throw FixtureError.setup }
+      expected = model.queue
+    }
+    if change == .person { model.profileGeneration = UUID() }
+    let committed = await request?.value == true
+    let permit = [.reread, .unrelated, .failed, .late].contains(change)
+    check(tag + "receipt", committed == permit && (change != .removing || request == nil))
+    if permit {
+      let rows = model.queue.filter { !old.contains($0) }
+      let chosen = try unwrap(rows.last)
+      let expectedOrder: [QueueEntry]
+      let current: UUID?
+      switch control {
+      case .play, .occurrence:
+        expectedOrder = rows
+        current = control == .occurrence ? chosen.id : rows.first?.id
+      case .next:
+        expectedOrder = [old[0]] + rows + [old[1]]
+        current = old[0].id
+      case .append:
+        expectedOrder = old + rows
+        current = old[0].id
+      }
+      check(tag + "order", rows.count == 2 && rows.map(\.track) == [track, track]
+        && Set(rows.map(\.id)).count == 2 && model.queue == expectedOrder && model.playback.currentEntryID == current)
+      check(tag + "choice", rows.allSatisfy {
+        $0.playbackPolicy == .downloadedOnly && model.playback.selectedOriginalID(for: $0) == original.artifactID
+      })
+      if change == .late {
+        try await changeOriginal(w, track)
+        await model.restoreDownloads()
+        let fresh = try unwrap(model.downloadsSnapshot?.byRecording[track.id])
+        guard case .acquisition(let open) = model.playback.resolver else { throw FixtureError.setup }
+        var refused = false
+        do {
+          let source = try await open(chosen)
+          try await source.close()
+        } catch PlaybackSourceResolutionError.downloadedOnlyRequiresLocalFile { refused = true }
+        check(tag + "open", refused && fresh.artifactID != original.artifactID
+          && fresh.track == original.track && fresh.bytes == original.bytes)
+      }
+    } else {
+      check(tag + "preserved", expected == model.queue
+        && (change == .newer || model.playback.queueRevisionID == before))
+      if change == .replaced || change == .gained {
+        let refreshed = try unwrap(model.downloadedPlaylists?.snapshots.first)
+        check(tag + "review", model.downloadedPlaylists?.playbackNotice?.collectionID == id
+          && !refreshed.hasSamePlaybackSelection(as: ui.snapshot))
+        let retry = SavedPlaylistFixture(model: model, snapshot: refreshed, context: ui.context)
+        let result = await control.tap(retry)?.value
+        check(tag + "retry", result == true && model.downloadedPlaylists?.playbackNotice == nil)
+      }
+      if change == .removed { check(tag + "gone", model.downloadedPlaylists?.snapshots.isEmpty == true) }
+    }
+    let leases = await w.store.leases
+    check(tag + "balanced", model.playbackLeaseIDs.isEmpty && leases.isEmpty && model.plex.attempts == 0)
+  }
+
+  enum DirectSelection: String, CaseIterable {
+    case stored, refreshed, deferred, policy, mixed
+  }
+
+  static func savedSong(_ w: World, _ change: DirectSelection) async throws {
+    let ui = try await savedControls(w)
+    let m = w.model, track = w.saved.track
+    let tag = "saved.song." + change.rawValue + "."
+    let old = try unwrap(m.downloadsSnapshot)
+    let claim = try unwrap(m.admitPlay([track], playbackPolicy: .downloadedOnly))
+    let before = m.playback.queueRevisionID
+    try await changeOriginal(w, track)
+    if change != .stored { await m.refreshDownloads(context: ui.context) }
+    switch change {
+    case .stored:
+      let request = try unwrap(m.requestPlayback([track], expectedContextID: ui.context.presentationID,
+        playbackPolicy: .downloadedOnly))
+      check(tag + "refused", await request.value == false)
+    case .refreshed, .policy:
+      await m.play([track], startingAtIndex: 0, admitted: claim,
+        playbackPolicy: change == .policy ? .automatic : .downloadedOnly)
+      check(tag + "refused", !m.musicIntentCommands.didDispatch(claim))
+    case .deferred:
+      let fresh = m.downloadsSnapshot
+      m.storedDownloadsSnapshot = old
+      let request = try unwrap(m.requestPlayback([track], expectedContextID: ui.context.presentationID,
+        playbackPolicy: .downloadedOnly))
+      m.storedDownloadsSnapshot = fresh
+      check(tag + "refused", await request.value == false)
+    case .mixed:
+      let pending = try unwrap(m.admitPlay([track]))
+      let refused = ui.play() == nil && ui.next() == nil && ui.append() == nil
+      check(tag + "refused", refused && m.musicIntentCommands.isCurrent(pending))
+    }
+    check(tag + "preserved", m.playback.queueRevisionID == before && m.queue == w.legacy.entries)
+    await m.restoreDownloads()
+    let fresh = try unwrap(m.downloadsSnapshot?.byRecording[track.id])
+    let retry = try unwrap(m.requestPlayback([track], expectedContextID: ui.context.presentationID,
+      playbackPolicy: .downloadedOnly))
+    let applied = await retry.value
+    let selected = try unwrap(m.queue.first)
+    check(tag + "retry", applied && m.queue.count == 1 && fresh.artifactID != old.byRecording[track.id]?.artifactID
+      && m.playback.selectedOriginalID(for: selected) == fresh.artifactID)
+    let leases = await w.store.leases
+    check(tag + "balanced", leases.isEmpty && m.playbackLeaseIDs.isEmpty && m.plex.attempts == 0)
+  }
+
+  // Keep the first read's published shell. A second window can start a
+  // refresh with that shell visible while the first Store read is suspended.
+  static func overlappingSavedRead(_ w: World, confirmedEmpty: Bool) async throws {
+    let model = w.model
+    let tag = "saved.read." + (confirmedEmpty ? "empty" : "first") + "."
+    let context = try unwrap(model.downloadsContext)
+    if confirmedEmpty {
+      await model.restoreDownloads()
+    } else {
+      _ = try await w.store.saveDownloadedPlaylistSnapshot(
+        collectionID: "downloaded-playlist:first", account: context.accountID, title: "As saved",
+        occurrences: [.init(track: w.saved.track)])
+      await model.refreshDownloads(context: context)
+    }
+    var pending: AppModel.DownloadedPlaylistsPresentation?
+    model.onSavedRead = { [weak model] in
+      guard let model else { return }
+      model.onSavedRead = nil
+      pending = model.storedDownloadedPlaylists
+      withUnsafeCurrentTask { $0?.cancel() }
+    }
+    let first = Task { @MainActor in await model.refreshDownloadedPlaylists(context: context) }
+    await first.value
+    let loading = try unwrap(pending)
+    check(tag + "pending", first.isCancelled && loading.isRefreshing && loading.snapshots.isEmpty
+      && !loading.canShowEmptyState && loading.hasConfirmedListing == confirmedEmpty)
+    // Reproduce the second read's exact input without depending on executor timing.
+    model.storedDownloadedPlaylists = loading
+    model.onSavedRead = { [weak model] in
+      model?.onSavedRead = nil
+      withUnsafeCurrentTask { $0?.cancel() }
+    }
+    let second = Task { @MainActor in await model.refreshDownloadedPlaylists(context: context) }
+    await second.value
+    let settled = try unwrap(model.downloadedPlaylists)
+    check(tag + "settled", second.isCancelled && !settled.isRefreshing && settled.readID != loading.readID)
+    check(tag + "retryable", (settled.error == nil) == confirmedEmpty && settled.canShowEmptyState == confirmedEmpty)
+    let prepared = await model.prepareCurrentSavedMusic()
+    let fresh = try unwrap(model.downloadedPlaylists)
+    check(tag + "restored", prepared && !fresh.isRefreshing && fresh.error == nil
+      && fresh.snapshots.map(\.id) == (confirmedEmpty ? [] : ["downloaded-playlist:first"]))
+    check(tag + "read", (fresh.readID == settled.readID) == confirmedEmpty)
+    check(tag + "quiet", model.queue == w.legacy.entries && model.plex.attempts == 0
+      && model.plex.discoveryRequests == 0)
+  }
+
+  // The file changed, then the writer lost its acknowledgement. Neither
+  // the previous list nor an empty placeholder describes what is on disk.
+  enum SavedReadRoute: String, CaseIterable {
+    case playlists, originals, cold
+  }
+
+  static func savedReadAfterInterruptedWrite(_ w: World, route: SavedReadRoute) async throws {
+    let ui = try await savedControls(w)
+    let writer = PageWriter()
+    let live = try LibraryStore(root: w.root, manifestWriter: { data, url in try writer.write(data, to: url) })
+    let model = AppModel(), song = w.saved.track
+    let tag = "saved.read.lost-" + route.rawValue + "."
+    model.enter(store: live, principal: w.context.principal, key: song.id)
+    model.registerLegacy(w.legacy)
+    let context = try unwrap(model.downloadsContext)
+    if route != .cold {
+      await model.restoreDownloads()
+      guard model.downloadedPlaylists?.snapshots.first?.id == ui.snapshot.id,
+            model.canStart(song, policy: .downloadedOnly) else { throw FixtureError.setup }
+    }
+    let notifications = IntegrationBridge.shared.notices
+    writer.arm(.failAfter)
+    do {
+      try await live.removeRetention(ui.snapshot.id, account: context.accountID)
+      throw FixtureError.setup
+    } catch is MusicError {}
+    guard await live.manifestRequiresReopen else { throw FixtureError.setup }
+    switch route {
+    case .playlists: await model.refreshDownloadedPlaylists(context: context)
+    case .originals: await model.refreshDownloads(context: context)
+    case .cold: await model.refresh()
+    }
+    let view = model.downloadedPlaylists
+    check(tag + "reopen", model.musicNeedsReopen && view?.error == model.musicRefreshMessage
+      && view?.error != nil && view?.isRefreshing == false)
+    check(tag + "hidden", view?.snapshots.isEmpty == true && view?.canShowEmptyState == false
+      && model.downloadsSnapshot == nil && model.offlineTracks.isEmpty && model.downloadedBytes == 0)
+    check(tag + "refused", !model.canStart(song, policy: .downloadedOnly))
+    let previous = model.downloadsReadID
+    if let view { await SavedPlaylistRetryFixture(model: model, read: view).tap().value }
+    let ready = await model.prepareCurrentSavedMusic()
+    await model.refresh()
+    check(tag + "blocked", !ready && !model.isLoading && model.downloadsReadID == previous
+      && model.downloadedPlaylists?.readID == view?.readID && model.musicNeedsReopen)
+    check(tag + "quiet", model.plex.discoveryRequests == 0 && model.plex.queriedServers.isEmpty
+      && model.plex.pageStarts.isEmpty && model.plex.playlistRequests == 0 && model.plex.attempts == 0)
+    check(tag + "unchanged", model.queue == w.legacy.entries && !model.playback.playbackRequested)
+    check(tag + "withdrawal", IntegrationBridge.shared.notices == notifications + (route == .cold ? 0 : 1))
+    let reopened = try LibraryStore(root: w.root)
+    let restored = AppModel()
+    restored.enter(store: reopened, principal: w.context.principal, key: song.id)
+    await restored.restoreDownloads()
+    check(tag + "disk", restored.downloadedPlaylists?.canShowEmptyState == true
+      && restored.downloadedPlaylists?.snapshots.isEmpty == true
+      && restored.canStart(song, policy: .downloadedOnly) && !restored.musicNeedsReopen
+      && restored.plex.discoveryRequests == 0 && restored.plex.attempts == 0)
+  }
+
+  static func retrySavedRead(_ w: World) async throws {
+    let ui = try await savedControls(w), model = w.model
+    let issue = AppModel.DownloadedPlaylistsPresentation(
+      context: ui.context, readID: UUID(), snapshots: [], isRefreshing: false,
+      error: "Reading was interrupted.", hasConfirmedListing: false)
+    let control = SavedPlaylistRetryFixture(model: model, read: issue)
+    model.storedDownloadedPlaylists = issue
+    let previous = model.downloadsReadID
+    let cancelled = control.tap()
+    cancelled.cancel()
+    await cancelled.value
+    check("saved.read.button.cancelled", model.downloadsReadID == previous
+      && model.downloadedPlaylists?.readID == issue.readID)
+    await control.tap().value
+    let restored = try unwrap(model.downloadedPlaylists)
+    let originals = model.downloadsReadID
+    check("saved.read.button.restored", originals != previous && restored.readID != issue.readID
+      && restored.snapshots.first?.id == ui.snapshot.id && restored.error == nil
+      && restored.hasConfirmedListing && !restored.isRefreshing)
+    await control.tap().value
+    check("saved.read.button.superseded", model.downloadsReadID == originals
+      && model.downloadedPlaylists?.readID == restored.readID)
+    model.storedDownloadedPlaylists = issue
+    model.profileGeneration = UUID()
+    await control.tap().value
+    check("saved.read.button.visitor", model.downloadsReadID == originals
+      && model.downloadedPlaylists == nil && model.downloadsSnapshot == nil)
+    check("saved.read.button.quiet", model.queue == w.legacy.entries && model.plex.attempts == 0
+      && model.plex.discoveryRequests == 0 && model.plex.playlistRequests == 0 && model.plex.pageStarts.isEmpty)
+  }
+
+  static func interruptedSavedRead(_ w: World) async throws {
+    let ui = try await savedControls(w)
+    let model = w.model
+    let id = ui.snapshot.id
+    for stage in ["confirmed", "error", "newer"] {
+      let issue = stage == "error" ? "Retry the saved songs." : nil
+      model.storedDownloadedPlaylists = .init(context: ui.context, readID: UUID(),
+        snapshots: [ui.snapshot], isRefreshing: false, error: issue)
+      let next = UUID()
+      model.onSavedRead = { [weak model] in
+        guard let model else { return }
+        model.onSavedRead = nil
+        withUnsafeCurrentTask { $0?.cancel() }
+        if stage == "newer" {
+          model.downloadedPlaylistsReadID = next
+          model.storedDownloadedPlaylists = .init(context: ui.context, readID: next,
+            snapshots: [], isRefreshing: false, error: nil)
+        }
+      }
+      let task = Task { @MainActor in await model.refreshDownloadedPlaylists(context: ui.context) }
+      await task.value
+      let read = try unwrap(model.downloadedPlaylists)
+      check("saved.read." + stage + ".settled", task.isCancelled && !read.isRefreshing && read.error == issue)
+      check("saved.read." + stage + ".current", stage == "newer"
+        ? read.readID == next && read.snapshots.isEmpty : read.snapshots.first?.id == id)
+    }
+    await model.restoreDownloads()
+    check("saved.read.retry", await ui.play()?.value == true)
+  }
+
+  // Match the native factory handoff from lease admission to descriptor open.
+  // A second lease acts as a sentinel so an extra release cannot hide at zero.
+  static func originalAtOpen(
+    _ w: World, device: Bool, policy: QueueEntryPlaybackPolicy, replace: Bool
+  ) async throws {
+    let m = w.model
+    let selected = device ? w.local : w.saved
+    guard case .originalContent(let expected) = selected.reference.representation.evidence
+    else { throw FixtureError.invalidSource }
+    let entry = QueueEntry(track: selected.track, playbackPolicy: policy)
+    let sentinel: (id: UUID, url: URL)
+    if device {
+      m.deviceLibraryID = w.device
+      m.deviceRegistryValidated = true
+      let local = try unwrap(await w.store.localMusicRecord(for: entry.track.id, in: w.device))
+      sentinel = try unwrap(try await w.store.acquireLocalMusicPlaybackLease(for: local.id, in: w.device))
+    } else {
+      sentinel = try unwrap(try await w.store.acquirePlaybackLease(matching: entry.track))
+    }
+    m.registerLegacy(QueueSnapshot(entries: [entry], currentID: entry.id, position: 0))
+    let resolver = try unwrap(m.playback.resolver)
+    let ticket = PlaybackSourceResolutionTicket(generation: UUID(), entry: entry)
+    let lifecycle = PlaybackSourceLifecycle()
+    let loader = ManagedLocalMediaLoader()
+    let kind = device ? "device" : "saved"
+    let mode = policy == .automatic ? "automatic" : "offline"
+    let prefix = "original.\(kind).\(mode)." + (replace ? "replaced" : "intact")
+    var admitted: PlaybackSourceClaim?
+    var received: Data?
+    var mismatched = false
+    let initial = await w.store.leases[sentinel.id]
+    do {
+      let (claim, _) = try await lifecycle.prepare(
+        ticket: ticket, using: resolver, currentTicket: { ticket }
+      ) { claim in
+        admitted = claim
+        let source = claim.acquisition
+        guard case .local(let url) = source.source, url == sentinel.url,
+          url.resolvingSymlinksInPath().path.hasPrefix(w.root.resolvingSymlinksInPath().path + "/"),
+          try Data(contentsOf: url) == w.bytes
+        else { throw FixtureError.invalidSource }
+        let during = await w.store.leases[sentinel.id]
+        check(prefix + ".captured", initial == 1 && during == 2 && m.playbackLeaseIDs.count == 1)
+        check(prefix + ".identity", source.expectedOriginal == expected && source.listeningReference == nil)
+        if replace {
+          var different = w.bytes
+          different[1112] ^= 1
+          try different.write(to: url, options: .atomic)
+        }
+        try source.register(loader, receipt: claim.receipt)
+        try await loader.prepare(fileURL: url, expectedContent: source.expectedOriginal)
+        try await loader.readRange(offset: 0, count: expected.bytes) { data, _ in received = data }
+      }
+      lifecycle.retire(claim)
+    } catch PlaybackOriginalByteReaderError.contentMismatch {
+      mismatched = true
+    }
+    let claim = try unwrap(admitted)
+    try await lifecycle.waitForRetirement(of: claim)
+    check(prefix + ".open", mismatched == replace)
+    check(prefix + ".delivery", replace ? received == nil : received == w.bytes)
+    check(prefix + ".closed", loader.isFileClosed && !loader.hasActiveByteOperations)
+    let remaining = await w.store.leases[sentinel.id]
+    check(prefix + ".released", claim.acquisition.state == .released && remaining == 1
+      && lifecycle.lastReleaseFailure == nil && m.playbackLeaseIDs.isEmpty)
+    try await w.store.releasePlaybackLease(sentinel.id)
+    check(prefix + ".balanced", await w.store.leases.isEmpty)
+  }
+
   static func main() async throws {
-    let cases: [(String, @MainActor (World) async throws -> Void)] = [
+    var cases: [(String, @MainActor (World) async throws -> Void)] = [
       ("order", orderAndPersistence), ("empty", emptyAndUndo), ("selection", removeLastSelected),
       ("switch", libraryLifetime), ("commands", commandLifetime), ("access", access),
       ("blank", blankSwitch), ("revoke", revoke), ("leased", leased), ("native-controls", ui),
@@ -1074,8 +1952,55 @@ extension QueueLifetime {
       ("write", writeRetry), ("alerts", retryWithoutDismissingAnotherAlert),
       ("catalogue-change", changedServerRequiresAnExplicitChoice),
       ("catalogue-refresh", changedSectionAndFailedRefresh),
+      ("catalogue-downloads", automaticSelectionKeepsOriginals),
+      ("catalogue-page-retry", retryNextPage),
+      ("catalogue-page-playlist", separatePlaylistError),
       ("catalogue-suspension", suspendedRefreshDoesNotPublish),
+      ("cold-restore", { try await coldRestore($0, leave: false) }),
+      ("changed-restore", { try await coldRestore($0, leave: true) }),
     ]
+    cases.append(("saved.read", interruptedSavedRead))
+    cases.append(("saved.read.button", retrySavedRead))
+    for route in SavedReadRoute.allCases {
+      cases.append(("saved.read.lost-" + route.rawValue, { try await savedReadAfterInterruptedWrite($0, route: route) }))
+    }
+    for confirmedEmpty in [true, false] {
+      cases.append(("saved.read.overlap", { try await overlappingSavedRead($0, confirmedEmpty: confirmedEmpty) }))
+    }
+    for change in DirectSelection.allCases {
+      cases.append(("saved.song." + change.rawValue, { try await savedSong($0, change) }))
+    }
+    for control in SavedControl.allCases {
+      for change in SavedChange.allCases {
+        cases.append(("saved." + control.rawValue + "." + change.rawValue, {
+          try await savedAction($0, control, change)
+        }))
+      }
+    }
+    for fault in [PageWriter.Action.cancel, .failBefore, .failAfter] {
+      cases.append(("catalogue-playlist-commit", { try await playlistCommit($0, fault: fault) }))
+      for first in [false, true] where !first || fault != .failBefore {
+        cases.append(("catalogue-page-commit", { try await catalogCommit($0, first: first, fault: fault) }))
+      }
+    }
+    for change in BadPage.allCases {
+      cases.append(("catalogue-page-rejected", { try await rejectChangedPage($0, change) }))
+    }
+    for mode in HeldAfterSave.allCases {
+      cases.append(("saved.read.held-" + mode.rawValue, { try await heldReplyAfterSave($0, mode) }))
+    }
+    for mode in PageInterruption.allCases {
+      cases.append(("catalogue-lock", { try await heldLibraryReply($0, mode) }))
+    }
+    for device in [true, false] {
+      for policy in [QueueEntryPlaybackPolicy.automatic, .downloadedOnly] {
+        for replace in [false, true] {
+          cases.append(("original-at-open", {
+            try await originalAtOpen($0, device: device, policy: policy, replace: replace)
+          }))
+        }
+      }
+    }
     for (name, test) in cases {
       do {
         let w = try await setup()

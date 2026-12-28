@@ -57,6 +57,7 @@ def source_checks(text):
     capture = model.partition("func captureDownloadedPlaylist(_ playlist:")[2].partition("let entries = try await")[0]
     read = model.partition("func refreshDownloadedPlaylists(")[2].partition("func downloadedPlaylistArtworkData(")[0]
     admission = model.partition("func downloadedPlaylistQueueEntries(")[2].partition("func playDownloadedPlaylist(")[0]
+    song = model.partition("func play(_ selection: MacQueueSelection)")[2].partition("func playNext(_ tracks:")[0]
     authorization = re.compile(r"\bmodel\.(?:connect|disconnectPlex|selectServer|selectLibrary|"
                                r"presentProfilePicker|selectHomeProfile|reloadHomeProfiles)\(")
     allowed = {"Views/MacSettingsView.swift", "Views/MacPlexProfileFlow.swift"}
@@ -100,8 +101,11 @@ def source_checks(text):
             and "MacTrackActions(model: model, selection: playback.selection)" in collections
             and "policy: offlineOnly ? .downloadedOnly : .automatic" in library
             and "track.matchesRetainedOriginal(retained)" in model
-            and "store.acquirePlaybackLease(matching: track)" in playback
-            and "return playback.append(entries: dispatch.entries, playNext: playNext)" in model
+            and 0 <= playback.find("let expectedArtifactID = playback.selectedOriginalID(for: entry)") < playback.find("await ")
+            and "store.acquireOriginalPlaybackLease(matching: track, expectedArtifactID: expectedArtifactID)" in playback
+            and "store.acquireLocalOriginalPlaybackLease(for: current.id, in: library)" in model
+            and "expectedOriginal: lease.content" in model and playback.count("let lease: OriginalPlaybackLease?") == 2
+            and "return playback.append(entries: dispatch.entries, playNext: playNext, selectedOriginals: originals)" in model
             and 0 <= playback.find("guard entry.playbackPolicy == .automatic else") < playback.find("plex.mediaRequest(")
             and "cacheOnly: offlineOnly" in library and "!cacheOnly, !requiresCachedArtwork(track)" in model,
         "queuedArtwork": player.count(".environment(\\.macPlaybackPolicy,") >= 5
@@ -110,7 +114,7 @@ def source_checks(text):
         "foregroundHistory": app.count("listeningHistory?.refreshOnForeground()") == 1
             and "func applicationDidBecomeActive(" in app and "appDelegate.listeningHistory = appModel.listeningHistory" in app,
         "providerGate": "providerAllows: client.canRequestOfflineOriginals" in model
-            and "canRequestOfflineOriginals && !isBusy" in model
+            and "canRequestOfflineOriginals && !downloadsRequireReopen && !isBusy" in model
             and 0 <= transfer.find("kind.permitsAcquisitionOrRemoval") < transfer.find("transferOwner = owner")
             and 0 <= capture.find("guard canRequestOfflineOriginals") < capture.find("startDownloadOperation(.capture,")
             and all(model.count("startDownloadOperation(." + k + ",") == 1 for k in ["capture", "retry", "originals"])
@@ -123,6 +127,12 @@ def source_checks(text):
         "savedScopeIndependent": "try checkDownloadedPlaylistContext(context)" in read
             and "try checkDownloadedPlaylistContext(context)" in admission
             and "playbackPolicy: .downloadedOnly" in admission
+            and "displayed.hasSamePlaybackSelection(as: listed)" in admission
+            and "store.verifiedDownloadedPlaylist(displayed," in admission
+            and "displayed.playbackOriginals(for: entries)" in admission
+            and model.count("selectedOriginals: plan.originals") == 2
+            and playlists.count("model.playDownloadedPlaylist(snapshot,") == 2
+            and playlists.count("model.enqueueDownloadedPlaylist(snapshot,") == 2
             and all(guard not in read + admission for guard in ["canRequestOfflineOriginals", "canDownload", "plex."]),
         "albumAvailability": "MacAlbumAvailability(playback: playback)" in albums
             and "MacAlbumPlayButton(" in collections and "MacAlbumPlayButton(" in albums
@@ -234,9 +244,25 @@ def source_checks(text):
         "searchDispatch": all(key in queue for key in ["struct MacQueueDispatch:",
             "guard selection.accepts(scope: scope", "self.scope == scope && playlist == currentPlaylist",
             "choice.accepts(scope: scope, ready: ready, originals: originals, projection: projection)"])
-            and model.count("guard let dispatch = admitQueueAction(selection)") == 2
-            and model.count("canDispatchQueueAction(dispatch)") == 2
-            and "await playback.play(entries: dispatch.entries" in model,
+            and model.count("let (dispatch, originals) = admitQueueAction(selection)") == 2
+            and song.count("canDispatchQueueAction(dispatch)") == 3
+            and "await playback.play(entries: dispatch.entries, selectedOriginals: originals" in song,
+        "downloadedSongChoice": "retainedMusic.playbackOriginals(for: dispatch.entries)" in model
+            and "ids.updateValue(original.artifactID, forKey: entry.id)" in storage
+            and "savedRevision: downloadsOnly ? model.musicSearchScope.revision : nil" in daily
+            and "let expected = playback.selectedOriginalID(for: current), expected != file.artifactID" in model
+            and 0 <= song.find("try await store.verifyOriginal(first.track, expectedArtifactID: expected)") <
+                song.find("self.canDispatchQueueAction(dispatch)") < song.find("self.musicIntentCommands.admit()") <
+                song.find("self.startQueuePlay(dispatch") <
+                song.find("playbackTask?.cancel()") < song.find("retireDeviceReceiverSourceOwner()")
+            and song.count("self.downloadedPlaylistPlaybackRequest == request") == 3
+            and song.count("self.queueCommand == capture") == 3,
+        "retiredDownloads": "guard await store.manifestRequiresReopen, self.store === store" in model
+            and "guard retainedMusic != ready, !downloadsRequireReopen" in model
+            and "guard !downloadsRequireReopen, matchesDownloadedPlaylistContext(context)" in model
+            and "if await hideRetiredDownloads(in: store) { throw error }" in read
+            and 'accessibilityIdentifier("downloads-reopen-library")' in library
+            and 0 <= library.find("if model.downloadsRequireReopen") < library.find("No matching downloads"),
         "discoveryFallback": 0 <= discovery.find("PersonalDiscovery.acceptsHistorySignal(") <
                 discovery.find("let preferences = rank([], basis: basis)") <
                 discovery.find("let fromCurrent = rank([current.id], basis: .current)") <
@@ -246,9 +272,13 @@ def source_checks(text):
             and "basis: picks.isEmpty ? [] : basis" in discovery,
         "mixPresentation": all("MacSongMixButton(" in unit for unit in [collections, daily, stage, search])
             and all("MacSongMixView(" in unit for unit in [library, stage, search])
-            and "selection.policy == .downloadedOnly" in model and "retainedFile(for: anchor)?.track == anchor" in model
+            and "selection.policy == .downloadedOnly" in model and "let file = retainedFile(for: anchor)" in model
+            and "file.track.matchesDiscoverySeed(anchor, retained: file.retainedEdition)" in model
             and "PersonalDiscovery.songMix(around: mixAnchor" in discovery
-            and "guard candidate(mixAnchor.id) == mixAnchor" in discovery,
+            and "guard !downloadsOnly || ready.contains(mixAnchor.id)" in discovery
+            and "retainedAnchor: retainedSeed" in discovery
+            and "$0.anchor.matchesDiscoverySeed(anchor, retained: nil)" in discovery
+            and "tracks.elementsEqual(result.picks" in discovery,
         "mixAdmission": all(key in mix for key in ["model.songMixSource(for: launch.owner, occurrence: launch.occurrence) == launch",
             "tracks: saved || model.deviceMusicProjection != nil ? [] : model.tracks", "readyIDs: model.downloadedIDs", "request == snapshot",
             "request == action.request", "launch.queueChoice(", "model.canQueue(action.selection)",
@@ -379,6 +409,14 @@ def main():
     package, domain, provider, diagnostics, store, history, parser_source, search_source, vectors = [
         path.read_text() for path in contracts
     ]
+    ranking = (ROOT / "packages/RevAMPedDomain/Sources/RevAMPedDomain/PersonalDiscovery.swift").read_text()
+    checks["matchingSongMixSource"] = all(term in ranking for term in (
+        "guard matchesRetainedOriginal(selected)",
+        "let row = retainedEdition(bytes: bytes)",
+        "let seed = selected.retainedEdition(bytes: bytes)",
+        "actual.matchesDiscoverySeed(anchor, retained: witness)",
+        "let witness = offlineReady.contains(anchor.id) ? retainedAnchor : nil",
+    ))
     checks["sharedContracts"] = (
         all(name in package for name in ADAPTERS)
         and "func matchesRetainedOriginal(" in domain

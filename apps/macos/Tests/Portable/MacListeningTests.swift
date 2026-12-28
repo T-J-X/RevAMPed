@@ -709,6 +709,68 @@ struct MacListeningTests {
         #expect(expired.picks.isEmpty && expired.basis.isEmpty)
     }
 
+    @Test func mixDispatchRejectsEquivalentNamesWithDifferentPathBytes() async throws {
+        var a = track("1"), b = track("2")
+        a.parts = [.init(id: "1", path: "/Caf\u{e9}/1")]
+        b.parts = [.init(id: "2", path: "/Caf\u{e9}/2")]
+        var changedA = a, changedB = b
+        changedA.parts = [.init(id: "1", path: "/Cafe\u{301}/1")]
+        changedB.parts = [.init(id: "2", path: "/Cafe\u{301}/2")]
+        let scope = serverSearchScope(), source = try plex()
+        let owner = MacQueueSelection(tracks: [a], policy: .automatic, presentation: scope.presentation)
+        let launch = try #require(MacSongMixSource(owner, scope: scope, source: source))
+        #expect(MacSongMixSource(owner, scope: scope, source: source, current: .init(track: changedA)) == nil)
+        var input = MacDailyListening(source: source, tracks: [a,b], mixAnchor: a, day: day)
+        let valid = await input.prepare()
+        #expect(launch.queueChoice([b], from: valid) != nil)
+        #expect(launch.queueChoice([changedB], from: valid) == nil)
+        input = MacDailyListening(source: source, tracks: [changedA,b], mixAnchor: a, day: day)
+        #expect(await input.prepare().picks.isEmpty)
+        input.mixAnchor = changedA
+        let changed = await input.prepare()
+        #expect(changed.picks.count == 1)
+        #expect(launch.queueChoice([b], from: changed) == nil)
+    }
+
+    @Test func measuredLengthAloneCanBridgeSavedAndCurrentMixSources() async throws {
+        let a = track("1"), b = track("2"), source = try plex()
+        let copy = try #require(a.retainedEdition(bytes: 8_864))
+        let row = QueueEntry(track: copy)
+        var input = MacDailyListening(source: source, tracks: [a,b], retained: [a],
+            readyIDs: [a.id], queue: [row], currentOccurrence: row.id, day: day, editions: [a.id: copy])
+        let fromQueue = await input.prepare()
+        #expect(fromQueue.basis == .current && fromQueue.picks.map(\.track) == [b])
+        input.mixAnchor = copy
+        let fromSelection = await input.prepare()
+        #expect(fromSelection.basis == .songMix && fromSelection.picks.map(\.track) == [b])
+        let scope = serverSearchScope()
+        let owner = MacQueueSelection(tracks: [copy], policy: .automatic, presentation: scope.presentation)
+        let launch = try #require(MacSongMixSource(owner, scope: scope, source: source, current: row))
+        #expect(fromSelection.picks.first?.anchor == copy)
+        #expect(launch.queueChoice([b], from: fromSelection)?.policy == .automatic)
+        let saved = savedScope()
+        let offlineOwner = MacQueueSelection(tracks: [copy], policy: .downloadedOnly, presentation: saved.presentation)
+        let offline = try #require(MacSongMixSource(offlineOwner, scope: saved, source: source))
+        let local = MacDailyListening(source: source, tracks: [], retained: [a,b], readyIDs: [a.id,b.id],
+            downloadsOnly: true, mixAnchor: copy, day: day, editions: [a.id: copy, b.id: b])
+        let fromDownloads = await local.prepare()
+        #expect(offline.queueChoice([b], from: fromDownloads)?.policy == .downloadedOnly)
+        input.readyIDs = []
+        #expect(await input.prepare().picks.isEmpty)
+        input.readyIDs = [a.id]
+        input.editions = [a.id: try #require(a.retainedEdition(bytes: 8_866))]
+        #expect(await input.prepare().picks.isEmpty)
+        input.editions = [a.id: copy]
+        var renamed = copy
+        renamed.title = "Different title"
+        input.mixAnchor = renamed
+        #expect(await input.prepare().picks.isEmpty)
+        var other = copy
+        other.parts = [.init(id: "1", path: "/synthetic/1", size: 8_864, mediaVersionID: "301")]
+        input.mixAnchor = other
+        #expect(await input.prepare().picks.isEmpty)
+    }
+
     @MainActor @Test func offlineMixWithoutASelectedServerKeepsAnExactReadyEditionAtDispatch() async throws {
         let a = track("1"), b = track("2"), c = track("3"), scope = savedScope(), source = try plex()
         let owner = MacQueueSelection(tracks: [a], policy: .downloadedOnly, presentation: scope.presentation)

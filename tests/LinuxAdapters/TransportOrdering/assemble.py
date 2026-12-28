@@ -55,7 +55,7 @@ def platform():
         span(search, "private struct SearchContext:", "\n}") + "\n}",
     ]
     methods = [
-        span(search, "    private var searchInput:", "    private func loadMore("),
+        span(search, "    private var searchInput:", "    private func retireAction("),
         span(search, "    private func retireAction()"),
     ]
     return template(
@@ -90,6 +90,12 @@ def controller():
                            "\n    }"),
         statusFailure=playback("                self.wantsPlayback = false; self.phase = .failed",
                                "\n            }"),
+        endDecisions="\n".join([
+            playback("    func captureEndCompletion()", "    private func completionTicket(item:"),
+            playback("    static func provesNativeEnd(", "    private struct ReceiverContinuationStamp"),
+            "    @discardableResult",
+            playback("    public func setSleepTimer(", "    private func loadCurrent(autoplay:"),
+        ]),
         seekDecisions="\n".join([
             playback("    private struct CompletionTicket: Sendable {"),
             playback("    private func completionTicket(item:"),
@@ -120,6 +126,7 @@ def assemble():
             playback("    public var isPlaying:", "\n"))
     replace("  func finishRestoring(", "  func replaceSourceResolver(")
     replace("  func clear() {", "  func reconcileSleepTimer(")
+    replace("  func reconcileSleepTimer(", "  func publishQueue()")
     replace("  func loadCurrent(autoplay:", "  var isPersonalQueue:", controller())
     replace("  var systemPlayback: PositionOnly?", "\n", "  var systemPlayback: SystemPlaybackAdapter?")
     replace("  func observePendingPlayback()", "  private func recoverLockedHomeProfile(", "\n".join([

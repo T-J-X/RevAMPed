@@ -1,0 +1,174 @@
+// Linux-only. The factory, local borrower, loader and Store retain their
+// production implementations. Stop immediately before native asset creation.
+@testable import LibraryStore
+
+@MainActor final class AVURLAsset {}
+extension ManagedLocalMediaLoader {
+    func makeAsset() throws -> AVURLAsset { AVURLAsset() }
+}
+extension AuthorizedMediaLoader {
+    func makeAsset() -> AVURLAsset { preconditionFailure("Unexpected remote asset") }
+}
+@MainActor final class DecodedPCMSource {
+    let window: PreparedPCMWindow? = nil
+    let decline: PreparedPCMDecline? = nil
+    init(asset: AVURLAsset, receipt: UUID, budget: PreparedPCMResidencyBudget) {
+        preconditionFailure("Unexpected native decoder")
+    }
+    func prepareHead(capture: PlaybackLookaheadCapture, request: PreparedPCMHeadRequest,
+                     isCurrent: @escaping @MainActor () -> Bool) async throws -> PreparedPCMHeadOutcome {
+        preconditionFailure("Unexpected decode")
+    }
+    func retire() {}
+    func retireAndDrain() async {}
+}
+
+extension ReviewHost {
+    var selectedServerID: String? { "fixture" }
+    var selectedLibraryID: String? { "music" }
+    var showProfilePicker: Bool { false }
+    var isSelectingHomeProfile: Bool { false }
+    var transferRetirement: Task<Void, Never>? { nil }
+    var plex: ReviewHost { self }
+    func mediaRequest(track: Track, download: Bool) async throws -> AuthorizedRequest {
+        Issue.record("A local open attempted provider access")
+        throw MusicError.authenticationRequired
+    }
+    private func recoverLockedPlexProfile(from error: any Error, identity: PlexProfileRecoveryIdentity?) async -> Bool {
+        false
+    }
+    // INSERT private struct PlexProfileRecoveryIdentity
+    // INSERT private func selectedPlexRecoveryIdentity()
+    // INSERT private func matchesPlexRecoveryIdentity(
+    // INSERT func localRecord(for track:
+    // INSERT PlaybackAcquisition
+
+    func openSaved(_ entry: QueueEntry) async throws -> PlaybackSourceAcquisition {
+        try await resolveSource(for: entry, context: contextID)
+    }
+
+    func acquisition(_ binding: MacPersonalPlayback?) -> PlaybackSourceResolver {
+        .acquisition(sourceResolver(personal: binding))
+    }
+}
+
+extension MacPersonalJourney {
+    private enum Route: CaseIterable {
+        case device, saved, deviceOnly, savedOnly, playlistDevice, playlistSaved
+        var localFile: Bool { self == .device || self == .deviceOnly || self == .playlistDevice }
+        var personal: Bool { self == .playlistDevice || self == .playlistSaved }
+        var policy: QueueEntryPlaybackPolicy { self == .device || self == .saved ? .automatic : .downloadedOnly }
+    }
+
+    @Test func savedPlaylistReplacementRequiresANewChoiceBeforeOpening() async throws {
+        let app = ReviewHost(host, store)
+        app.accountID = "person"
+        app.contextID = context.presentationID
+        let entry = QueueEntry(track: retained.track, playbackPolicy: .downloadedOnly)
+        let accepted = app.playback.model.replace(entries: [entry], selectedOriginals: [entry.id: retained.artifactID])
+        try #require(accepted)
+        let initial = try await app.openSaved(entry)
+        #expect(await store.leases[retained.artifactID] == 1)
+        try await initial.close()
+        let source = folder.root.appendingPathComponent("LocalFilenameOnly.wav")
+        let part = try #require(retained.track.parts.first)
+        let replacement = try await store.importOriginalFile(source, track: retained.track, part: part, retentionID: "manual")
+        try #require(replacement.artifactID != retained.artifactID && replacement.track == retained.track)
+        await #expect(throws: PlaybackSourceResolutionError.downloadedOnlyRequiresLocalFile) {
+            let unexpected = try await app.openSaved(entry)
+            try await unexpected.close()
+        }
+        #expect(app.playback.queue == [entry])
+        #expect(app.playbackLeaseIDs.isEmpty)
+        #expect(await store.leases.isEmpty)
+        let fresh = QueueEntry(track: replacement.track, playbackPolicy: .downloadedOnly)
+        let retried = app.playback.model.replace(entries: [fresh], selectedOriginals: [fresh.id: replacement.artifactID])
+        try #require(retried)
+        let current = try await app.openSaved(fresh)
+        #expect(await store.leases[replacement.artifactID] == 1)
+        try await current.close()
+        #expect(await store.leases.isEmpty)
+    }
+
+    @Test(arguments: Route.allCases, [false, true])
+    private func originalAtOpen(route: Route, replaceAfterGrant: Bool) async throws {
+        let app = ReviewHost(host, store)
+        app.accountID = "person"
+        app.contextID = context.presentationID
+        let item = route.localFile ? local : saved
+        guard case .originalContent(let expected) = item.reference.representation.evidence else {
+            Issue.record("Missing Store identity")
+            return
+        }
+        let entry: QueueEntry
+        if route.personal {
+            let page = try await create()
+            _ = try await activate(page, at: route.localFile ? 0 : 1)
+            app.personalPlaylistContext = context
+            entry = try #require(queue.current)
+            try #require(entry.listeningReference == item.reference)
+        } else {
+            entry = QueueEntry(track: item.track, playbackPolicy: route.policy)
+            if route.localFile {
+                let library = try await store.deviceLibrary()
+                let projection = try await DeviceMusicProjection.prepare(library: library, records: await store.localMusic(in: library))
+                app.deviceLibraryID = library
+                app.deviceMusicProjection = projection
+                await app.deviceCollection.activate(library: library, projection: projection)
+            }
+        }
+
+        // A second reference makes a missing or duplicate release observable.
+        let access = try #require(lists.access(for: context))
+        let pin = try await store.acquireListeningLease(for: item.reference, matching: entry.track, in: access)
+        try #require(await store.leases[pin.id] == 1)
+        let ticket = PlaybackSourceResolutionTicket(generation: UUID(), entry: entry)
+        let lifecycle = PlaybackSourceLifecycle()
+        let loader = ManagedLocalMediaLoader()
+        let factory = PreparedPlaybackAssetFactory(makeLocal: { loader }, makeRemote: { _ in
+            throw MusicError.authenticationRequired
+        })
+        var captured: PlaybackSourceClaim?
+        var delivered = Data()
+        var rejected = false
+        do {
+            let (claim, _) = try await lifecycle.prepare(ticket: ticket, using: app.acquisition(host.active),
+                                                         currentTicket: { ticket }) { claim in
+                captured = claim
+                let acquisition = claim.acquisition
+                #expect(acquisition.expectedOriginal == expected)
+                #expect(app.playbackLeaseIDs.count == 1)
+                #expect(await store.leases[pin.id] == 2)
+                guard case .local(let url) = acquisition.source else { throw MusicError.unsafeURL }
+                let insideFixture = url == pin.url && url.resolvingSymlinksInPath().path
+                    .hasPrefix(folder.root.resolvingSymlinksInPath().path + "/")
+                try #require(insideFixture)
+                var bytes = try Data(contentsOf: url)
+                try #require(bytes.count == 8_864)
+                if replaceAfterGrant {
+                    bytes[1112] ^= 1
+                    try bytes.write(to: url, options: .atomic)
+                }
+                _ = try await factory.prepare(claim: claim, isCurrent: { true })
+                #expect(!replaceAfterGrant, "The factory admitted different bytes")
+                try await loader.readRange(offset: 0, count: expected.bytes) { bytes, _ in delivered = bytes }
+                #expect(delivered == bytes)
+            }
+            lifecycle.retire(claim)
+        } catch PlaybackOriginalByteReaderError.contentMismatch {
+            rejected = true
+        }
+        let claim = try #require(captured)
+        try await lifecycle.waitForRetirement(of: claim)
+        lifecycle.retire(claim)
+        try await lifecycle.waitForRetirement(of: claim)
+        #expect(rejected == replaceAfterGrant)
+        #expect(delivered.isEmpty == replaceAfterGrant)
+        #expect(claim.acquisition.state == .released)
+        #expect(app.playbackLeaseIDs.isEmpty)
+        #expect(loader.isFileClosed && loader.pendingReadCount == 0 && !loader.hasActiveByteOperations)
+        #expect(await store.leases[pin.id] == 1)
+        try await store.releasePlaybackLease(pin.id)
+        #expect(await store.leases.isEmpty)
+    }
+}

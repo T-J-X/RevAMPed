@@ -71,7 +71,11 @@ public partial class MainWindow : Window
         Search.IsEnabled = BackButton.IsEnabled = false;
         Timeline.LostMouseCapture += (_, _) =>
         {
-            if (ready && scrubbing != null && scrubbing == player.EntryID) player.Seek(ListeningLabels.Milliseconds(Timeline.Value));
+            if (ready && scrubbing != null && scrubbing == player.EntryID)
+            {
+                playbackSelection.Cancel();
+                player.Seek(ListeningLabels.Milliseconds(Timeline.Value));
+            }
             scrubbing = null;
             if (ready) UpdateTime();
         };
@@ -123,11 +127,6 @@ public partial class MainWindow : Window
             player.Changed += RefreshDock;
             player.Ended += () => { CompletedListen(); Step(1, completed: true); };
             player.Problem += Inform;
-            player.OriginalUnavailable += track =>
-            {
-                Vault.ApplyVerification(verified, catalog, track, false);
-                if (!closed) Render();
-            };
             player.Command += (issued, opened, readable, command) =>
             {
                 if (!PlaybackGeneration.CanDispatch(issued, opened, state.Queue.Current, CurrentTrack, readable)) return;
@@ -135,8 +134,8 @@ public partial class MainWindow : Window
                 {
                     case SystemMediaTransportControlsButton.Next: Step(1); break;
                     case SystemMediaTransportControlsButton.Previous: Step(-1); break;
-                    case SystemMediaTransportControlsButton.Play: player.SetPlaying(true); break;
-                    case SystemMediaTransportControlsButton.Pause: player.SetPlaying(false); break;
+                    case SystemMediaTransportControlsButton.Play: SetPlaying(true); break;
+                    case SystemMediaTransportControlsButton.Pause: SetPlaying(false); break;
                 }
             };
             Volume.Value = state.Options.Volume * 100;
@@ -146,17 +145,21 @@ public partial class MainWindow : Window
             Search.IsEnabled = true;
             ApplyAppearance();
             Render();
-            int unavailable = 0;
             foreach (var track in loaded.Tracks)
             {
                 bool valid = await vault.Verify(track, token);
-                if (!Vault.ApplyVerification(verified, catalog, track, valid)) ++unavailable;
                 if (closed) return;
+                Vault.ApplyVerification(verified, catalog, track, valid);
             }
             checking = false;
+            int unavailable = state.Tracks.Count(track => !track.Remote && !verified.Contains(track.Id));
             if (unavailable != 0)
-                Inform($"{unavailable} original(s) couldn’t be verified. Add the same files again to repair them.");
-            if (location.Screen is Screen.Listen or Screen.Playlist or Screen.Mix or Screen.Search or Screen.NowPlaying || location.Offline) Render();
+                Inform(study ? "Some study recordings are unavailable. Choose another song."
+                    : $"{unavailable} original(s) unavailable. Choose Library → Add music (Ctrl+O) and select the same files again.");
+            // A visible table may have captured "Checking original" at launch.
+            if (rows != null || location.Screen is Screen.Listen or Screen.Playlist or Screen.Mix or Screen.Search or
+                Screen.NowPlaying or Screen.UpNext || location.Offline) Render();
+            else RefreshDock();
         }
         catch (OperationCanceledException) when (closed) { }
         catch (Exception) when (!ready)
@@ -194,6 +197,8 @@ public partial class MainWindow : Window
                 connected.Commit(candidate, store.Commit);
             }
             else store.Commit(candidate);
+            if (!ReferenceEquals(candidate.Queue, state.Queue)) playbackSelection.Cancel();
+            else if (!ReferenceEquals(candidate.Saved, state.Saved)) playbackSelection.SavedChanged(candidate, verified);
             bool changed = !ReferenceEquals(candidate.Tracks, state.Tracks);
             bool curated = candidate.Favourites != state.Favourites || candidate.Ratings != state.Ratings;
             state = candidate;
@@ -216,6 +221,7 @@ public partial class MainWindow : Window
         {
             if (!Save(state with { Queue = Checkpoint(), Options = state.Options with { Volume = Volume.Value / 100 } }))
                 MessageBox.Show("Playback position could not be saved. Your previous library remains intact.", "RevAMPed");
+            playbackSelection.Cancel();
             player.Dispose();
             CloseHistory(localHistory);
             CloseHistory(connectedHistory);
@@ -435,6 +441,7 @@ public partial class MainWindow : Window
     {
         if (closed) return;
         NoticeText.Text = message;
+        NoticeViewport.ScrollToTop();
         Notice.Visibility = Visibility.Visible;
         var peer = UIElementAutomationPeer.FromElement(NoticeText) ?? UIElementAutomationPeer.CreatePeerForElement(NoticeText);
         peer?.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
@@ -447,6 +454,8 @@ public partial class MainWindow : Window
         var key = e.Key == Key.System ? e.SystemKey : e.Key;
         if (mods == ModifierKeys.Control && key is Key.F or Key.L)
         { Search.Focus(); Search.SelectAll(); e.Handled = true; return; }
+        if (key == Key.Escape && playbackSelection.Pending)
+        { playbackSelection.Cancel(); RefreshDock(); e.Handled = true; return; }
         if (key == Key.Escape && Query.Length > 0) { Search.Clear(); e.Handled = true; return; }
         if (Search.IsKeyboardFocusWithin && mods == ModifierKeys.None)
         {

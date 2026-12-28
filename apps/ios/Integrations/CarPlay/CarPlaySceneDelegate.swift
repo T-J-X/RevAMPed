@@ -180,16 +180,15 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
             let count = playlist.trackCount
             let detail = count == 1 ? String(localized: "1 song") : String(localized: "\(count) songs")
             item = CPListItem(text: playlist.title, detailText: detail)
-            item.isEnabled = count > 0
         case .saved(let saved):
             let detail = saved.availableCount > 0
                 ? String(localized: "\(saved.availableCount) of \(saved.totalCount) available offline")
                 : String(localized: "No songs available offline")
             item = CPListItem(text: saved.title, detailText: detail)
-            item.isEnabled = saved.availableCount > 0
         case .nowPlaying:
             item = CPListItem(text: String(localized: "Now Playing"), detailText: String(localized: "Playback controls"))
         }
+        item.isEnabled = choice.isEnabled
         item.handler = { [weak self] _, completion in
             guard let self, self.sceneID == connection else {
                 completion()
@@ -213,17 +212,13 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     private func runSelection(_ choice: CarPlayNavigation.Choice, in scope: IntegrationBridge.BrowseScope,
                               completion: @escaping () -> Void) {
         let connection = sceneID
+        let selection = bridge.captureSelection(choice, in: scope)
         selectionTask?.cancel()
         selectionTask = Task { [weak self, bridge] in
             defer { completion() }
             do {
                 try Task.checkCancellation()
-                switch choice {
-                case .song(let track, let source): try await bridge.playTrack(id: track.id, from: source, in: scope)
-                case .playlist(let playlist): try await bridge.playPlaylist(id: playlist.id, in: scope)
-                case .saved(let saved): try await bridge.playSavedPlaylist(saved, in: scope)
-                case .nowPlaying: return
-                }
+                try await bridge.playSelection(selection)
                 try Task.checkCancellation()
                 guard let self, self.sceneID == connection, bridge.browseScope == scope else { return }
                 self.showNowPlaying()

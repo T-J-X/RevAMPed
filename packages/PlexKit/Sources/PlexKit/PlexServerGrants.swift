@@ -20,16 +20,26 @@ final class PlexServerGrants: Sendable {
 
     /// Keep a long-running verification tied to its exact admission without
     /// retaining a URL, request headers or any credential in the receipt.
-    struct Observation: Sendable {
+    struct Observation: Sendable, Equatable {
         fileprivate let registry: PlexServerGrants
         fileprivate let server: String
         fileprivate let id: UUID
         var isCurrent: Bool { registry.id(for: server) == id }
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.registry === rhs.registry && lhs.server == rhs.server && lhs.id == rhs.id
+        }
     }
 
     func observe(_ server: String) throws -> Observation {
         guard let grant = id(for: server) else { throw CancellationError() }
         return Observation(registry: self, server: server, id: grant)
+    }
+
+    func observe(_ server: String, matching response: HTTPResult) throws -> Observation {
+        let observation = try observe(server)
+        guard observation.id == response.serverGrant else { throw CancellationError() }
+        return observation
     }
 
     /// Concurrent equivalent listings can share a successful publication.

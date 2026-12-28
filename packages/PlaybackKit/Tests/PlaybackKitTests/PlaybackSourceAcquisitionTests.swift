@@ -197,6 +197,70 @@ struct PlaybackSourceAcquisitionTests {
         #expect(lifetime.active == nil && lifetime.retired == nil)
     }
 
+    @Test func retirementFollowsOneReceiptAcrossRedundantStopAndReplacement() async throws {
+        let current = AcquisitionCurrent(entry()), lifetime = PlaybackSourceLifecycle()
+        let gate = AcquisitionAsyncGate(), releases = AcquisitionCounter()
+        let original = acquisition { await releases.increment() }
+        let (claim, _) = try await lifetime.prepare(ticket: current.ticket, using: .acquisition { _ in original },
+                                                    currentTicket: { current.ticket }) { claim in
+            try claim.acquisition.register(AcquisitionHeldBorrower(gate), receipt: claim.receipt)
+        }
+        do {
+            try await lifetime.waitForRetirement(of: claim)
+            Issue.record("An active source was reported closed")
+        } catch { #expect(error is CancellationError) }
+        #expect(original.state == .consumed)
+        lifetime.retire(claim)
+        try await waitUntil { gate.entered }
+        let oldContext = lifetime.contextID
+        let join = Task { @MainActor in try await lifetime.waitForRetirement(of: claim) }
+        let cancelled = Task { @MainActor in try await lifetime.waitForRetirement(of: claim) }
+        await Task.yield()
+        cancelled.cancel()
+        lifetime.retireCurrent()
+        #expect(lifetime.contextID != oldContext)
+        #expect(await releases.value == 0)
+        gate.release()
+        try await join.value
+        do {
+            try await cancelled.value
+            Issue.record("A cancelled waiter reported success")
+        } catch { #expect(error is CancellationError) }
+        do {
+            try await lifetime.waitUntilAvailable(context: oldContext)
+            Issue.record("An old resolver context was accepted after a stop")
+        } catch { #expect(error is CancellationError) }
+        #expect(original.state == .released && original.isByteDrainComplete)
+        let next = acquisition { await releases.increment() }
+        let (replacement, _) = try await lifetime.prepare(ticket: current.ticket, using: .acquisition { _ in next },
+                                                         currentTicket: { current.ticket }) { _ in }
+        try await lifetime.waitForRetirement(of: claim)
+        do {
+            try await lifetime.waitForRetirement(of: .init(acquisition: original, receipt: replacement.receipt))
+            Issue.record("A different receipt inherited a completed drain")
+        } catch { #expect(error is CancellationError) }
+        #expect(next.state == .consumed && lifetime.active?.receipt == replacement.receipt)
+        #expect(await releases.value == 1)
+        lifetime.retire(replacement)
+        try await lifetime.waitForRetirement(of: replacement)
+        #expect(await releases.value == 2)
+    }
+
+    @Test func drainedReleaseErrorRemainsObservableWithoutBlockingTheRetiredSlot() async throws {
+        let current = AcquisitionCurrent(entry()), lifetime = PlaybackSourceLifecycle(), attempts = AcquisitionCounter()
+        let managed = acquisition { await attempts.increment(); throw AcquisitionFixtureFailure.release }
+        let (claim, _) = try await lifetime.prepare(ticket: current.ticket, using: .acquisition { _ in managed },
+                                                    currentTicket: { current.ticket }) { _ in }
+        lifetime.retire(claim)
+        lifetime.retireCurrent()
+        try await lifetime.waitForRetirement(of: claim)
+        try await lifetime.waitForRetirement(of: claim)
+        #expect(managed.isByteDrainComplete && lifetime.retired == nil)
+        #expect(managed.releaseFailure as? AcquisitionFixtureFailure == .release)
+        #expect(lifetime.lastReleaseFailure as? AcquisitionFixtureFailure == .release)
+        #expect(await attempts.value == 1)
+    }
+
     @Test func failedByteDrainRetainsOneSlotAndNeverReleasesStorageOrStartsAnotherFactory() async throws {
         let current = AcquisitionCurrent(entry()), lifetime = PlaybackSourceLifecycle(), releases = AcquisitionCounter()
         let managed = acquisition { await releases.increment() }
@@ -206,6 +270,11 @@ struct PlaybackSourceAcquisitionTests {
         }
         lifetime.retireCurrent()
         try await waitUntil { managed.state == .releaseFailed }
+        let blocked = try #require(lifetime.retired)
+        do {
+            try await lifetime.waitForRetirement(of: blocked)
+            Issue.record("A failed byte drain freed a transferred claim")
+        } catch { #expect(error as? AcquisitionFixtureFailure == .drain) }
         var factories = 0
         do {
             _ = try await lifetime.prepare(ticket: current.ticket, using: .acquisition { _ in managed },

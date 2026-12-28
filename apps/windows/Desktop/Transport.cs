@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Automation;
+using System.Windows.Automation.Peers;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
@@ -24,17 +25,65 @@ public partial class MainWindow
                 ResumeFingerprint = player.State == Transport.Opening ? state.Queue.ResumeFingerprint : player.ResumeFingerprint
             } : state.Queue;
 
-    private void StartCurrent()
+    private readonly PlaybackSelection playbackSelection = new();
+
+    // Prepare first. A refused source must not move the queue, invalidate
+    // undo, clear a sleep timer or tear down an existing playback session.
+    private async Task PlaySelection(ListeningQueue next, bool navigation = false, bool resume = false,
+        QueueSelection? selection = null)
     {
-        if (state.Queue.Current is { } entry && CurrentTrack is { } track)
-            _ = player.Start(entry, track, state.Queue.PositionMs, state.Queue.ResumeFingerprint, service);
+        if (next.Current is not { } entry || !catalog.TryGetValue(entry.TrackID, out var track)) return;
+        var before = state.Queue;
+        var listener = connected;
+        var authority = listener == null ? lifetime.Token : service?.Lifetime ?? new CancellationToken(true);
+        bool Current() => !closed && ConnectedLibrary.SameView(listener, connected, authority) &&
+            ReferenceEquals(before, state.Queue) && ReferenceEquals(track, catalog.GetValueOrDefault(entry.TrackID)) &&
+            (selection == null || selection.Current(state, catalog, verified));
+
+        bool accepted = false;
+        bool Start(Stream input, CancellationTokenSource operation)
+        {
+            if (!resume && !SaveQueue(next, navigation)) return false;
+            if (!track.Remote) Vault.ApplyVerification(verified, catalog, track, true);
+            _ = player.Start(entry, track, next.PositionMs, next.ResumeFingerprint, input, operation);
+            accepted = true;
+            return true;
+        }
+
+        var work = playbackSelection.TryStart(track, verified.Contains(track.Id), checking,
+            vault, service, authority, Current, Start, selection);
+        if (!work.IsCompleted) RefreshDock();
+        var refusal = await work;
+        if (closed || playbackSelection.Pending) return;
+        if (accepted) { QueueChanged(); return; }
+        if (refusal != null && Current())
+        {
+            MarkUnavailable(selection?.Failed ?? track);
+            Inform(refusal);
+        }
+        RefreshDock();
+    }
+
+    private void MarkUnavailable(Track track)
+    {
+        if (track.Remote || !verified.Contains(track.Id)) return;
+        Vault.ApplyVerification(verified, catalog, track, false);
+        Render();
+    }
+
+    private void SetPlaying(bool play)
+    {
+        playbackSelection.Cancel();
+        player.SetPlaying(play);
     }
 
     private void TogglePlay()
     {
         if (CurrentTrack == null) { Navigate(new(Screen.Library)); return; }
-        if (player.EntryID == null) StartCurrent();
-        else player.SetPlaying(!player.WantsPlay);
+        // The dock and Space always control the current occurrence. A new
+        // Play supersedes a pending check through the same selection owner.
+        if (player.EntryID != null) SetPlaying(!player.WantsPlay);
+        else _ = PlaySelection(state.Queue, resume: true);
     }
 
     private void Step(int step, bool completed = false)
@@ -42,56 +91,85 @@ public partial class MainWindow
         if (CurrentTrack == null) return;
         var current = state.Queue;
         bool shouldStop = completed && (stopAtEnd == current.CurrentID || stopAtUtc <= DateTime.UtcNow);
+        // An explicit selection can be waiting on disk or server access
+        // when the outgoing track ends. Do not replace it with auto-advance.
+        if (completed && !shouldStop && playbackSelection.PendingPlay) { RefreshDock(); return; }
         var changed = shouldStop ? null : current.Advance(step, completed);
-        if (changed == null)
-        {
-            if (!completed) return;
-            Save(state with { Queue = current with { PositionMs = 0, ResumeFingerprint = null } });
-            stopAtEnd = null;
-            stopAtUtc = null;
-            if (shouldStop) Inform("Sleep timer finished.");
-        }
-        else
-        {
-            if (!Save(state with { Queue = changed })) { RefreshDock(); return; }
-            queueEdits.Navigated(changed);
-            if (stopAtEnd != changed.CurrentID) stopAtEnd = null;
-            StartCurrent();
-        }
-        if (location.Screen is Screen.NowPlaying or Screen.UpNext or Screen.Mix or Screen.Listen) Render();
-        else RefreshDock();
+        if (changed != null) { _ = PlaySelection(changed, navigation: true); return; }
+        if (!completed) return;
+        playbackSelection.Cancel();
+        Save(state with { Queue = current with { PositionMs = 0, ResumeFingerprint = null } });
+        stopAtEnd = null;
+        stopAtUtc = null;
+        if (shouldStop) Inform("Sleep timer finished.");
+        QueueChanged();
     }
 
-    private void AddToQueue(IEnumerable<string> trackIDs, Placement placement)
+    private void AddToQueue(IEnumerable<string> trackIDs, Placement placement, OfflineSet? whole = null)
     {
         var ids = trackIDs.ToArray();
         if (ids.Length == 0) return;
         if (ids.Length > 100_000 - state.Queue.Entries.Length)
         { Inform("Up Next has room for fewer songs. Select a smaller group or remove songs from the queue."); return; }
-        if (ids.Any(id => !catalog.ContainsKey(id))) { Inform("The library changed. Choose the songs again."); return; }
-        if (placement == Placement.Now && catalog[ids[0]] is { Remote: true, Bytes: 0 })
-        { Inform("The first song isn’t available for direct playback. Your queue is unchanged."); return; }
-        if (!ChangeQueue(Checkpoint().Enqueue(ids, placement), placement == Placement.Now)) return;
+        var selection = QueueSelection.Capture(state, catalog, verified, ids, SearchScope(location), whole);
+        if (selection == null) { Inform("The library changed. Choose the songs again."); return; }
         if (placement != Placement.Now)
-            Inform($"{ids.Length} added to Up Next." + (queueEdits.Available
-                ? " Use Undo in Up Next to restore the previous order." : ""));
+        {
+            foreach (var song in selection.Editions)
+                if (PlaybackAvailability.For(song, verified.Contains(song.Id), checking).Recovery is { } reason)
+                { Inform(reason); return; }
+            _ = AppendSelection(selection, placement);
+            return;
+        }
+        _ = PlaySelection(Checkpoint().Enqueue(selection.IDs, placement), selection: selection);
     }
 
-    private bool ChangeQueue(ListeningQueue next, bool start = false, bool navigation = false)
+    private async Task AppendSelection(QueueSelection selection, Placement placement)
+    {
+        var listener = connected;
+        var authority = listener == null ? lifetime.Token : service?.Lifetime ?? new CancellationToken(true);
+        bool Current() => !closed && ConnectedLibrary.SameView(listener, connected, authority) &&
+            selection.Current(state, catalog, verified);
+        void Commit()
+        {
+            // Keep the current position earned while the files were checked.
+            if (ChangeQueue(Checkpoint().Enqueue(selection.IDs, placement)))
+                Inform($"{selection.IDs.Length} added to Up Next." + (queueEdits.Available
+                    ? " Use Undo in Up Next to restore the previous order." : ""));
+        }
+        var work = playbackSelection.TryAppend(selection, vault, authority, Current, Commit);
+        if (!work.IsCompleted) RefreshDock();
+        var refusal = await work;
+        if (closed || playbackSelection.Pending) return;
+        if (refusal != null && Current())
+        {
+            if (selection.Failed is { } failed) MarkUnavailable(failed);
+            Inform(refusal);
+        }
+        RefreshDock();
+    }
+
+    private bool SaveQueue(ListeningQueue next, bool navigation)
     {
         var prior = Checkpoint();
         if (!Save(state with { Queue = next })) return false;
         if (navigation) queueEdits.Navigated(next);
         else queueEdits.Edited(prior, next);
-        if (next.CurrentID != prior.CurrentID)
-        {
-            player.Stop();
-            stopAtEnd = null;
-        }
-        if (start) StartCurrent();
+        if (next.CurrentID != prior.CurrentID) stopAtEnd = null;
+        return true;
+    }
+
+    private bool ChangeQueue(ListeningQueue next)
+    {
+        if (!SaveQueue(next, navigation: false)) return false;
+        QueueChanged();
+        return true;
+    }
+
+    private void QueueChanged()
+    {
         if (location.Screen is Screen.UpNext or Screen.Mix or Screen.Listen or Screen.Playlist or Screen.NowPlaying) Render();
         else { UpdateColour(); RefreshDock(); }
-        return true;
     }
 
     private void UndoQueue()
@@ -104,20 +182,68 @@ public partial class MainWindow
         Render();
     }
 
+    private CancellationToken shownRequest;
+
+    private void RefreshSelectionProgress()
+    {
+        var request = playbackSelection.PendingRequest;
+        if (request == shownRequest) return;
+        shownRequest = request;
+        bool focused = SelectionCancel.IsKeyboardFocusWithin;
+        if (!request.CanBeCanceled)
+        {
+            SelectionProgress.Visibility = Visibility.Collapsed;
+            SelectionCancel.Content = null;
+            SelectionMessage.Text = "";
+            if (focused) Search.Focus();
+            return;
+        }
+
+        bool play = playbackSelection.PendingPlay;
+        SelectionMessage.Text = play ? "Preparing playback…" : "Checking songs for Up Next…";
+        var cancel = ActionButton("Cancel", () =>
+        {
+            if (playbackSelection.TryCancel(request)) RefreshDock();
+        }, automationId: "CancelSelection");
+        cancel.MinHeight = 44;
+        string label = play ? "Cancel playback request" : "Cancel adding songs";
+        cancel.ToolTip = label + " (Esc)";
+        AutomationProperties.SetName(cancel, label);
+        AutomationProperties.SetAcceleratorKey(cancel, "Esc");
+        SelectionCancel.Content = cancel;
+        SelectionProgress.Visibility = Visibility.Visible;
+        if (focused) cancel.Focus();
+
+        // Announce once after layout, skipping work that already finished.
+        _ = Dispatcher.InvokeAsync(() =>
+        {
+            if (closed || request != playbackSelection.PendingRequest || !SelectionProgress.IsVisible) return;
+            var peer = UIElementAutomationPeer.FromElement(SelectionMessage) ??
+                UIElementAutomationPeer.CreatePeerForElement(SelectionMessage);
+            peer?.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
+        }, System.Windows.Threading.DispatcherPriority.Loaded);
+    }
+
     private void RefreshDock()
     {
         if (!ready || closed) return;
+        RefreshSelectionProgress();
         var current = CurrentTrack;
         Dock.Visibility = current == null ? Visibility.Collapsed : Visibility.Visible;
         if (current == null) { ticker.Stop(); Motion(); return; }
         var queue = state.Queue;
         SongName.Text = current.Title;
         var facts = SongLabels.For(current, state.Options);
+        var availability = PlaybackAvailability.For(current, verified.Contains(current.Id), checking);
         string status = player.State switch
         {
             Transport.Opening => "Opening original…",
+            _ when player.Positioning => "Seeking…",
+            _ when player.NeedsPositionRetry => "Position unavailable. Press Play to retry.",
             Transport.Buffering => "Buffering…",
             Transport.Failed => "Playback unavailable",
+            _ when player.EntryID == null && (availability.Recovery != null || (!current.Remote && checking && !verified.Contains(current.Id)))
+                => availability.Status,
             _ => current.DisplayArtist
         };
         SongArtist.Text = facts.Text.Length == 0 ? status : status + "   ·   " + facts.Text;
@@ -145,7 +271,9 @@ public partial class MainWindow
                 button.Content = icon;
             }
         }
-        ButtonState(Toggle, player.WantsPlay ? "Pause" : "Play", player.WantsPlay ? "\uE769" : "\uE768");
+        bool pause = player.EntryID != null && player.WantsPlay;
+        ButtonState(Toggle, pause ? "Pause" : "Play", pause ? "\uE769" : "\uE768");
+        AutomationProperties.SetHelpText(Toggle, player.EntryID == null ? availability.Recovery ?? "" : "");
         bool favourite = state.Favourites.Contains(current.Id);
         ButtonState(Heart, favourite ? "Remove from favourites" : "Add to favourites", favourite ? "\uEB52" : "\uEB51", favourite);
         bool shuffled = queue.BeforeShuffle != null;
@@ -171,7 +299,7 @@ public partial class MainWindow
         if (stopAtUtc <= DateTime.UtcNow)
         {
             stopAtUtc = null;
-            player.SetPlaying(false);
+            SetPlaying(false);
             Inform("Sleep timer finished.");
             if (location.Screen == Screen.NowPlaying) Render();
         }
@@ -219,6 +347,7 @@ public partial class MainWindow
     private void SeekChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
         if (!ready || settingControls || !player.CanSeek) return;
+        playbackSelection.Cancel();
         if (Timeline.IsMouseCaptureWithin)
         {
             scrubbing ??= player.EntryID;

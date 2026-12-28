@@ -14,6 +14,15 @@ public struct TrackPage: Sendable {
     public let items: [Track]
     public let total: Int?
     public let nextOffset: Int?
+    // An in-memory admission only. The cache stores songs, never the grant.
+    let admission: PlexServerGrants.Observation?
+
+    init(items: [Track], total: Int?, nextOffset: Int?, admission: PlexServerGrants.Observation? = nil) {
+        self.items = items
+        self.total = total
+        self.nextOffset = nextOffset
+        self.admission = admission
+    }
 }
 
 /// Safe operational messages; no server URLs or raw transport errors escape the adapter.
@@ -125,6 +134,15 @@ enum PlexWire {
         guard !value.isEmpty, value.utf8.allSatisfy({ (48...57).contains($0) }) else { throw MusicError.invalidResponse }
         return value
     }
+    /// Legacy responses can omit these markers. A present marker must identify
+    /// the same source, even on an empty page or a nested media part.
+    static func checkCatalogSource(_ node: WireObject, server: String, section: String? = nil) throws {
+        guard node["machineIdentifier"] == nil || node.text("machineIdentifier") == server,
+              section == nil || node["librarySectionID"] == nil || node.text("librarySectionID") == section else {
+            throw PlexError.incompatibleResponse
+        }
+    }
+
     /// A missing Media.id is supported on legacy rows. A supplied ID
     /// names a particular version and must survive refresh unchanged.
     static func mediaVersionID(_ version: WireObject) throws -> String? {
@@ -140,6 +158,7 @@ enum PlexWire {
         guard item.text("type").map({ $0 == "track" }) ?? true else { throw PlexError.incompatibleResponse }
         let key = try identifier(item.text("ratingKey"))
         let section = item.text("librarySectionID") ?? library
+        try checkCatalogSource(item, server: server, section: section)
         let id = MediaID(account: account, server: server, library: section, key: key)
         func relatedID(_ key: String) -> MediaID? {
             item.text(key).map { MediaID(account: account, server: server, library: section, key: $0) }
@@ -152,14 +171,18 @@ enum PlexWire {
         let parts: [MediaPart] = try media.enumerated().flatMap { index, row -> [MediaPart] in
             guard let version = row.object else { return [] }
             let versionID: String?
-            do { versionID = try mediaVersionID(version) }
-            catch {
+            let selections = version.objects("Part")
+            do {
+                try checkCatalogSource(version, server: server, section: section)
+                for part in selections { try checkCatalogSource(part, server: server, section: section) }
+                versionID = try mediaVersionID(version)
+            } catch {
                 // A malformed alternative must neither replace the first
                 // selection nor prevent a valid album from being listed.
                 guard index > 0 else { throw error }
                 return []
             }
-            return try version.objects("Part").map { part in
+            return try selections.map { part in
                 let stream = part.objects("Stream").first { $0.number("streamType") == 2 }
                 let quality = AudioQuality(codec: stream?.text("codec") ?? version.text("audioCodec"),
                     container: part.text("container") ?? version.text("container"),
@@ -187,7 +210,7 @@ enum PlexWire {
     }
 
     static func pagination(container: WireObject, headers: [String: String], requestedStart: Int, count: Int,
-                           requestedCount: Int? = nil) throws -> (total: Int?, next: Int?) {
+                           requestedCount: Int? = nil, trackListing: Bool = false) throws -> (total: Int?, next: Int?) {
         func marker(_ field: String, header: String) throws -> Int? {
             let raw = container[field]
             let reported = raw?.int
@@ -204,16 +227,17 @@ enum PlexWire {
         let end = requestedStart.addingReportingOverflow(count)
         guard requestedStart >= 0, count >= 0, !end.overflow,
               requestedCount.map({ $0 > 0 && count <= $0 }) ?? true,
-              offset.map({ $0 == requestedStart }) ?? (requestedStart == 0),
+              offset.map({ $0 == requestedStart }) ?? (requestedStart == 0 || (trackListing && count == 0 && total == nil)),
               total.map({ $0 >= end.partialValue }) ?? true else { throw PlexError.paginationChanged }
         if container["size"] != nil, container.number("size") != count { throw MusicError.invalidResponse }
         if let total {
             guard count > 0 || requestedStart >= total else { throw PlexError.paginationChanged }
             return (total, end.partialValue < total ? end.partialValue : nil)
         }
-        // A full first page with no markers is ambiguous. Request proof of
-        // continuation. A repeated first page cannot pass the next offset check.
-        let mayContinue = offset != nil || requestedCount == count
+        // A server may cap track responses below the requested size. Without
+        // a total, require a follow-up even after a short first page. Only
+        // an empty terminal reply may omit the offset on that follow-up.
+        let mayContinue = trackListing || offset != nil || requestedCount == count
         return (nil, mayContinue && count > 0 ? end.partialValue : nil)
     }
 }

@@ -73,6 +73,8 @@ struct MacDailyListening: Equatable, Sendable {
         var eligible = [MediaID: Track]()
         var ready = Set<MediaID>()
         var prepared: PersonalDiscovery.Catalog?
+        let current = currentOccurrence.flatMap { id in queue.first(where: { $0.id == id })?.track }
+        var retainedSeed: Track?
         switch source {
         case .device(let library, _):
             guard !downloadsOnly else { return empty }
@@ -109,6 +111,9 @@ struct MacDailyListening: Equatable, Sendable {
                 }
                 guard track.matchesRetainedOriginal(track), saved.updateValue(track, forKey: track.id) == nil
                 else { return empty }
+            }
+            if let id = mixAnchor?.id ?? current?.id, let copy = saved[id] {
+                retainedSeed = editions?[id] ?? copy
             }
             var loaded = Set<MediaID>()
             for track in tracks where source.plexRecording(for: track.id) != nil {
@@ -150,8 +155,9 @@ struct MacDailyListening: Equatable, Sendable {
         // A deliberate selection never falls back to an unrelated favourite or
         // playlist. It must still be the same edition of the selected recording.
         if let mixAnchor {
-            guard candidate(mixAnchor.id) == mixAnchor, !downloadsOnly || ready.contains(mixAnchor.id) else { return empty }
-            let picks = PersonalDiscovery.songMix(around: mixAnchor, in: catalog, favourites: liked,
+            guard !downloadsOnly || ready.contains(mixAnchor.id) else { return empty }
+            let picks = PersonalDiscovery.songMix(around: mixAnchor, in: catalog,
+                retainedAnchor: retainedSeed, favourites: liked,
                 excluding: excluded, offlineReady: ready, offlineOnly: downloadsOnly, history: known, day: day)
             return selection(picks, basis: .songMix)
         }
@@ -174,7 +180,8 @@ struct MacDailyListening: Equatable, Sendable {
         }
 
         guard !Task.isCancelled else { return empty }
-        if let current = queue.first(where: { $0.id == currentOccurrence })?.track, candidate(current.id) == current {
+        if let current, let row = candidate(current.id),
+           row.matchesDiscoverySeed(current, retained: ready.contains(current.id) ? retainedSeed : nil) {
             let fromCurrent = rank([current.id], basis: .current)
             if !fromCurrent.picks.isEmpty { return fromCurrent }
         }
@@ -228,7 +235,8 @@ struct MacSongMixSource: Equatable, Sendable {
         guard owner.presentation == scope.presentation, owner.tracks.count == 1,
               let track = owner.tracks.first else { return nil }
         if let current {
-            guard current.track == track, current.playbackPolicy == owner.policy else { return nil }
+            guard current.track.matchesDiscoverySeed(track, retained: nil),
+                  current.playbackPolicy == owner.policy else { return nil }
         }
         switch (source, scope.access) {
         case let (.device(library, session), .device(registered, epoch)):
@@ -253,9 +261,9 @@ struct MacSongMixSource: Equatable, Sendable {
     /// A playlist admission pertains to the anchor, not the new occurrences.
     func queueChoice(_ tracks: [Track], from result: MacDailyListening.Selection) -> MacQueueSelection? {
         guard result.policy == owner.policy, result.basis == .songMix, !tracks.isEmpty,
-              result.picks.allSatisfy({ $0.anchor == anchor && $0.track.id != anchor.id }),
-              tracks == result.picks.map(\.track) ||
-                (tracks.count == 1 && result.picks.contains(where: { $0.track == tracks[0] }))
+              result.picks.allSatisfy({ $0.anchor.matchesDiscoverySeed(anchor, retained: nil) && $0.track.id != anchor.id }),
+              tracks.elementsEqual(result.picks, by: { $0.matchesDiscoverySeed($1.track, retained: nil) }) ||
+                (tracks.count == 1 && result.picks.contains(where: { $0.track.matchesDiscoverySeed(tracks[0], retained: nil) }))
         else { return nil }
         return .init(tracks: tracks, policy: owner.policy, presentation: owner.presentation, search: owner.search)
     }

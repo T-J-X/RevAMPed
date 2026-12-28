@@ -2,6 +2,11 @@ import Foundation
 import Observation
 import RevAMPedDomain
 @testable import PlaybackKit
+#if canImport(CryptoKit)
+import CryptoKit
+#else
+import Crypto
+#endif
 #if canImport(AVFoundation)
 import AVFoundation
 import Testing
@@ -19,13 +24,15 @@ enum PCMFiniteProof {
     enum Exercise: String, Codable, CaseIterable, Sendable {
         case cancelBeforeStart, cancelBeforeSplit, cancelAtSplit, cancelOnB, bothInOnePull
         case reentrantStop, lateDiscard, newPreparation
+        case reentrantPause, reentrantEpochChange, reentrantRouteChange
+        case retireAgainAfterSplit, retireAgainDuringAdoption
 
         var frames: Int {
             switch self {
             case .cancelBeforeStart: 0
-            case .cancelBeforeSplit, .reentrantStop: 4_092
+            case .cancelBeforeSplit, .reentrantStop, .reentrantPause, .reentrantEpochChange, .reentrantRouteChange: 4_092
             case .cancelAtSplit: 4_093
-            case .cancelOnB, .lateDiscard, .newPreparation: 4_219
+            case .cancelOnB, .lateDiscard, .newPreparation, .retireAgainAfterSplit, .retireAgainDuringAdoption: 4_219
             case .bothInOnePull: 8_202
             }
         }
@@ -33,6 +40,10 @@ enum PCMFiniteProof {
 
     @MainActor private final class Callback {
         var count = 0
+        var controls: PCMManualControls
+        var pauseAccepted: Bool?
+
+        init(_ controls: PCMManualControls) { self.controls = controls }
     }
 
     struct Result: Equatable, Codable {
@@ -114,6 +125,105 @@ enum PCMFiniteProof {
         }
         try bytes.write(to: url, options: .withoutOverwriting)
         return exact
+    }
+
+    /// The grant identifies B before the factory opens its descriptor. An
+    /// equal-length replacement must never become the next prepared occurrence.
+    static func rejectReplacedIncoming() async throws -> Result {
+        let directory = FileManager.default.temporaryDirectory.appending(path: "finite-replacement-\(UUID())")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let aURL = directory.appending(path: "a.wav"), bURL = directory.appending(path: "b.wav")
+        _ = try synthetic(aURL, incoming: false, signal: .splitImpulses)
+        _ = try synthetic(bURL, incoming: true, signal: .splitImpulses)
+        func content(_ bytes: Data) throws -> VerifiedOriginalContentID {
+            try .init(sha256: SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined(),
+                      bytes: Int64(bytes.count))
+        }
+        let original = try Data(contentsOf: bURL)
+        guard original.count == 44 + 4_109 * 4 else { throw Failure.fixture }
+        let aID = try content(Data(contentsOf: aURL)), bID = try content(original)
+        func entry(_ key: String) -> QueueEntry {
+            let id = MediaID(account: "fixture", server: "local", library: "test", key: key)
+            return .init(track: .init(id: id, title: key, artist: "Fixture", album: "Impulse"),
+                         playbackPolicy: .downloadedOnly)
+        }
+        let a = entry("A"), b = entry("B")
+        let queue = PlaybackQueue(snapshot: .init(entries: [a, b], currentID: a.id))
+        let boundary = PlaybackLookaheadCapture(generation: UUID(), registrationID: UUID(),
+            queueRevision: queue.revision, queueRevisionID: queue.revisionID, completionCycle: UUID(),
+            outgoing: a, incoming: b, repeatMode: .off, outputGeneration: UUID(),
+            routeGeneration: UUID(), routeContext: nil)
+        guard let ticket = PCMManualAdmission(boundary: boundary, queue: queue, timer: .init(),
+            intent: .newStart, mode: .gapless, transportEpoch: UUID()) else { throw Failure.admit }
+        let aCounts = Counts(), bCounts = Counts()
+        let first = PlaybackSourceAcquisition(localFile: aURL, expectedOriginal: aID) {
+            await aCounts.release(hold: false)
+        }
+        let next = PlaybackSourceAcquisition(localFile: bURL, expectedOriginal: bID) {
+            await bCounts.release(hold: true)
+        }
+        let resolver = PlaybackSourceResolver.acquisition { entry in
+            if entry == a { await aCounts.resolve(); return first }
+            guard entry == b else { throw Failure.fixture }
+            // Change only the sign bit of B's first left-channel PCM16 impulse.
+            var replacement = original
+            replacement[45] ^= 0x80
+            try replacement.write(to: bURL, options: .atomic)
+            guard try Data(contentsOf: bURL) == replacement, replacement != original else { throw Failure.fixture }
+            await bCounts.resolve()
+            return next
+        }
+        let factory = PreparedPlaybackAssetFactory(), owner = PlaybackSourceLifecycle()
+        let coordinator = PlaybackTransitionCoordinator(factory: factory)
+        do {
+            let head = ticket.currentHead
+            let (claim, asset) = try await owner.prepare(ticket: head.sourceTicket, using: resolver,
+                                                        currentTicket: { head.sourceTicket }) { claim in
+                let asset = try await factory.prepare(claim: claim, isCurrent: { true })
+                guard case .decoded = try await asset.prepareDecodedHead(capture: head, isCurrent: { true }) else {
+                    throw Failure.prepare
+                }
+                return asset
+            }
+            coordinator.prepare(capture: boundary, using: resolver) { boundary }
+            await coordinator.waitForPreparation()
+            guard coordinator.preparedWindow(for: boundary) == nil,
+                  coordinator.takeForPromotion(capture: boundary, currentCapture: { boundary }) == nil else {
+                throw Failure.prepare
+            }
+            try await bCounts.waitForHeldRelease()
+            guard next.state == .retiring, next.isByteDrainComplete, await bCounts.releases == 0 else {
+                throw Failure.ownership
+            }
+            await bCounts.allowRelease()
+            try await coordinator.waitUntilRetired(context: coordinator.contextID)
+            let preserved = owner.active?.receipt == claim.receipt && first.holdsManagedClaim(claim)
+                && asset.decodedHead?.receipt == claim.receipt && asset.decodedHead?.capture == head
+                && asset.decodedHead?.length == .verifiedPostTrimFrames(4_093)
+            guard preserved, factory.retainedPCMBytes == 4_093 * 8, await aCounts.releases == 0,
+                  coordinator.state == .declined, coordinator.lastReleaseFailure == nil,
+                  next.state == .released, await bCounts.releases == 1 else { throw Failure.ownership }
+            owner.retire(claim)
+            try await owner.waitUntilAvailable(context: owner.contextID)
+            let resolvedA = await aCounts.resolutions, resolvedB = await bCounts.resolutions
+            let releasedA = await aCounts.releases, releasedB = await bCounts.releases
+            guard resolvedA == 1, resolvedB == 1, releasedA == 1, releasedB == 1,
+                  first.state == .released, first.isByteDrainComplete else { throw Failure.ownership }
+            return Result(exercise: nil, signal: .splitImpulses, heldOutgoingRelease: false,
+                          alteredOutputsRejected: 0, frames: 0, samples: 0, split: nil, crossed: [],
+                          resolutions: resolvedA + resolvedB, releases: releasedA + releasedB,
+                          skipped: false, naturalSelections: 0, positionBFrames: 0, preservedUserSelection: preserved)
+        } catch {
+            coordinator.retireIncoming()
+            owner.retireCurrent()
+            await bCounts.allowRelease()
+            try? await coordinator.waitUntilRetired(context: coordinator.contextID)
+            try? await owner.waitUntilAvailable(context: owner.contextID)
+            if next.state == .available { try? await next.close() }
+            if first.state == .available { try? await first.close() }
+            throw error
+        }
     }
 
     static func run(skip: Bool, signal: Signal = .authoredSilence, exercise: Exercise? = nil) async throws -> Result {
@@ -211,7 +321,7 @@ enum PCMFiniteProof {
             func block(_ frames: Int, held: Bool = false) throws {
                 var output = [Float](repeating: 9, count: frames * 2)
                 let result = output.withUnsafeMutableBufferPointer {
-                    player.render(into: $0, frames: UInt32(frames), controls: controls, queue: &queue)
+                    player.render(into: $0, frames: UInt32(frames), controls: { controls }, queue: &queue)
                 }
                 guard let r = result else { throw Failure.render }
                 let cursor = actual.count / 2
@@ -242,7 +352,7 @@ enum PCMFiniteProof {
             }
 
             if let exercise {
-                let callback = Callback()
+                let callback = Callback(controls)
                 let first = current.0.acquisition
                 guard player.setPaused(false, controls: controls, queue: queue) else { throw Failure.render }
                 switch exercise {
@@ -255,34 +365,55 @@ enum PCMFiniteProof {
                         guard player.setPaused(true, controls: controls, queue: queue) else { throw Failure.render }
                         try block(3, held: true)
                     }
-                case .reentrantStop, .lateDiscard, .newPreparation:
+                case .retireAgainAfterSplit:
                     try block(4_092)
+                    try block(127)
+                    // Still in the same turn, before the outgoing drain can run.
+                    guard owner.active == nil, owner.retired?.receipt == current.0.receipt else { throw Failure.ownership }
+                    owner.retireCurrent()
+                case .reentrantStop, .reentrantPause, .reentrantEpochChange, .reentrantRouteChange,
+                     .lateDiscard, .newPreparation, .retireAgainDuringAdoption:
+                    try block(4_092)
+                    let saved = queue
                     // Observation delivers before the triggering setter returns.
                     withObservationTracking {
-                        if exercise == .newPreparation { _ = coordinator.state }
+                        if exercise == .newPreparation || exercise == .retireAgainDuringAdoption { _ = coordinator.state }
                         else { _ = first.state }
                     } onChange: {
                         MainActor.assumeIsolated {
-                            callback.count += 1
-                            if exercise == .newPreparation {
+                            switch exercise {
+                            case .newPreparation:
                                 coordinator.permitNewAttempt()
                                 coordinator.prepare(capture: boundary, using: resolver) { boundary }
-                            } else if exercise == .lateDiscard {
+                            case .lateDiscard:
                                 coordinator.discard(next)
-                            } else {
+                            case .retireAgainDuringAdoption:
+                                guard owner.active == nil, owner.retired?.receipt == current.0.receipt else { return }
+                                owner.retireCurrent()
+                            case .reentrantPause:
+                                callback.pauseAccepted = player.setPaused(true, controls: controls, queue: saved)
+                            case .reentrantEpochChange:
+                                callback.controls.transportEpoch = UUID()
+                            case .reentrantRouteChange:
+                                callback.controls.routeGeneration = UUID()
+                            case .reentrantStop:
                                 player.retire()
+                            default:
+                                return
                             }
+                            callback.count += 1
                         }
                     }
-                    if exercise == .reentrantStop {
-                        let saved = queue
+                    if exercise.frames == 4_092 {
                         var untouched = [Float](repeating: -7, count: 254)
                         let refused = untouched.withUnsafeMutableBufferPointer {
-                            player.render(into: $0, frames: 127, controls: controls, queue: &queue)
+                            player.render(into: $0, frames: 127, controls: { callback.controls }, queue: &queue)
                         }
                         guard refused == nil, player.retired, player.nextFrame == 4_092,
+                              exercise != .reentrantPause || callback.pauseAccepted == false,
                               untouched.allSatisfy({ $0 == -7 }),
-                              queue.revisionID == saved.revisionID, queue.snapshot == saved.snapshot else {
+                              queue.revision == saved.revision, queue.revisionID == saved.revisionID,
+                              queue.snapshot == saved.snapshot else {
                             throw Failure.receipt
                         }
                     } else {
@@ -306,6 +437,19 @@ enum PCMFiniteProof {
                           await counts.releases == 2 else { throw Failure.ownership }
                 }
                 try await cancelled.value
+                if exercise == .retireAgainAfterSplit || exercise == .retireAgainDuringAdoption {
+                    try await coordinator.waitUntilRetired(context: coordinator.contextID)
+                    guard coordinator.state == .empty, coordinator.lastReleaseFailure == nil,
+                          split == 4_093, crossing == [1, 126], naturalSelections == 1 else { throw Failure.ownership }
+                    // Prove capacity is available, then cancel synchronously so
+                    // the retry cannot resolve or release a third acquisition.
+                    coordinator.permitNewAttempt()
+                    coordinator.prepare(capture: boundary, using: resolver) { boundary }
+                    guard coordinator.state == .preparing else { throw Failure.ownership }
+                    coordinator.retireIncoming()
+                    try await coordinator.waitUntilRetired(context: coordinator.contextID)
+                    guard coordinator.state == .empty else { throw Failure.ownership }
+                }
             } else {
                 try block(5, held: true)
                 guard player.setPaused(false, controls: controls, queue: queue) else { throw Failure.render }
@@ -320,7 +464,7 @@ enum PCMFiniteProof {
                     let userSelection = queue.revisionID
                     var untouched: [Float] = [2, 3]
                     let stale = untouched.withUnsafeMutableBufferPointer {
-                        player.render(into: $0, frames: 1, controls: controls, queue: &queue)
+                        player.render(into: $0, frames: 1, controls: { controls }, queue: &queue)
                     }
                     guard stale == nil, untouched == [2, 3], player.retired, player.nextFrame == 4_092,
                           queue.current == b, queue.snapshot.position == 0,
@@ -400,6 +544,13 @@ enum PCMFiniteProof {
 #if canImport(AVFoundation)
 @MainActor @Suite("Managed AVFoundation decode through one finite manual PCM clock")
 struct PCMNativePairTests {
+    @Test func sameLengthReplacementIsRefusedBeforeIncomingPromotion() async throws {
+        let proof = try await PCMFiniteProof.rejectReplacedIncoming()
+        #expect(proof.preservedUserSelection && proof.naturalSelections == 0)
+        #expect(proof.frames == 0 && proof.split == nil && proof.crossed.isEmpty)
+        #expect(proof.resolutions == 2 && proof.releases == 2)
+    }
+
     @Test func exactSplitAndPause() async throws {
         let proof = try await PCMFiniteProof.run(skip: false)
         #expect(proof.frames == 8_202 && proof.samples == 16_404)

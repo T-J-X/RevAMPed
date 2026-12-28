@@ -73,6 +73,85 @@ internal static class MixChecks
             Require(library.Favourites.SequenceEqual([unrelated.Id]) && library.Queue.Entries.Length == 0);
         });
 
+        var north = Song(81, "North", genre: "Ambient") with { Title = "Signal" };
+        var south = Song(82, "South", genre: "Ambient") with { Title = "Signal" };
+        var echo = Song(83, "Echo", genre: "Ambient");
+        var signals = Registry(north, south, echo);
+        await check("mix.credit.song-menu-keeps-target-and-evidence-separate", () =>
+        {
+            var files = Verified(signals);
+            foreach (var source in new[] { north, south })
+            {
+                var page = new MixBatch(signals, null, files, Day, new Dictionary<string, ListeningEvidence>(),
+                    new(Song: source), default);
+                var pick = page.Selection.Items.Single(item => item.Track.Id == echo.Id);
+                string credit = $"“Signal” ({source.Artist})";
+                Require(page.Selection.Summary == $"Inspired by {credit}" && pick.Reason == $"Ambient, like {credit}");
+                Require(ReferenceEquals(pick.Evidence, source) && ReferenceEquals(pick.Track, echo));
+                string spoken = ListeningLabels.Row(pick.Track, 1, 2, pick.Reason);
+                Require(spoken.StartsWith($"{echo.Title}, Echo,") && spoken.EndsWith(pick.Reason));
+                Require(page.CanUse(signals, null, files, Day, [pick.Track], true) &&
+                    page.CanUse(signals, null, files, Day, [pick.Track], false) &&
+                    !page.CanUse(signals, null, files, Day, [source], true));
+                Require(signals.Queue.Enqueue([pick.Track.Id], Placement.Now).Current!.TrackID == echo.Id);
+                var sibling = page.Selection.Items.Single(item => item.Track.Title == source.Title);
+                var expected = source == north ? south : north;
+                Require(ReferenceEquals(sibling.Track, expected) && ReferenceEquals(sibling.Evidence, source) &&
+                    page.CanUse(signals, null, files, Day, [sibling.Track], true) &&
+                    signals.Queue.Enqueue([sibling.Track.Id], Placement.Now).Current!.TrackID == expected.Id);
+            }
+        });
+
+        await check("mix.credit.current-song-and-daily-reason", () =>
+        {
+            var current = signals with { Queue = new ListeningQueue().Enqueue([south.Id], Placement.Now) };
+            var daily = Get(current);
+            Require(daily.Summary == "Inspired by “Signal” (South)" && daily.Items.All(x => x.Evidence == south));
+            var personal = Get(signals.Favourite(north.Id));
+            Require(personal.Summary == "Based on your favourites" &&
+                personal.Items.Single(x => x.Track == echo).Reason == "Ambient, like “Signal” (North)");
+        });
+
+        await check("mix.credit.only-eligible-recordings-can-disambiguate", () =>
+        {
+            var request = new MixRequest(Song: north);
+            var saved = signals.Pin("Here", [north.Id, echo.Id]);
+            foreach (var mix in new[] { Get(signals, request, available: [north.Id, echo.Id]),
+                         Get(saved, request with { SavedOnly = true }),
+                         Get(Registry(north, south with { Artist = " north " }, echo), request) })
+            {
+                Require(mix.Summary == "Inspired by “Signal”");
+                Require(mix.Items.Single(x => x.Track == echo).Reason == "Ambient, like “Signal”");
+            }
+        });
+
+        await check("mix.credit.no-unsafe-or-placeholder-artist", () =>
+        {
+            var third = Song(84, "West") with { Title = "Signal" };
+            foreach (string? name in new string?[] { null, " ", "Unknown artist", "unknown", "/private/example",
+                         @"C:\private\example", "https://example.invalid/synthetic", "two\nlines" })
+            {
+                var source = north with { Artist = name };
+                var mix = Get(Registry(source, south, third, echo), new(Song: source));
+                Require(mix.Summary == "Inspired by “Signal”" &&
+                    mix.Items.Single(x => x.Track == echo).Reason == "Ambient, like “Signal”");
+            }
+        });
+
+        await check("mix.credit.order-and-known-title-stay-stable", () =>
+        {
+            var request = new MixRequest(Song: north);
+            var first = Get(signals, request);
+            var reordered = Get(Registry(echo, south, north), request);
+            var distinct = Get(Registry(north, south with { Title = "Another song" }, echo), request);
+            Require(first.Summary == reordered.Summary && first.Items.SequenceEqual(reordered.Items));
+            Require(IDs(first).SequenceEqual(IDs(distinct)) && distinct.Summary == "Inspired by “Signal”");
+            var credited = north with { Title = "Signal by North" };
+            var known = Get(Registry(credited, south with { Title = credited.Title }, echo), new(Song: credited));
+            Require(known.Summary == "Inspired by “Signal by North”" &&
+                known.Items.Single(x => x.Track == echo).Reason == "Ambient, like “Signal by North”");
+        });
+
         await check("mix.song.stale-foreign-and-unavailable-anchor", () =>
         {
             foreach (var other in new[] { seed with { Title = "Old" }, seed with { Bytes = 99 }, Song(21), seed with { Digest = genre.Id } })

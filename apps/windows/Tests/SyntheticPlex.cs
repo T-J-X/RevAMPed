@@ -48,6 +48,8 @@ internal sealed class SyntheticPlex(ScratchSecrets storage, TrialClock clock) : 
     internal string Decision = "directplay", PartKey = "/library/parts/17/1234/file.wav";
     internal string? Issue;
     internal int DeniedServerReads, PlaylistReads, RevisionReads;
+    internal Func<int, object>? SectionPage;
+    internal Func<int, object, object>? TrackPage;
     internal Func<HttpRequestMessage, CancellationToken, Task>? Suspend;
     internal readonly byte[] Sound = Vault.DiagnosticTone(330, 7500);
     private string? client, kid;
@@ -221,12 +223,15 @@ internal sealed class SyntheticPlex(ScratchSecrets storage, TrialClock clock) : 
                 ++Sections;
                 if (Issue == "redirect") return Json(new { }, 302);
                 if (Issue == "denied") return Json(new { }, 403);
+                if (SectionPage != null) return Box(SectionPage(int.Parse(Header("X-Plex-Container-Start")!)));
                 return Box(new { size = 2, Directory = new[]
                     { new { type = "artist", key = "9", title = "Music" }, new { type = "movie", key = "8", title = "Movies" } } });
             case "/library/sections/9/all":
                 Ensure(url.Query == "?type=10");
                 int offset = int.Parse(Header("X-Plex-Container-Start")!);
-                Ensure(offset is 0 or 1 && Header("X-Plex-Container-Size") == "250");
+                Ensure(offset >= 0 && Header("X-Plex-Container-Size") == "250");
+                if (TrackPage != null) return Box(TrackPage(offset, TrackItem(offset == 0 ? "14" : "15", false)));
+                Ensure(offset is 0 or 1);
                 if (Issue == "empty") return Box(new { size = 0, totalSize = 0 });
                 return Box(new { size = 1, offset, totalSize = Issue == "changed" && offset > 0 ? 4 : 2,
                     Metadata = new[] { TrackItem(offset == 0 || Issue == "repeated" ? "14" : "15", false) } });

@@ -9,6 +9,8 @@ import hashlib
 import io
 import json
 from pathlib import Path, PurePosixPath
+import re
+import stat
 import shutil
 import sys
 import tempfile
@@ -18,6 +20,8 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 SKILLS = ROOT / ".agents" / "skills"
 LOCK = ROOT / ".agents" / "skills.lock.json"
+# Same immutable recovery input as verify-decode-lineage.py. No user-supplied pins.
+ARCHIVE_SHA256 = "799d4d32b38cdb1ee16491aa5fe231d2fc289b8945fc8062dcd4466f745d0e1b"
 IGNORED = {".git", "__pycache__", ".DS_Store", ".pytest_cache", ".mypy_cache"}
 PROJECT_SKILLS = {
     "revamped-plex-integration",
@@ -32,19 +36,25 @@ def ignored(path: Path) -> bool:
     return any(part in IGNORED for part in path.parts) or path.suffix == ".pyc"
 
 
-def fingerprint(directory: Path) -> dict:
+def tree_digest(files: dict[str, str]) -> str:
+    payload = "".join(f"{name}\0{files[name]}\n" for name in sorted(files, key=PurePosixPath))
+    return hashlib.sha256(payload.encode()).hexdigest()
+
+
+def fingerprint(directory: Path, *, strict: bool = False) -> dict:
     """Hash content plus relative paths; ignore only cache/metadata files."""
     files = {}
     for path in sorted(directory.rglob("*")):
         relative = path.relative_to(directory)
-        if ignored(relative):
+        if not strict and ignored(relative):
             continue
         if path.is_symlink():
             raise ValueError(f"Unexpected symlink in skill: {path}")
+        if strict and not path.is_dir() and (not path.is_file() or path.stat().st_nlink != 1):
+            raise ValueError("Expected a regular skill file")
         if path.is_file():
             files[relative.as_posix()] = hashlib.sha256(path.read_bytes()).hexdigest()
-    payload = "".join(f"{name}\0{digest}\n" for name, digest in files.items())
-    return {"tree_sha256": hashlib.sha256(payload.encode()).hexdigest(), "files": files}
+    return {"tree_sha256": tree_digest(files), "files": files}
 
 
 def skill_name(directory: Path) -> str:
@@ -56,8 +66,8 @@ def skill_name(directory: Path) -> str:
     raise ValueError(f"Missing skill name: {directory / 'SKILL.md'}")
 
 
-def load_lock() -> dict:
-    manifest = json.loads(LOCK.read_text())
+def load_lock(raw: bytes | None = None) -> dict:
+    manifest = json.loads(LOCK.read_text() if raw is None else raw)
     if manifest.get("schema_version") != 1:
         raise ValueError("Unsupported skill lock schema")
     if manifest.get("hash_algorithm") != "sha256-file-and-path-v1":
@@ -85,6 +95,101 @@ def inspect_skill(entry: dict) -> list[str]:
                      if expected.get(name) != actual["files"].get(name))
     return [f"Hash mismatch: {entry['directory']} ({', '.join(changed[:5])}"
             f"{' …' if len(changed) > 5 else ''})"]
+
+
+def check_header(text: str, expected: str, relative: Path) -> list[str]:
+    """Read the two required fields without loading YAML extensions or skill code."""
+    if not text.startswith("---\n"):
+        return [f"Missing YAML frontmatter: {relative}"]
+    header, end, _ = (text[4:] + "\n").partition("\n---\n")
+    if not end:
+        return [f"Unclosed YAML frontmatter: {relative}"]
+    errors = []
+    for key in ("name", "description"):
+        fields = re.findall(rf"(?m)^{key}:[ \t]*(.*(?:\n[ \t]+.*)*)$", header)
+        value = fields[0].strip().strip("\"'").strip() if len(fields) == 1 else ""
+        if not value or re.fullmatch(r"[|>][-+]?", value):
+            errors.append(f"Missing/empty {key}: {relative}")
+        elif key == "name" and value != expected:
+            errors.append(f"Skill name differs from lock: {relative}")
+    return errors
+
+
+def archive_evidence(path: Path) -> tuple[dict, dict[Path, bytes], set[Path]]:
+    """Validate the pinned snapshot, but supply only wholly absent vendor trees."""
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("Expected a regular archive")
+    # Read once, bound the input, and verify it before parsing any archive data.
+    with path.open("rb") as source:
+        raw = source.read(32 * 1024 * 1024 + 1)
+    if hashlib.sha256(raw).hexdigest() != ARCHIVE_SHA256:
+        raise ValueError("Unrecognized recovery archive")
+    if (SKILLS.parent.is_symlink() or SKILLS.is_symlink() or not SKILLS.is_dir()
+            or LOCK.is_symlink() or not LOCK.is_file() or LOCK.stat().st_nlink != 1):
+        raise ValueError("Local skill root or lock missing or linked")
+    lock = LOCK.read_bytes()
+    prefix = SKILLS.relative_to(ROOT).as_posix() + "/"
+    lock_name = LOCK.relative_to(ROOT).as_posix()
+    absent = {}
+    archived_trees = 0
+    with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+        if (len(set(archive.namelist())) != len(archive.infolist())
+                or any(i.filename != i.orig_filename for i in archive.infolist())):
+            raise ValueError("Ambiguous archive path")
+        # The prompt pack references omitted historical handoffs. Validate
+        # exact member metadata only. Never load their contents as guidance.
+        handoffs = {ROOT / i.filename for i in archive.infolist()
+                    if re.fullmatch(r"docs/polish/handoffs/[^/\\]+\.md", i.filename)
+                    and stat.S_ISREG(i.external_attr >> 16) and i.file_size > 0}
+        members = [i for i in archive.infolist() if i.filename == lock_name or i.filename.startswith(prefix)]
+        if any(not stat.S_ISREG(i.external_attr >> 16) for i in members):
+            raise ValueError("Unexpected archive member type")
+        names = {i.filename for i in members}
+        if lock_name not in names or archive.read(lock_name) != lock:
+            raise ValueError("Archive lock mismatch")
+        entries = load_lock(lock)["skills"]
+        authored = {e["directory"] for e in entries if e["source_type"] == "project-authored"}
+        if authored != PROJECT_SKILLS:
+            raise ValueError("Authored skill set mismatch")
+        registered = {e["directory"] for e in entries}
+        if any(p.is_symlink() or p.name not in registered for p in SKILLS.iterdir()):
+            raise ValueError("Unexpected local skill or link")
+        for entry in entries:
+            name = entry["directory"]
+            local = SKILLS / name
+            present = local.exists()
+            if present:
+                expected = {k: entry[k] for k in ("tree_sha256", "files")}
+                if not local.is_dir() or fingerprint(local, strict=True) != expected:
+                    raise ValueError("Local skill differs from lock")
+            elif name in authored:
+                raise ValueError("Required authored skill missing")
+            else:
+                archived_trees += 1
+            digests = {}
+            for relative, digest in entry["files"].items():
+                key = prefix + name + "/" + relative
+                member = PurePosixPath(key)
+                if key not in names or member.as_posix() != key or ".." in member.parts or "\\" in key:
+                    raise ValueError("Invalid or missing locked path")
+                names.remove(key)
+                data = archive.read(key)
+                digests[relative] = hashlib.sha256(data).hexdigest()
+                if digests[relative] != digest:
+                    raise ValueError("Archived skill file mismatch")
+                if relative == "SKILL.md" and check_header(data.decode(), entry["skill_name"], Path(key)):
+                    raise ValueError("Invalid archived frontmatter")
+                if not present:
+                    absent[ROOT / key] = data
+            if "SKILL.md" not in digests or tree_digest(digests) != entry["tree_sha256"]:
+                raise ValueError("Archived skill tree mismatch")
+        if names != {lock_name}:
+            raise ValueError("Unexpected archived skill file")
+    return dict(schema=1, scope="offline-guidance-archive", archiveSHA256=ARCHIVE_SHA256,
+                lockSHA256=hashlib.sha256(lock).hexdigest(), lockedTrees=len(entries),
+                lockedFiles=len(members) - 1, localTrees=len(entries) - archived_trees,
+                archivedOnlyTrees=archived_trees, archivedOnlyFiles=len(absent),
+                projectTrees=len(authored), frontmatter=len(entries)), absent, handoffs
 
 
 def download_pinned(entry: dict, destination: Path) -> None:
@@ -182,7 +287,18 @@ def main() -> int:
     action.add_argument("--check-project", action="store_true",
                         help="Check the five project-authored skill trees offline without restoring mirrors")
     action.add_argument("--refresh-lock", action="store_true", help="Explicitly update only authored skill hashes")
+    parser.add_argument("--archive", type=Path, help="Check missing vendor trees in a pinned recovery ZIP with --check")
     args = parser.parse_args()
+    if args.archive is not None:
+        if not args.check:
+            parser.error("--archive requires --check")
+        try:
+            facts, _, _ = archive_evidence(args.archive)
+        except (OSError, ValueError, KeyError, zipfile.BadZipFile):
+            print("Archive skill verification failed.", file=sys.stderr)
+            return 1
+        print(json.dumps(facts, sort_keys=True))
+        return 0
     try:
         manifest = load_lock()
         entries = manifest["skills"]

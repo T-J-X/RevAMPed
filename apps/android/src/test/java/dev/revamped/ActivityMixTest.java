@@ -110,7 +110,9 @@ public class ActivityMixTest {
         ui.app.unpin(library.pins.keySet().iterator().next()); ui.settle();
         see("Mix unavailable"); absent("First light");
         assertTrue(ui.app.vault.playback(library.current(),null).exists());
-        ui.tap("Play"); ui.settle();
+        assertFalse(see("Play").isEnabled());
+        assertFalse(see("Play").performClick());
+        ui.app.player.play(); ui.settle();  // A direct retry must still refuse the temporary copy.
         assertFalse(ui.app.player.wanted); assertTrue(ui.app.player.failure.startsWith("Saved copy unavailable"));
         receipt("song-mix-saved",new JSONObject().put("picks",library.queue.entries.size())
                 .put("recreated",true).put("boundAfterReload",true).put("temporaryCopyRejected",true));

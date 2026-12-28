@@ -17,7 +17,10 @@ private func require<T>(_ value: T?, _ message: String) throws -> T {
 private struct FictionalInspector: LocalMusicInspecting {
     func inspect(_ url: URL, control: ManagedOriginalControl) async throws -> LocalMusicInspectionResult {
         try control.check()
-        return .init(metadata: .init(title: url.lastPathComponent, artist: "Fixture Artist", album: "Fixture Album"),
+        // Two distinct originals deliberately share the same display title.
+        let marker = try Data(contentsOf: url).first
+        guard marker == 11 || marker == 23 else { throw CheckFailure(message: "Unknown fixture marker") }
+        return .init(metadata: .init(title: "Signal", artist: marker == 11 ? "North" : "South", album: "Spring"),
                      sourceFormat: .init(codec: "mock-inspector", sampleRate: 44_100, channels: 1),
                      decoder: .init(decodedFrames: 32, sampleRate: 44_100, channels: 1),
                      duration: 1, artwork: nil, lyrics: nil)
@@ -85,6 +88,7 @@ private struct DeviceCollectionChecks {
             throw CheckFailure(message: "Explicit pure-fixture execution flag required")
         }
         try await crudAndReopen()
+        try await repeatedCredits()
         try await writerFailures()
         try await selectionAdmission()
         try await readABA()
@@ -94,7 +98,7 @@ private struct DeviceCollectionChecks {
         try await unavailableAndCancellation()
         try await cancelledReadPublication(fails: false)
         try await cancelledReadPublication(fails: true)
-        print("PASS 10 actual device adapter fixtures; mock inspector/temp store; no native decode/output/UI/network")
+        print("PASS 11 device adapter fixtures with a fictional inspector and a temporary store")
     }
 
     static func crudAndReopen() async throws {
@@ -127,6 +131,34 @@ private struct DeviceCollectionChecks {
         try check(await f.store.localMusicQueue(in: f.library) == queue, "Curation must not change queue")
         try check(await f.store.localMusic(in: f.library) == f.records.sorted { $0.addedAt > $1.addedAt }, "Curation must not remove originals")
         print("PASS canonical duplicates/CRUD/undo/reopen/queue isolation")
+    }
+
+    static func repeatedCredits() async throws {
+        let f = try await Fixture.make(); defer { f.clean() }
+        let model = DeviceCollectionModel(store: f.store)
+        await model.activate(library: f.library, records: f.records)
+        let session = model.librarySessionID
+        let draft = [f.tracks[0], f.tracks[1], f.tracks[0]].map { QueueEntry(track: $0) }
+        let playlist = try require(await model.createFromQueue(draft.map(\.track), title: "Same title",
+            expectedSessionID: session), "Create same-title playlist")
+        let ids = playlist.entries.map(\.id)
+        let expected = ["Signal, North, Spring", "Signal, South, Spring", "Signal, North, Spring"]
+        try check(draft.map { SongCredit($0.track, untitled: "No title").spokenName } == expected, "Draft credits")
+        try check(Set(ids).count == 3, "Independent rows")
+        try check(await model.move([ids[2]], in: playlist.id, after: nil, expectedSessionID: session), "Move second copy first")
+        let changed = try require(await model.snapshot(playlist.id, expectedSessionID: session), "Reordered playlist")
+        try check(changed.entries.map(\.id) == [ids[2], ids[0], ids[1]], "Reorder by occurrence")
+        try check(await model.remove([ids[0]], from: playlist.id, expectedSessionID: session), "Remove original first copy")
+        let reopened = try LibraryStore(root: f.root)
+        let second = DeviceCollectionModel(store: reopened)
+        await second.activate(library: f.library, records: f.records)
+        let saved = try require(await second.snapshot(playlist.id, expectedSessionID: second.librarySessionID), "Reopen")
+        try check(saved.entries.map(\.id) == [ids[2], ids[1]], "Persisted identity")
+        let labels = saved.entries.enumerated().map { offset, entry in
+            (offset + 1, SongCredit(entry.record.track, untitled: "No title").spokenName)
+        }
+        try check(labels.map(\.0) == [1, 2] && labels.map(\.1) == [expected[2], expected[1]], "Updated positions and credits")
+        print("PASS same-title credits and exact occurrence order after reopening")
     }
 
     static func writerFailures() async throws {

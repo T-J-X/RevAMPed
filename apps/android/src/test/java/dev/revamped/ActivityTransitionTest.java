@@ -145,6 +145,29 @@ public class ActivityTransitionTest {
         assertEquals(2, library.queue.entries.size());
     }
 
+    @Test public void liveSeekRetiresThePendingBoundaryAndItsDecoder() throws Exception {
+        album();
+        MediaPlayer head = current, linked = next;
+        Library.Entry selected = library.queue.current();
+        shadowOf(head).invokeCompletionListener();
+        assertSame(selected, library.queue.current());
+        shadowOf(head).setSeekDelay(-1);
+        player.seek(2100);
+        shadowOf(Looper.getMainLooper()).idleFor(450, TimeUnit.MILLISECONDS);
+        assertEquals(END, shadowOf(linked).getState());
+        assertSame(selected, library.queue.current());
+        assertFalse(player.playing);
+        assertFalse(player.linkedNext());
+        assertEquals(2100, player.position());
+        shadowOf(head).invokeSeekCompleteListener();
+        prepared();
+        assertTrue(player.playing);
+        assertTrue(player.linkedNext());
+        assertSame(head, current);
+        assertNotSame(linked, next);
+        assertSame(selected, library.queue.current());
+    }
+
     @Test public void seekAndRouteLossRetirePreparedPlayersAndPreventLateAdvance() throws Exception {
         album();
         MediaPlayer stale = next;

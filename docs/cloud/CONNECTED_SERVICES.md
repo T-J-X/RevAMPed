@@ -10,6 +10,8 @@
 
 Show **Disconnected**, **Connecting** with Cancel, **Choose profile**, **Connected**, **Reconnect** or a specific recoverable error. Distinguish a temporarily unavailable server, revoked account, denied library and genuinely empty library. Never wipe a collection or repeatedly launch a browser after a failed read. Expose status in text to assistive technology and return focus to the initiating control after cancellation.
 
+On iPhone and iPad, a selected library with no loaded songs offers a refresh and a route back to Connected Services. When saved copies exist, lead with **Open Downloads** in the current window. During restoration or profile unlock, let that request finish first. If the system declines to open Plex, **Try again** reuses the current ticket or **Cancel sign-in** ends it. Opening a browser cannot verify a user. Ignore late callbacks from another visit, window or ticket. Test this with two windows, a browser refusal and a return from the background.
+
 ## Native clients and service plans
 
 | Surface | Personal files and Plex | Optional Apple Music |

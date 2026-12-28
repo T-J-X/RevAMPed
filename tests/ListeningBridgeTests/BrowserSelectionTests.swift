@@ -20,6 +20,8 @@ import PlaybackKit
     var duringBrowse: (() -> Void)?
     var duringRestore: (() -> Void)?
     var duringPlay: (() -> Void)?
+    var beforeDownload: (@MainActor () async throws -> Void)?
+    var commands = MusicIntentCommandFence()
     let bridge = IntegrationBridge()
     let navigation = MusicNavigation()
 
@@ -41,10 +43,14 @@ import PlaybackKit
                 calls.append("device:" + id)
             },
             presentationID: { [unowned self] in presentation },
-            devicePlaylistSessionID: { [unowned self] in playlistSession }
+            devicePlaylistSessionID: { [unowned self] in playlistSession },
+            commandRevision: { [unowned self] in commands.revision }
         )
         if offlineCallback {
-            configuration.playDownloadedTrack = { [unowned self] id in calls.append("downloaded:" + id) }
+            configuration.playDownloadedTrack = { [unowned self] id in
+                try await beforeDownload?()
+                calls.append("downloaded:" + id)
+            }
         }
         if playlistCallback {
             configuration.playDevicePlaylist = { [unowned self] id, scope, session in
@@ -209,6 +215,109 @@ import PlaybackKit
         fixture.duringPlay = { [unowned fixture] in fixture.presentation = UUID() }
         await #expect(throws: IntegrationError.self) { try await fixture.bridge.playTrack(id: "local-key", in: scope) }
         #expect(fixture.calls == ["automatic:local-key"])
+    }
+
+    @Test(arguments: ["library", "offline", "playlist", "device-song", "device-list"])
+    func sameKeyWithChangedPresentationDuringPreparationRequiresANewTap(_ source: String) async throws {
+        let f = BrowserFixture()
+        f.device = source.hasPrefix("device-")
+        f.install(bounded: true)
+        let page = try #require(f.bridge.browse(limit: 8))
+        let choice: CarPlayNavigation.Choice
+        switch source {
+        case "offline": choice = .song(try #require(page.rows.offline.first), .offline)
+        case "playlist", "device-list": choice = .playlist(try #require(page.rows.playlists.first))
+        default: choice = .song(try #require(page.rows.tracks.first), .library)
+        }
+        let tap = f.bridge.captureSelection(choice, in: page.scope)
+        f.duringRestore = { [unowned f] in
+            f.online = [.init(id: "local-key", title: "New title", artist: "Studio")]
+            f.offline = [.init(id: "local-key", title: "Study", artist: "New artist")]
+            f.collections = [.init(id: "playlist", title: "Playlist", trackCount: 7)]
+        }
+        await #expect(throws: IntegrationError.self) { try await f.bridge.playSelection(tap) }
+        #expect(f.calls.isEmpty && f.bridge.browseScope == page.scope)
+    }
+
+    @Test func idOnlySelectionsKeepTheirIssuedRowsAndAcceptIdenticalRefreshes() async throws {
+        let f = BrowserFixture()
+        f.install(bounded: true)
+        let issued = try #require(f.bridge.browse(limit: 1))
+        let track = try #require(issued.rows.offline.first)
+        let list = try #require(issued.rows.playlists.first)
+        f.offline = [.init(id: track.id, title: "Replacement", artist: track.artist)]
+        f.collections = [.init(id: list.id, title: "Replacement", trackCount: list.trackCount)]
+        await #expect(throws: IntegrationError.self) {
+            try await f.bridge.playTrack(id: track.id, offlineOnly: true, in: issued.scope)
+        }
+        await #expect(throws: IntegrationError.self) {
+            try await f.bridge.playPlaylist(id: list.id, in: issued.scope)
+        }
+        #expect(f.calls.isEmpty)
+
+        let live = try #require(f.bridge.browseScope)
+        f.duringRestore = { [unowned f] in f.offline = [track]; f.collections = [list] }
+        await #expect(throws: IntegrationError.self) {
+            try await f.bridge.playTrack(id: track.id, from: .offline, in: live)
+        }
+        #expect(f.calls.isEmpty)
+        try await f.bridge.playTrack(id: track.id, from: .offline, in: issued.scope)
+        try await f.bridge.playPlaylist(id: list.id, in: issued.scope)
+        #expect(f.calls == ["downloaded:local-key", "list:playlist"])
+    }
+
+    @Test func replacingAnOfflineOriginalUnderUnchangedMetadataRequiresANewChoice() async throws {
+        let f = BrowserFixture()
+        let original = UUID(), replacement = UUID()
+        f.offline[0].offlineArtifactID = original
+        f.install(bounded: true)
+        let page = try #require(f.bridge.browse(limit: 1))
+        let row = try #require(page.rows.offline.first)
+        let pending = f.bridge.captureSelection(.song(row, .offline), in: page.scope)
+        f.duringRestore = { [unowned f] in f.offline[0].offlineArtifactID = replacement }
+        await #expect(throws: IntegrationError.self) { try await f.bridge.playSelection(pending) }
+        #expect(f.calls.isEmpty && f.offline[0].id == row.id)
+        let fresh = try #require(f.bridge.browse(limit: 1))
+        let same = try #require(fresh.rows.offline.first)
+        try await f.bridge.playSelection(f.bridge.captureSelection(.song(same, .offline), in: fresh.scope))
+        #expect(f.calls == ["downloaded:local-key"])
+    }
+
+    @Test(.timeLimit(.minutes(1))) func cancellingTheEarlierCarTapDoesNotCancelItsReplacement() async throws {
+        let f = BrowserFixture()
+        let next = IntegrationTrack(id: "second", title: "Second", artist: "Fixture")
+        f.offline.append(next)
+        f.install(bounded: true)
+        let page = try #require(f.bridge.browse(limit: 2))
+        let context = MusicCommandContext(contextID: f.presentation, profileGeneration: UUID(),
+            accountID: nil, authorizationAccountID: nil, deviceLibraryID: nil, devicePlaylistSessionID: UUID(),
+            collectionSessionID: UUID(), systemPlaybackSessionID: UUID())
+        let (started, signal) = AsyncStream<Void>.makeStream()
+        let (held, release) = AsyncStream<Void>.makeStream()
+        defer { release.finish() }
+        f.beforeDownload = { [unowned f] in
+            let claim = f.commands.admit(.namedTrack("first"), context: context, snapshot: .init(),
+                                         queueRevisionID: UUID(), isShuffled: false, eligible: true)
+            let first = try #require(claim)
+            signal.yield()
+            for await _ in held { break }
+            // The older task's cancellation cleanup can run after the next
+            // tap captured its stamp, before the new selection gets a turn.
+            f.commands.retire(ifCurrent: first)
+            try Task.checkCancellation()
+        }
+        let tap = f.bridge.captureSelection(.song(f.offline[0], .offline), in: page.scope)
+        let first = Task { @MainActor in
+            defer { signal.finish() }
+            try await f.bridge.playSelection(tap)
+        }
+        for await _ in started { break }
+        let replacement = f.bridge.captureSelection(.song(next, .offline), in: page.scope)
+        first.cancel()
+        await #expect(throws: CancellationError.self) { try await first.value }
+        f.beforeDownload = nil
+        try await f.bridge.playSelection(replacement)
+        #expect(f.calls == ["downloaded:second"])
     }
 
     @Test func removingPlaylistAndMissingDeviceAdapterAreSafe() async throws {

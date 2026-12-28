@@ -54,7 +54,9 @@ public partial class MainWindow
     {
         if (!catalog.TryGetValue(row.Track.Id, out var known) || !ReferenceEquals(known, row.Track)) return false;
         if (row.Suggestions is { } batch) return IsLiveMix(batch);
-        if (row.Results is not { } found) return location.Screen != Screen.Search;
+        if (row.Results is not { } found)
+            return location.Screen != Screen.Search && rows is { } table && row.Position > 0 &&
+                row.Position <= table.Items.Count && ReferenceEquals(table.Items[row.Position - 1], row);
         int position = row.ResultIndex - location.PageIndex * ResultPageSize;
         return IsCurrent(found) && rows is { } displayed && position >= 0 && position < displayed.Items.Count &&
             ReferenceEquals(displayed.Items[position], row);

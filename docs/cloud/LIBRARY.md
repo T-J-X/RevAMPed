@@ -10,6 +10,58 @@ Begin in Listen or import music without signing in. Settings → Connected Servi
 - In Settings, song labels show explicit content by default. Codec and quality are opt-in. A missing advisory stays unknown. Known source sample rate and bit depth are independent of the device output format. The labels also supply spoken text.
 - The app keeps user-authorized original files private. Listening history is optional, scoped and bounded. Never upload the catalog or a playback log. See the [service boundaries](CONNECTED_SERVICES.md).
 
+### Saved music during library selection
+
+On iPhone and iPad, a saved song used to stay visible after automatic selection even though tapping it opened recovery. The new server or library had invalidated the previous list of verified copies. The [app model](../../apps/ios/Composition/AppModel.swift) now checks the retained songs and saved playlists for each selection **before** requesting more data. If a request stalls or is cancelled, an available original stays playable. The same check covers an explicit selection and a retry. An unchanged, complete selection keeps its existing Store read.
+
+This preserves two separate decisions. Downloads checks that the selected recording and saved edition match. Playback still opens a newly verified Store lease. No remote request can stand in for a missing original. Changing profiles hides the old selection. If the Plex client reports that the current Home profile is locked, a cancelled request or an older library visit must still retire that profile. A reply for another profile, a different signed-in account or a device library has no authority over the new selection.
+
+The [Linux replay](../../tests/LinuxAdapters/QueueLifetime/Scenarios.swift) uses the production selection and Store reads with synthetic metadata. On a native device, run `savedAtUnlock` in the [Home fixture](../../apps/ios/Composition/Tests/HomeProfileLockChecks.swift.fixture), then stop discovery at each request. Tap the downloaded song, check its playlist and switch profiles. Confirm the correct recording, no online fallback and no late update to the next visit. Linux does not establish audible output or native interaction.
+
+### When a local read or save is interrupted
+
+Two windows can ask for saved playlists before the first read completes. If both leave, an empty placeholder still has no confirmed result. **Try again** checks the local songs and saved playlist captures. It does not request the server catalog. An old button is ignored after a new read or a profile change. A confirmed empty list stays empty through a cancelled refresh.
+
+A write can finish on disk without returning a success to the app. In that case the [Store](../../packages/LibraryStore/Sources/LibraryStore/DownloadsSnapshot.swift) cannot confirm the saved songs, jobs and playlists together. Close and reopen RevAMPed before using those listings. The app withdraws the affected choices while leaving the queue in place. Reopening reads the persisted result. A failed write that left the previous manifest intact remains retryable.
+
+On iPhone and iPad, interrupt a synthetic save before and after replacement. Repeat while opening Music, a playlist detail, Transfers and Settings. Check spoken feedback and Dynamic Type, dismiss the second window during a read, then return. After a lost acknowledgement, there should be no zero-storage claim, setup shortcut or endless loading indicator. Hold each catalog reply in turn. A profile lock still hides that person’s library.
+
+### Loading more music
+
+A short reply can be the first page of a larger Plex library. The [shared Swift reader](../../packages/PlexKit/Sources/PlexKit/TrackCatalogRefresh.swift) advances by confirmed rows. It checks offsets, totals, duplicate recordings, library scope and the current server authorization. When a track response gives no total, request another page to confirm the end. A server can still reorder or edit songs without changing identifiers or counts. These checks cannot detect every change without a reliable server revision.
+
+- On iPhone and iPad, Library and Search offer **Load more music** for the selected server. Search covers loaded songs. Changing the query or leaving Search cancels its pending request. A retry of a network failure asks for the same page. If the list or authorization changed, refresh from the start.
+- A refresh shows the confirmed prefix followed by remaining cached songs. The final page removes stale rows. A cancelled task that already saved a page still publishes that page to the same visit. Song and playlist results are saved separately. If the Store cannot confirm the write, reopen RevAMPed before retrying.
+- On Mac, the app keeps the prior catalog until a complete replacement is ready. Without a cache, each verified page becomes visible while the rest loads. Only a complete scan replaces the saved catalog.
+
+The [protocol fixtures](../../packages/PlexKit/Tests/PlexKitTests/ProtocolTests.swift) and [scan tests](../../packages/PlexKit/Tests/PlexKitTests/TrackCatalogRefreshTests.swift) use fictional records. The [phone replay](../../tests/LinuxAdapters/QueueLifetime/Scenarios.swift) injects cancellation and failures on either side of file replacement. For native review, compile [HomeProfileLockChecks](../../apps/ios/Composition/Tests/HomeProfileLockChecks.swift.fixture) as the fixture entry point and run `pageRetry`. Check VoiceOver focus and large text after retry in Search, Library and album detail. Repeat with a cold and warm Mac cache. Linux cannot verify the Apple views or actual server behavior.
+
+### Distinguishing songs with the same title
+
+The device playlist editor on iPhone and iPad shows artist and album where available. Review order by position, check unavailable originals before saving and move just one occurrence of a repeated song. The spoken actions include these credits. Missing credits stay blank. The display filter discards apparent paths, links and projected device identifiers without rewriting stored tags or changing playback identity.
+
+On device, test a playlist with the same title by two artists and a repeated first recording. Check the result with VoiceOver, large text and a narrow split view. Move the repeat, remove the first instance and reopen the saved order. A native view and real gestures still need Apple qualification.
+
+## Pausing during a seek
+
+On iPhone, iPad and Mac, pressing Play while a paused seek is still in progress waits for that seek to finish. This includes pressing Pause just after dragging the playhead. A second seek takes precedence. If the native player refuses the position, the app keeps the chosen time for retry and does not start at the old location. Changing the Mac output while positioning requires Play on the new route.
+
+The [portable controller checks](../../tests/LinuxAdapters/TransportOrdering/EndScenarios.swift) exercise pending and rejected seeks with a repeated song, Pause, Stop, Next, a second seek and route changes. On Apple, check the actual scrubber, keyboard or remote Play command and output separately. Test a large saved file and a synthetic slow source. Listen for any sound before the position is confirmed.
+
+### Scrubbing while playback continues
+
+A successful seek during playback keeps the same player running. If the current seek is interrupted, the Apple controller pauses and keeps the chosen time for Play to retry. An older rejection cannot cancel a later scrub.
+
+In the synthetic A, B, A queue, select the last A. Let the player reach 11 ms, scrub to 17 ms and repeat with a second target of 29 ms. Deliver the old end event and reject the current seek. A progress tick must leave the chosen target and occurrence intact. Play should resume at that target. Confirm the audible result on Apple hardware with the device controls as well as the app scrubber.
+
+## Reopening a finished song
+
+A song can finish after its last displayed time update. The [player](../../packages/PlaybackKit/Sources/PlaybackKit/PlaybackController.swift) records a fresh starting position only after accepting the end event for the selected occurrence. On the last song or when the sleep timer stops at the end of a track, the saved queue will replay that song from the beginning. Stopping partway keeps the current position. Scrubbing after the song finishes replaces the replay position with the point you chose.
+
+If the finished item is still attached, the player waits until the rewind or scrub succeeds before sending Play. A failed seek keeps the chosen position for a retry. The [end-of-track replays](../../tests/LinuxAdapters/TransportOrdering/EndScenarios.swift) check that a late update from the old end does not overwrite it.
+
+To check this with a disposable library, queue A, B, A. Finish the second A, remove it and use Undo. Verify the second A is selected and stays silent. Save and reopen the queue. Press Play and check that playback begins at zero. Repeat after a deliberate scrub, an early stop and a sleep timer. A late callback from the previous item must never change the selection or add a second history entry.
+
 ## Personal playlists on this device
 
 1. To import a DRM-free purchase, open the device library. Choose **Add Music** and select up to 256 files. The import journal keeps one outcome per selection. Exact duplicates can reuse the original without creating another recording. An oversized selection is rejected before a file is copied.
@@ -22,6 +74,24 @@ Begin in Listen or import music without signing in. Settings → Connected Servi
 Preparation reports the number of unique originals verified. A playlist with five entries for one original still plays all five occurrences. Cancellation, a changed playlist or an expired library invalidates the pending replacement. If a newer saved queue arrives, stale progress must not overwrite it. Review the changed queue before explicitly adopting it or replacing it. Recheck the saved revision when acting on that choice.
 
 The [shared presentation](../../apps/shared/PersonalPlaylists.swift) owns the editor visit and the ordered save operation. The [store](../../packages/LibraryStore/Sources/LibraryStore/ListeningCollections.swift) validates ownership and revisions. Both hosts use the original playback controller. A retained original is never substituted blindly when the server metadata changes.
+
+### Reimporting the same recording
+
+Replacing a removed device original with the same bytes updates the recording in its existing queue slots. The two copies of A in A, B, A may have different playback policies. Each keeps its own selection ID and policy. The saved position and selected occurrence survive closing and reopening the library. Device playback still requires a local original.
+
+### Opening the selected copy
+
+A device or downloaded song can change after selection. Both Apple resolvers keep the library’s verified byte count and digest through [descriptor open](BOUNDARY_REVIEW.md#checking-the-opened-original--c74). A same-size replacement fails preparation before it can deliver bytes. The app retains the queue. Restore or import the correct original before retrying. A stored digest alone never grants playback or download access.
+
+### Playing a saved playlist
+
+A saved copy can include unavailable songs. Play uses the available occurrences in saved order. Tapping the second copy of a song starts there. On Mac the same rule applies to a selection of rows, even in a sorted table. If the set of available songs, their order or their originals change after display, review the refreshed list and choose again. A verified download never grants access to a different account.
+
+The [Store](../../packages/LibraryStore/Sources/LibraryStore/LibraryStore.swift) checks membership and verifies the starting file before Play, Play Next or Add to Queue. Phone and Mac saved-playlist actions accept an identical reread. [CarPlay](CARPLAY.md#selection-and-failure-behaviour) also requires the current playlist read. On iPhone and iPad an explicit Downloads tap carries its original choice through deferred execution. A cancelled refresh settles without clearing a newer one.
+
+The [live queue](../../packages/PlaybackKit/Sources/PlaybackKit/QueuePolicy.swift) keeps those local file identities in memory only. Each open must still obtain its own verified lease. Replacing a file with another valid original of the same length and part fails the old choice. Undo restores the earlier choice. A cold restore has no session identity and remains paused. It checks the retained edition, length and file integrity again before playback.
+
+Use the [iOS command replay](../../tests/LinuxAdapters/QueueLifetime/Scenarios.swift) and [Mac open cases](../../apps/macos/Tests/PersonalIntegration/OriginalOpen.swift.fixture) with synthetic files. On device, repeat with two windows, cancel a refresh during removal, skip while the next original is being verified and try an offline launch with a protected profile. Confirm the old queue survives rejection and no stream request occurs.
 
 ## Storage review
 

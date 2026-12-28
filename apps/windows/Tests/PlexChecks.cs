@@ -22,6 +22,150 @@ internal static class PlexChecks
         throw new InvalidOperationException();
     }
 
+    private static async Task SectionPages(Func<string, Func<Task>, Task> test)
+    {
+        var music = new { type = "artist", key = "9", title = "Music", machineIdentifier = "studio" };
+        Task Refuse(string name, Func<int, object> page, int expectedPages = 1) =>
+            test("plex.section-pages." + name, async () =>
+            {
+                var gateway = new SyntheticPlex(new(), new()) { SectionPage = page };
+                using var session = gateway.Session();
+                await session.Authorize(true, gateway.OpenBrowser, default);
+                await session.Servers(default);
+                await Expect(PlexFault.Denied, () => session.Libraries("studio", default));
+                Require(gateway.Sections == expectedPages);
+                await Expect(PlexFault.Denied, () => session.OpenLibrary("9", default));
+                gateway.SectionPage = null;
+                Require((await session.Libraries("studio", default)).Single().ID == "9");
+                Require((await session.OpenLibrary("9", default)).Tracks.Length == 2 && gateway.Ranges == 0);
+            });
+
+        await test("plex.section-pages.matching-server", async () =>
+        {
+            var gateway = new SyntheticPlex(new(), new())
+            {
+                SectionPage = _ => new { machineIdentifier = "studio", size = 1, Directory = new[] { music } }
+            };
+            using var session = gateway.Session();
+            Require((await gateway.Load(session)).Tracks.Length == 2 && gateway.Sections == 1);
+        });
+        await test("plex.section-pages.empty-matching-server", async () =>
+        {
+            var gateway = new SyntheticPlex(new(), new())
+            {
+                SectionPage = _ => new { machineIdentifier = "studio", size = 0, totalSize = 0 }
+            };
+            using var session = gateway.Session();
+            await session.Authorize(true, gateway.OpenBrowser, default);
+            await session.Servers(default);
+            Require((await session.Libraries("studio", default)).Length == 0 && gateway.Sections == 1);
+        });
+        await Refuse("wrong-empty-server", _ => new { machineIdentifier = "other", size = 0, totalSize = 0 });
+        await Refuse("wrong-server", _ => new { machineIdentifier = "other", size = 1, Directory = new[] { music } });
+        await Refuse("wrong-row-server", _ => new { machineIdentifier = "studio", size = 1,
+            Directory = new[] { music with { machineIdentifier = "other" } } });
+        await Refuse("wrong-second-page", offset => offset == 0
+            ? new { offset, size = 1, totalSize = 2, Directory = new[] { music } }
+            : new { offset, size = 1, totalSize = 2,
+                Directory = new[] { new { type = "movie", key = "8", title = "Movies", machineIdentifier = "other" } } }, 2);
+    }
+
+    private static async Task TrackPages(Func<string, Func<Task>, Task> test)
+    {
+        static object Unmarked(object song) => new { size = 1, Metadata = new[] { song } };
+        static object Empty() => new { size = 0 };
+        Task Probe(string name, Func<int, object, object> page, int[] expectedStarts,
+            int count = 0, PlexFault? refusal = null) => test("plex.track-pages." + name, async () =>
+        {
+            var starts = new List<int>();
+            var gateway = new SyntheticPlex(new(), new())
+            {
+                TrackPage = (offset, song) => { starts.Add(offset); return page(offset, song); }
+            };
+            using var session = gateway.Session();
+            if (refusal is { } fault)
+            {
+                await Expect(fault, () => gateway.Load(session));
+                // No prefix was installed. Retry the same section without another sign-in.
+                gateway.TrackPage = null;
+                var retry = await session.OpenLibrary("9", default);
+                Require(retry.Tracks.Length == 2 && retry.Tracks.Select(t => t.Id).Distinct().Count() == 2);
+            }
+            else
+            {
+                var catalog = await gateway.Load(session);
+                Require(catalog.Tracks.Length == count && catalog.Tracks.All(t => t.Remote && t.Bytes == gateway.Sound.Length));
+                Require(catalog.Tracks.Select(t => t.Title).SequenceEqual(new[] { "Synthetic 14", "Synthetic 15" }.Take(count)));
+            }
+            Require(starts.SequenceEqual(expectedStarts) && gateway.Sections == 1 && gateway.Decisions == 0 && gateway.Ranges == 0);
+        });
+
+        await Probe("short-unmarked-proof", (start, song) => start == 0 ? Unmarked(song) : Empty(), [0, 1], 1);
+        await Probe("short-then-offset", (start, song) => start switch
+        {
+            0 => Unmarked(song),
+            1 => new { offset = 1, size = 1, Metadata = new[] { song } },
+            _ => Empty()
+        }, [0, 1, 2], 2);
+        await Probe("late-total", (start, song) => start == 0 ? Unmarked(song)
+            : new { offset = 1, size = 1, totalSize = 2, Metadata = new[] { song } }, [0, 1], 2);
+        await Probe("late-empty-total-with-offset", (start, song) => start == 0 ? Unmarked(song)
+            : new { offset = 1, size = 0, totalSize = 1 }, [0, 1], 1);
+        await Probe("late-empty-total-without-offset", (start, song) => start == 0 ? Unmarked(song)
+            : new { size = 0, totalSize = 1 }, [0, 1], refusal: PlexFault.CatalogueChanged);
+        await Probe("late-nonempty-total-without-offset", (start, song) => start == 0 ? Unmarked(song)
+            : new { size = 1, totalSize = 2, Metadata = new[] { song } }, [0, 1], refusal: PlexFault.CatalogueChanged);
+        await Probe("empty-selected-section", (_, _) => new { librarySectionID = 9, size = 0, totalSize = 0 }, [0]);
+        await Probe("empty-wrong-section", (_, _) => new { librarySectionID = 12, size = 0, totalSize = 0 },
+            [0], refusal: PlexFault.Denied);
+        await Probe("empty-wrong-machine", (_, _) => new { machineIdentifier = "other", size = 0 },
+            [0], refusal: PlexFault.Denied);
+        await Probe("terminal-wrong-section", (start, song) => start == 0 ? Unmarked(song)
+            : new { size = 0, librarySectionID = 12 }, [0, 1], refusal: PlexFault.Denied);
+        await Probe("unmarked-nonempty-continuation", (_, song) => Unmarked(song),
+            [0, 1], refusal: PlexFault.CatalogueChanged);
+        await Probe("offset-mismatch", (start, song) => start == 0 ? Unmarked(song)
+            : new { offset = 2, size = 1, Metadata = new[] { song } }, [0, 1], refusal: PlexFault.CatalogueChanged);
+        await Probe("empty-offset-mismatch", (start, song) => start == 0 ? Unmarked(song)
+            : new { offset = 0, size = 0 }, [0, 1], refusal: PlexFault.CatalogueChanged);
+        await Probe("overlapping-continuation", (start, song) => start == 0 ? Unmarked(song)
+            : new { offset = 1, size = 1, Metadata = new[] { new { ratingKey = 14, type = "track" } } },
+            [0, 1], refusal: PlexFault.CatalogueChanged);
+        await Probe("known-total-requires-proof", (start, song) => start == 0
+            ? new { totalSize = 2, size = 1, Metadata = new[] { song } } : Empty(),
+            [0, 1], refusal: PlexFault.CatalogueChanged);
+        await Probe("total-disappears", (start, song) => start == 0
+            ? new { totalSize = 2, size = 1, Metadata = new[] { song } }
+            : new { offset = 1, size = 1, Metadata = new[] { song } }, [0, 1], refusal: PlexFault.CatalogueChanged);
+        await Probe("declared-limit", (_, song) => new { totalSize = 100001, size = 1, Metadata = new[] { song } },
+            [0], refusal: PlexFault.CatalogueChanged);
+        await Probe("overfull", (_, _) => new { offset = 0, totalSize = 251, size = 251,
+            Metadata = Enumerable.Range(1, 251).Select(id => new { ratingKey = id, type = "track" }) },
+            [0], refusal: PlexFault.CatalogueChanged);
+        await Probe("request-limit", (offset, _) => new { offset, size = 1,
+            Metadata = new[] { new { ratingKey = offset + 1, type = "track" } } },
+            Enumerable.Range(0, 401).ToArray(), refusal: PlexFault.CatalogueChanged);
+        await test("plex.track-pages.cancel-terminal-proof", async () =>
+        {
+            var gateway = new SyntheticPlex(new(), new());
+            using var session = gateway.Session();
+            await session.Authorize(true, gateway.OpenBrowser, default);
+            await session.Servers(default);
+            await session.Libraries("studio", default);
+            using var cancel = new CancellationTokenSource();
+            gateway.TrackPage = (start, song) =>
+            {
+                if (start == 0) return Unmarked(song);
+                Require(start == 1);
+                cancel.Cancel();
+                return Empty();
+            };
+            await Cancelled(() => session.OpenLibrary("9", cancel.Token));
+            gateway.TrackPage = null;
+            Require((await session.OpenLibrary("9", default)).Tracks.Length == 2 && gateway.Ranges == 0);
+        });
+    }
+
     internal static async Task Run(Func<string, Func<Task>, Task> test)
     {
         var ct = CancellationToken.None;
@@ -156,6 +300,9 @@ internal static class PlexChecks
                 Require(gateway.Decisions == 0 && gateway.Ranges == 0);
                 if (fault == PlexFault.Account) Require(session.Lifetime.IsCancellationRequested);
             });
+
+        await SectionPages(test);
+        await TrackPages(test);
 
         await test("plex.empty-library-and-invalid-art", async () =>
         {

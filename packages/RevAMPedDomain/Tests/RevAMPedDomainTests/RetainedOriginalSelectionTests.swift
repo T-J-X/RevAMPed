@@ -31,6 +31,33 @@ struct RetainedOriginalSelectionTests {
         #expect(MusicSearchLibrary.downloadedIDs(in: [changed], retained: [measured], account: id.account).isEmpty)
     }
 
+    @Test func discoveryAllowsOnlyTheMeasuredLengthToVary() throws {
+        let listed = track(size: nil)
+        let measured = try #require(listed.retainedEdition(bytes: 512))
+        #expect(listed.matchesDiscoverySeed(listed, retained: nil))
+        #expect(listed.matchesDiscoverySeed(measured, retained: measured))
+        #expect(measured.matchesDiscoverySeed(listed, retained: measured))
+        #expect(!listed.matchesDiscoverySeed(measured, retained: nil))
+        #expect(!listed.matchesDiscoverySeed(measured, retained: listed))
+        #expect(!listed.matchesDiscoverySeed(measured, retained: track(size: 513)))
+        #expect(!listed.matchesDiscoverySeed(measured, retained: track(path: path.lowercased())))
+        #expect(!listed.matchesDiscoverySeed(measured, retained: track(part: "2")))
+        let other = MediaID(account: "other", server: id.server, library: id.library, key: id.key)
+        #expect(!listed.matchesDiscoverySeed(measured, retained: track(id: other)))
+        var missing = listed
+        missing.parts = []
+        var renamed = missing
+        renamed.title = "Changed"
+        #expect(!missing.matchesDiscoverySeed(renamed, retained: measured))
+        #expect(!missing.matchesDiscoverySeed(measured, retained: measured))
+        var versioned = measured
+        versioned.parts[0] = .init(id: "1", path: path, size: 512, mediaVersionID: "300")
+        #expect(!listed.matchesDiscoverySeed(versioned, retained: versioned))
+        var rated = measured
+        rated.rating = Rating(halfStars: 9)
+        #expect(!listed.matchesDiscoverySeed(rated, retained: measured))
+    }
+
     @Test func metadataDoesNotReplaceAStableEdition() {
         let original = track()
         var edited = track(size: nil)
@@ -70,6 +97,24 @@ struct RetainedOriginalSelectionTests {
         let composed = track(path: "/library/parts/1/Caf\u{e9}.wav")
         let decomposed = track(path: "/library/parts/1/Cafe\u{301}.wav")
         #expect(!composed.matchesRetainedOriginal(decomposed))
+        #expect(PersonalDiscovery.prepare([composed, decomposed]) == nil)
+        #expect(PersonalDiscovery.prepare([decomposed, composed]) == nil)
+        #expect(PersonalDiscovery.prepare([composed, composed]) != nil)
+        var partless = composed
+        partless.parts = []
+        #expect(PersonalDiscovery.prepare([partless, partless]) != nil)
+        #expect(composed == decomposed)
+        #expect(!composed.matchesDiscoverySeed(decomposed, retained: nil))
+        #expect(!composed.matchesDiscoverySeed(decomposed, retained: composed))
+        let first = track(part: "Caf\u{e9}")
+        let second = track(part: "Cafe\u{301}")
+        #expect(!first.matchesDiscoverySeed(second, retained: nil))
+        var a = track(size: nil)
+        var b = track()
+        a.parts = [.init(id: "1", path: path, mediaVersionID: "Caf\u{e9}")]
+        b.parts = [.init(id: "1", path: path, size: 512, mediaVersionID: "Cafe\u{301}")]
+        #expect(!a.matchesDiscoverySeed(b, retained: track()))
+        #expect(!b.matchesDiscoverySeed(a, retained: track()))
     }
 }
 

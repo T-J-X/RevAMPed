@@ -84,14 +84,20 @@ struct SettingsView: View {
                 }
                 if !model.isUsingDeviceLibrary && model.canUseSelectedLibrary {
                     Section("Downloads") {
-                        LabeledContent("Downloaded tracks", value: model.offlineTracks.count.formatted())
-                        LabeledContent("Music storage", value: model.downloadedBytes.formatted(.byteCount(style: .file)))
-                        if !model.canRequestOfflineOriginals && !model.isDesignStudy {
-                            Text("New Plex downloads require verified permission. Choose On this device in Connected Services to listen offline with files you own.")
+                        if model.musicNeedsReopen {
+                            Text(AppModel.MusicPageAction.reopenMessage)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .accessibilityIdentifier("settings.downloads.reopen")
+                        } else {
+                            LabeledContent("Downloaded tracks", value: model.offlineTracks.count.formatted())
+                            LabeledContent("Music storage", value: model.downloadedBytes.formatted(.byteCount(style: .file)))
+                            if !model.canRequestOfflineOriginals && !model.isDesignStudy {
+                                Text("New Plex downloads require verified permission. Choose On this device in Connected Services to listen offline with files you own.")
+                                    .font(.footnote).foregroundStyle(Prism.secondaryText)
+                            }
+                            Text("Remove local copies from Downloads. Your library originals stay unchanged.")
                                 .font(.footnote).foregroundStyle(Prism.secondaryText)
                         }
-                        Text("Remove local copies from Downloads. Your library originals stay unchanged.")
-                            .font(.footnote).foregroundStyle(Prism.secondaryText)
                     }
                 }
                 if model.canReviewMusicStorage {
@@ -489,18 +495,62 @@ private struct ConnectionChecksSection: View {
 }
 
 private struct PlexConnectionSection: View {
+    private struct BrowserVisit: Equatable, Sendable {
+        let ticket: PlexSignInTicket
+        let context: UUID
+        let mount: UUID
+    }
+
     let model: AppModel
     @Environment(MusicWindow.self) private var musicWindow
     @Environment(\.scenePhase) private var scenePhase
     @State private var mountID: UUID?
+    @State private var browserRequest: UUID?
+    @State private var refusedVisit: BrowserVisit?
     @Environment(\.openURL) private var openURL
 
     private var isImporting: Bool { model.isImportingMusic || model.isCancellingMusicImport }
+
+    // Only a newly prepared ticket can trigger automatic opening. Regaining focus never does.
+    private var browserTicket: PlexSignInTicket? {
+        guard let ticket = model.signInTicket, ticket.window == musicWindow.id,
+              model.pinCode != nil, model.authURL != nil, !model.isDesignStudy else { return nil }
+        return ticket
+    }
+
+    private var browserVisit: BrowserVisit? {
+        guard let ticket = browserTicket, let mountID, scenePhase == .active else { return nil }
+        return BrowserVisit(ticket: ticket, context: model.libraryPresentationID, mount: mountID)
+    }
+
+    private func openBrowser(_ visit: BrowserVisit) {
+        guard visit == browserVisit, let url = model.authURL else { return }
+        let request = UUID()
+        browserRequest = request
+        refusedVisit = nil
+        openURL(url) { accepted in
+            Task { @MainActor in
+                guard browserRequest == request else { return }
+                browserRequest = nil
+                // OS acceptance says nothing about verification. Keep the current poll and code.
+                guard !accepted, visit == browserVisit else { return }
+                refusedVisit = visit
+            }
+        }
+    }
+
+    private func retireBrowserVisit() {
+        browserRequest = nil
+        refusedVisit = nil
+        if mountID != nil { mountID = UUID() }
+    }
 
     var body: some View {
         let context = model.libraryPresentationID
         let mount = mountID
         let ticket = model.signInTicket
+        let visit = browserVisit
+        let refused = visit != nil && refusedVisit == visit
         Section {
             if model.isDisconnecting {
                 ProgressView("Disconnecting Plex…")
@@ -518,20 +568,34 @@ private struct PlexConnectionSection: View {
                 Label("Sign-in in progress in another window", systemImage: "lock")
                     .accessibilityIdentifier("plex.otherWindow")
             } else if let ticket, ticket.window == musicWindow.id, let code = model.pinCode {
-                Label("Waiting for browser verification", systemImage: "safari")
-                    .accessibilityIdentifier("plex.verifying")
-                Text("Finish signing in with Plex in your browser, then return here. Use this code if asked.")
+                if refused {
+                    Label("Couldn’t open the browser", systemImage: "exclamationmark.triangle")
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("plex.browserUnavailable")
+                } else {
+                    Label("Waiting for browser verification", systemImage: "safari")
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("plex.verifying")
+                }
+                let guidance: LocalizedStringKey = refused
+                    ? "Try again or cancel sign-in. Use this code if asked."
+                    : "Finish signing in with Plex in your browser, then return here. Use this code if asked."
+                Text(guidance)
                     .foregroundStyle(Prism.secondaryText)
                     .fixedSize(horizontal: false, vertical: true)
                 Text(code)
                     .font(.title.monospaced().bold())
                     .privacySensitive()
-                if let url = model.authURL {
-                    Button("Open Plex sign-in", systemImage: "arrow.up.forward") {
-                        guard context == model.libraryPresentationID, ticket.belongs(to: musicWindow.id, current: model.signInTicket),
-                              url == model.authURL else { return }
-                        openURL(url)
+                if model.authURL != nil {
+                    let action: LocalizedStringKey = refused ? "Try again" : "Open Plex sign-in"
+                    Button(action, systemImage: "arrow.up.forward") {
+                        if let visit { openBrowser(visit) }
                     }
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(minHeight: 44)
+                    .disabled(visit == nil)
+                    .accessibilityValue(refused ? Text("Couldn’t open the browser") : Text(""))
+                    .accessibilityHint("Opens Plex in your browser using the same sign-in code.")
                     .accessibilityIdentifier("plex.openBrowser")
                 }
                 Button("Cancel sign-in", role: .cancel) {
@@ -611,12 +675,14 @@ private struct PlexConnectionSection: View {
             }
         }
         .onAppear { if mountID == nil { mountID = UUID() } }
-        .onDisappear { mountID = nil }
-        .onChange(of: ticket?.window == musicWindow.id ? model.authURL : nil) { _, url in
-            guard let url, let ticket, ticket.belongs(to: musicWindow.id, current: model.signInTicket),
-                  url == model.authURL, model.pinCode != nil, mountID != nil, scenePhase == .active,
-                  !model.isDesignStudy else { return }
-            openURL(url)
+        .onDisappear {
+            mountID = nil
+            retireBrowserVisit()
+        }
+        .onChange(of: scenePhase) { _, _ in retireBrowserVisit() }
+        .onChange(of: browserTicket) { _, candidate in
+            guard let visit, visit.ticket == candidate else { return }
+            openBrowser(visit)
         }
     }
 }
@@ -651,7 +717,7 @@ private struct SourceSelectionSection: View {
                 } label: {
                     ServiceChoice(name: server.name, symbol: "server.rack", selected: model.selectedServer?.id == server.id)
                 }
-                .disabled(model.isLoading || model.selectedServer?.id == server.id)
+                .disabled(model.isLoading || model.musicNeedsReopen || model.selectedServer?.id == server.id)
             }
             if model.selectedServer != nil {
                 if model.libraries.isEmpty && !model.isLoading && model.connectionError == nil && !model.servers.isEmpty {
@@ -667,17 +733,23 @@ private struct SourceSelectionSection: View {
                     } label: {
                         ServiceChoice(name: library.title, symbol: "music.note.house", selected: model.selectedLibrary?.id == library.id)
                     }
-                    .disabled(model.isLoading || model.selectedLibrary?.id == library.id)
+                    .disabled(model.isLoading || model.musicNeedsReopen || model.selectedLibrary?.id == library.id)
                 }
             }
-            Button(model.connectionError == nil ? "Refresh servers" : "Retry connection", systemImage: "arrow.clockwise") {
-                Task {
-                    guard context == model.libraryPresentationID else { return }
-                    await model.refresh()
+            if model.musicNeedsReopen {
+                Text(AppModel.MusicPageAction.reopenMessage)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("plex.reopen")
+            } else {
+                Button(model.connectionError == nil ? "Refresh servers" : "Retry connection", systemImage: "arrow.clockwise") {
+                    Task {
+                        guard context == model.libraryPresentationID else { return }
+                        await model.refresh()
+                    }
                 }
+                .disabled(model.isLoading)
+                .accessibilityIdentifier("plex.refresh")
             }
-            .disabled(model.isLoading)
-            .accessibilityIdentifier("plex.refresh")
         }
     }
 }
