@@ -1,11 +1,19 @@
+#if canImport(CoreGraphics) && canImport(ImageIO)
 import CoreGraphics
-import CryptoKit
-import Foundation
 import ImageIO
+#endif
+#if canImport(CryptoKit)
+import CryptoKit
+#else
+import Crypto
+#endif
+import Foundation
 import RevAMPedDomain
 
 /// Deterministic, bounded sRGB palette extraction without any UI-framework dependency.
 public enum ArtworkPaletteExtractor {
+    private static let sampleEdge = 32
+
     private struct Bin {
         var red = 0.0
         var green = 0.0
@@ -24,16 +32,19 @@ public enum ArtworkPaletteExtractor {
         }
     }
 
+    #if canImport(CoreGraphics) && canImport(ImageIO)
+    private static let maximumInputBytes = ArtworkDecoder.maximumInputBytes
+
     /// Samples at most 1024 color-managed pixels on the concurrent executor. Input uses the
     /// image pipeline's byte/dimension limits; corrupt or fully transparent artwork returns nil.
     /// Swatches describe visible artwork only and do not guarantee text or control contrast.
     @concurrent public static func extract(from data: Data, source: MediaID) async -> ArtworkPalette? {
         guard !Task.isCancelled,
-              let thumbnail = ArtworkDecoder.thumbnail(data, pixelSize: 32),
+              let thumbnail = ArtworkDecoder.thumbnail(data, pixelSize: sampleEdge),
               let imageSource = CGImageSourceCreateWithData(thumbnail as CFData, nil),
               let image = CGImageSourceCreateImageAtIndex(imageSource, 0, nil),
               let space = CGColorSpace(name: CGColorSpace.sRGB),
-              image.width <= 32, image.height <= 32 else { return nil }
+              image.width <= sampleEdge, image.height <= sampleEdge else { return nil }
         var pixels = [UInt8](repeating: 0, count: image.width * image.height * 4)
         let drawn = pixels.withUnsafeMutableBytes { buffer in
             guard let context = CGContext(data: buffer.baseAddress, width: image.width, height: image.height,
@@ -42,22 +53,38 @@ public enum ArtworkPaletteExtractor {
             context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
             return true
         }
-        guard drawn, !Task.isCancelled else { return nil }
+        guard drawn else { return nil }
+        return extract(premultipliedRGBA: pixels, width: image.width, height: image.height,
+                       artworkData: data, source: source)
+    }
+    #else
+    // Portable checks have no ImageIO decoder. Mirror its original-artwork byte limit.
+    private static let maximumInputBytes = 12 * 1024 * 1024
+    #endif
+
+    /// Tightly packed, premultiplied sRGB RGBA8 from the thumbnail. The revision belongs to
+    /// the original artwork bytes, even when two images yield identical sampled colors.
+    static func extract(premultipliedRGBA pixels: [UInt8], width: Int, height: Int,
+                        artworkData data: Data, source: MediaID) -> ArtworkPalette? {
+        guard !Task.isCancelled, !data.isEmpty, data.count <= maximumInputBytes,
+              (1...sampleEdge).contains(width), (1...sampleEdge).contains(height),
+              pixels.count == width * height * 4 else { return nil }
         var bins: [Int: Bin] = [:]
         for offset in stride(from: 0, to: pixels.count, by: 4) {
             let alpha = Double(pixels[offset + 3])
             // Transparent RGB is not visible artwork. Weight partially covered pixels by alpha.
             guard alpha >= 32 else { continue }
-            let red = min(Double(pixels[offset]) / alpha, 1)
-            let green = min(Double(pixels[offset + 1]) / alpha, 1)
-            let blue = min(Double(pixels[offset + 2]) / alpha, 1)
-            let key = (Int(red * 31) << 10) | (Int(green * 31) << 5) | Int(blue * 31)
-            let weight = alpha / 255
+            let red = min(Double(pixels[offset]), alpha)
+            let green = min(Double(pixels[offset + 1]), alpha)
+            let blue = min(Double(pixels[offset + 2]), alpha)
+            let key = (Int(red / alpha * 31) << 10) | (Int(green / alpha * 31) << 5) | Int(blue / alpha * 31)
+            // Premultiplied channels already carry their alpha weight. Summing byte units
+            // keeps equal coverage exact regardless of sample order, even after clustering.
             var bin = bins[key, default: Bin()]
-            bin.red += red * weight
-            bin.green += green * weight
-            bin.blue += blue * weight
-            bin.weight += weight
+            bin.red += red
+            bin.green += green
+            bin.blue += blue
+            bin.weight += alpha
             bins[key] = bin
         }
         let ordered = bins.sorted { left, right in
@@ -71,7 +98,7 @@ public enum ArtworkPaletteExtractor {
         let total = regions.reduce(0.0) { $0 + $1.weight }
         // Apply coverage to coherent color regions, not exact RGB bins. Smooth gradients can
         // occupy much of a cover without any one quantized shade reaching this threshold.
-        let candidates = regions.filter { $0.weight >= total * 0.02 }
+        let candidates = regions.filter { $0.weight * 50 >= total } // Inclusive 2% in alpha units.
         let secondary = candidates.max { left, right in
             score(left, from: primary, total: total) < score(right, from: primary, total: total)
         }?.color ?? primary

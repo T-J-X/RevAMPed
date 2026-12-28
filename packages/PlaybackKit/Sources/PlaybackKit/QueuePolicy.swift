@@ -32,6 +32,22 @@ public struct PlaybackQueue: Sendable {
         let snapshot: QueueSnapshot
         let unshuffled: [QueueEntry]?
         let selection: UUID
+        let selectedOriginals: [UUID: UUID]
+    }
+    /// Session-only bindings for explicit saved-file choices. QueueSnapshot,
+    /// history, routes and restoration never carry managed artifact identities.
+    private var selectedOriginals: [UUID: UUID] = [:]
+
+    public func selectedOriginalID(for entry: QueueEntry) -> UUID? {
+        guard entry.playbackPolicy == .downloadedOnly, entry.listeningReference == nil,
+              let original = selectedOriginals[entry.id], snapshot.entries.contains(entry) else { return nil }
+        return original
+    }
+
+    private static func acceptsOriginals(_ originals: [UUID: UUID], for entries: [QueueEntry]) -> Bool {
+        originals.isEmpty || (originals.count == entries.count && entries.allSatisfy {
+            $0.playbackPolicy == .downloadedOnly && $0.listeningReference == nil && originals[$0.id] != nil
+        })
     }
     /// Queue edits may intentionally remove or replace the current item.
     /// Independent playback navigation must never be undone by an old edit.
@@ -66,13 +82,13 @@ public struct PlaybackQueue: Sendable {
         guard Self.validListeningReferences(restored.entries), advanceRevision() else { return false }
         snapshot = Self(snapshot: restored).snapshot
         isPersonalQueue = snapshot.entries.first?.listeningReference != nil
-        undoSnapshots.removeAll(); unshuffled = nil
+        undoSnapshots.removeAll(); unshuffled = nil; selectedOriginals.removeAll()
         return true
     }
     /// Privacy clearing always erases metadata, even at exhaustion. The exhausted clock stays invalid.
     public mutating func clear() {
         if !advanceRevision() { revisionID = UUID() }
-        snapshot = .init(); undoSnapshots.removeAll(); unshuffled = nil
+        snapshot = .init(); undoSnapshots.removeAll(); unshuffled = nil; selectedOriginals.removeAll()
         isPersonalQueue = false
     }
     public mutating func replace(tracks: [Track], startingAt: MediaID?) {
@@ -82,22 +98,26 @@ public struct PlaybackQueue: Sendable {
     /// Preserve caller occurrence IDs/policies. Duplicate IDs or an unknown explicit start reject
     /// the complete replacement without modifying order, position or undo history.
     @discardableResult
-    public mutating func replace(entries: [QueueEntry], startingAt: UUID? = nil) -> Bool {
-        guard Self.acceptsReplacement(entries, startingAt: startingAt), advanceRevision() else { return false }
+    public mutating func replace(entries: [QueueEntry], startingAt: UUID? = nil,
+                                 selectedOriginals originals: [UUID: UUID] = [:]) -> Bool {
+        guard Self.acceptsReplacement(entries, startingAt: startingAt, selectedOriginals: originals),
+              advanceRevision() else { return false }
         // A new personal session has a different resolver lifetime. Undo
         // cannot resurrect a retired person, source or session registration.
         if entries.first?.listeningReference != nil || isPersonalQueue {
             undoSnapshots.removeAll()
         } else { remember() }
         isPersonalQueue = entries.first?.listeningReference != nil
+        selectedOriginals = originals
         snapshot = .init(entries: entries, currentID: startingAt ?? entries.first?.id)
         unshuffled = nil
         return true
     }
-    static func acceptsReplacement(_ entries: [QueueEntry], startingAt: UUID?) -> Bool {
+    static func acceptsReplacement(_ entries: [QueueEntry], startingAt: UUID?,
+                                   selectedOriginals: [UUID: UUID] = [:]) -> Bool {
         let ids = Set(entries.map(\.id))
         return ids.count == entries.count && (startingAt == nil || startingAt.map(ids.contains) == true)
-            && validListeningReferences(entries)
+            && validListeningReferences(entries) && acceptsOriginals(selectedOriginals, for: entries)
     }
     private static func validListeningReferences(_ entries: [QueueEntry]) -> Bool {
         guard let first = entries.first?.listeningReference else { return entries.allSatisfy { $0.listeningReference == nil } }
@@ -155,15 +175,18 @@ public struct PlaybackQueue: Sendable {
     }
     /// Append exact occurrences with their policies; collisions reject the whole edit.
     @discardableResult
-    public mutating func append(entries additions: [QueueEntry], next: Bool = false) -> Bool {
-        guard acceptsAddition(additions), advanceRevision() else { return false }
+    public mutating func append(entries additions: [QueueEntry], next: Bool = false,
+                                selectedOriginals originals: [UUID: UUID] = [:]) -> Bool {
+        guard acceptsAddition(additions, selectedOriginals: originals), advanceRevision() else { return false }
         remember()
+        if !originals.isEmpty { selectedOriginals.merge(originals) { _, new in new } }
         let index = next ? (snapshot.entries.firstIndex { $0.id == snapshot.currentID }).map { $0 + 1 } ?? snapshot.entries.count : snapshot.entries.count
         snapshot.entries.insert(contentsOf: additions, at: index)
         if unshuffled != nil { unshuffled?.append(contentsOf: additions) }
         return true
     }
-    func acceptsAddition(_ additions: [QueueEntry]) -> Bool {
+    func acceptsAddition(_ additions: [QueueEntry], selectedOriginals: [UUID: UUID] = [:]) -> Bool {
+        guard Self.acceptsOriginals(selectedOriginals, for: additions) else { return false }
         let ids = Set(additions.map(\.id))
         guard !additions.isEmpty, ids.count == additions.count,
               ids.isDisjoint(with: Set(snapshot.entries.map(\.id))) else { return false }
@@ -186,6 +209,9 @@ public struct PlaybackQueue: Sendable {
             snapshot.entries.dropFirst(index + 1).first { !entryIDs.contains($0.id) }?.id
         }
         remember()
+        if !selectedOriginals.isEmpty {
+            for id in entryIDs { selectedOriginals.removeValue(forKey: id) }
+        }
         snapshot.entries.removeAll { entryIDs.contains($0.id) }
         unshuffled?.removeAll { entryIDs.contains($0.id) }
         if removesCurrent {
@@ -228,13 +254,15 @@ public struct PlaybackQueue: Sendable {
     public mutating func undo() {
         guard !undoSnapshots.isEmpty, advanceRevision(), let previous = undoSnapshots.popLast() else { return }
         let active = current
+        let activeOriginal = active.flatMap { selectedOriginalID(for: $0) }
         let position = snapshot.position
         snapshot = previous.snapshot
         unshuffled = previous.unshuffled
+        selectedOriginals = previous.selectedOriginals
         // A pure order edit never seeks. After Next, completion or explicit
         // selection, restore the order around the same live occurrence.
         if let active, (previous.selection != selection || active.id == snapshot.currentID),
-           snapshot.entries.contains(active) {
+           snapshot.entries.contains(active), activeOriginal == selectedOriginalID(for: active) {
             snapshot.currentID = active.id
             snapshot.position = position
         }
@@ -244,7 +272,8 @@ public struct PlaybackQueue: Sendable {
         guard let previous = undoSnapshots.last, previous.selection != selection else { return }
         // Advancing into a newly inserted occurrence makes this and older
         // snapshots incompatible. Never match by title, rating key or ID alone.
-        guard let active = current, previous.snapshot.entries.contains(active) else {
+        guard let active = current, previous.snapshot.entries.contains(active),
+              previous.selectedOriginals[active.id] == selectedOriginalID(for: active) else {
             undoSnapshots.removeAll()
             return
         }
@@ -253,11 +282,13 @@ public struct PlaybackQueue: Sendable {
     /// complete value, even when its UUID is unchanged. An unrelated order edit keeps that source.
     mutating func undoRequiringSourceRetirement() -> Bool {
         let previous = current
+        let original = previous.flatMap { selectedOriginalID(for: $0) }
         undo()
-        return previous != current
+        return previous != current || original != current.flatMap { selectedOriginalID(for: $0) }
     }
     private mutating func remember() {
-        undoSnapshots.append(UndoState(snapshot: snapshot, unshuffled: unshuffled, selection: selection))
+        undoSnapshots.append(UndoState(snapshot: snapshot, unshuffled: unshuffled, selection: selection,
+                                       selectedOriginals: selectedOriginals))
         if undoSnapshots.count > 30 { undoSnapshots.removeFirst() }
     }
     private mutating func advanceRevision() -> Bool {

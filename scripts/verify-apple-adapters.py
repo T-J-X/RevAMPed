@@ -36,6 +36,223 @@ FIXTURES = {
 }
 
 
+def bridge_assertions(report: dict) -> int:
+    """Count actual independent names and require the CarPlay regressions."""
+    cases = report.get("cases")
+    expected = {
+        "one Downloads slot keeps the playable song ahead of a disabled explanation",
+        "an identical refresh and the selection's own admission remain valid",
+        "same-key offline replacement cannot inherit an old selection",
+        *(f"CarPlay {event} {phase} wins silently"
+          for event in ("pause", "retirement") for phase in ("before the task", "during restore")),
+    }
+    if (report.get("status") != "PASS" or type(report.get("count")) is not int
+            or not isinstance(cases, list) or not all(isinstance(v, str) and v.strip() for v in cases)
+            or len(cases) != report["count"] or len(set(cases)) != len(cases)
+            or len(cases) < 71 or not expected.issubset(cases)):
+        raise ValueError("Incomplete integration bridge checks")
+    return len(cases)
+
+
+def verify_finite_receipts(journeys: list, custody: list, replaced: list) -> None:
+    """Validate counts, exact split, disposition and source custody on every pull."""
+    split = 4093
+
+    def expected(frames, crossing, *, skipped=False, marked=False):
+        crossed = frames >= split
+        row = dict(crossed=crossing, frames=frames, samples=frames * 2,
+                   skipped=skipped, preservedUserSelection=skipped,
+                   releases=2, resolutions=2, naturalSelections=int(crossed),
+                   signal="splitImpulses" if marked else "authoredSilence",
+                   heldOutgoingRelease=marked, alteredOutputsRejected=5 if marked else 0,
+                   positionBFrames=max(0, frames - split))
+        if crossed:
+            row["split"] = split
+        return row
+
+    # Comparing canonical JSON keeps Boolean fields distinct from 0 and 1.
+    def same(left, right):
+        return json.dumps(left, sort_keys=True) == json.dumps(right, sort_keys=True)
+
+    if not same(journeys, [expected(8202, [1, 126]), expected(4092, [], skipped=True),
+                           expected(8202, [1, 126], marked=True)]):
+        raise ValueError("Incomplete synthetic finite-render checks")
+    refused = dict(expected(0, []), signal="splitImpulses", preservedUserSelection=True)
+    if not same(replaced, [refused]):
+        raise ValueError("A changed original must be declined before promotion")
+    cases = {
+        "cancelBeforeStart": expected(0, []),
+        "cancelAtSplit": expected(4093, [4093, 0]),
+        "cancelOnB": expected(4219, [4093, 126]),
+        "bothInOnePull": expected(8202, [4093, 4109]),
+    }
+    for name in ("cancelBeforeSplit", "reentrantStop", "reentrantPause",
+                 "reentrantEpochChange", "reentrantRouteChange"):
+        cases[name] = expected(4092, [])
+    for name in ("lateDiscard", "newPreparation", "retireAgainAfterSplit", "retireAgainDuringAdoption"):
+        cases[name] = expected(4219, [1, 126])
+    if not isinstance(custody, list) or len(custody) != len(cases):
+        raise ValueError("Incomplete manual custody checks")
+    for row in custody:
+        name = row.get("exercise") if isinstance(row, dict) else None
+        if not isinstance(name, str) or name not in cases or not same(row, dict(cases.pop(name), exercise=name)):
+            raise ValueError("Inconsistent or repeated manual custody check")
+
+
+def queue_assertions(output: str) -> int:
+    """Require the saved-original cases in addition to the import and queue controls."""
+    counts = re.search(r"^RESULT passed=(\d+) failed=0 reader_checks=4 released=4 provider_requests=0$",
+                       output, re.M)
+    named = re.findall(r"^PASS ([a-z0-9.-]+)$", output, re.M)
+    expected = {"restore.replaced.retired",
+                *(f"restore.{case}.{stage}" for case in ("replaced", "overlap")
+                  for stage in ("pending", "late", "complete", "quiet"))}
+    for control in ("play", "occurrence", "next", "append"):
+        for event in ("reread", "replaced", "gained", "removed", "removing", "unrelated",
+                      "failed", "late", "cancelled", "newer", "person"):
+            states = ["receipt", "balanced"]
+            states += ["order", "choice"] if event in {"reread", "unrelated", "failed", "late"} else ["preserved"]
+            if event == "late":
+                states.append("open")
+            if event in {"replaced", "gained"}:
+                states.extend(["review", "retry"])
+            if event == "removed":
+                states.append("gone")
+            expected.update(f"saved.{control}.{event}.{step}" for step in states)
+    expected.update(f"saved.read.{state}.{step}" for state in ("confirmed", "error", "newer")
+                    for step in ("settled", "current"))
+    expected.add("saved.read.retry")
+    expected.update(f"saved.read.{state}.{step}" for state in ("empty", "first")
+                    for step in ("pending", "settled", "retryable", "restored", "read", "quiet"))
+    expected.update(f"saved.read.lost-{route}.{step}" for route in ("playlists", "originals", "cold")
+                    for step in ("reopen", "hidden", "refused", "blocked", "quiet", "unchanged", "withdrawal", "disk"))
+    expected.update(f"saved.read.held-{route}.{step}"
+                    for route in ("server", "library", "songs", "offline", "playlists")
+                    for step in ("pending", "held", "unchanged", "blocked"))
+    expected.update(("saved.read.held-locked.pending", "saved.read.held-locked.hidden"))
+    expected.update(f"saved.read.button.{step}"
+                    for step in ("cancelled", "restored", "superseded", "visitor", "quiet"))
+    expected.update(f"saved.song.{event}.{step}" for event in ("stored", "refreshed", "deferred", "policy", "mixed")
+                    for step in ("refused", "preserved", "retry", "balanced"))
+    expected.update(
+        f"original.{source}.{policy}.{kind}.{step}"
+        for source in ("device", "saved") for policy in ("offline", "automatic")
+        for kind in ("intact", "replaced")
+        for step in ("captured", "identity", "open", "delivery", "closed", "released", "balanced"))
+    expected.update(
+        f"catalogue.downloads.{stage}.{claim}"
+        for stage in ("restored", "server", "choice", "pending", "cancelled", "retry", "ready")
+        for claim in ("visible", "original", "lists"))
+    expected.update(f"catalogue.downloads.{claim}" for claim in (
+        "server-only", "no-default", "page-pending", "cancelled-page",
+        "refreshed", "avoid-repeat", "changed-person"))
+    expected.update(
+        f"catalogue.lock.{state}.{claim}"
+        for state in ("cancelled", "visit", "profile", "bootstrap", "device", "ordinary", "client-cancelled")
+        for claim in ("saved", "selection", "continuation", "quiet"))
+    expected.update(("catalogue.lock.cancelled.hidden", "catalogue.lock.visit.hidden"))
+    expected.update(f"catalogue.page.{claim}" for claim in (
+        "prefix", "kept", "isolated", "cursor", "request", "retry", "moved", "cleared",
+        "order", "stored", "collection", "queue", "terminal", "playlist-failed",
+        "playlist-kept", "playlist-pending", "playlist-recovered"))
+    expected.update(
+        f"catalogue.page.{change}.{claim}"
+        for change in ("overlap", "total", "missing", "server", "gap", "storage")
+        for claim in ("kept", "stored", "independent", "queue", "restart", "failed-refresh", "stale", "recovered"))
+    for event, claims in (
+        ("cancel", ("cancelled", "display", "activated", "notified", "saved")),
+        ("before", ("old", "retry", "success")),
+        ("after", ("ambiguous", "reopen", "unchanged", "withdrew", "blocked")),
+    ):
+        common = ("requests", "queue", "disk", *claims)
+        expected.update(f"catalogue.page.next-{event}.{claim}" for claim in (*common, "retired"))
+        if event != "before":
+            expected.update(f"catalogue.page.first-{event}.{claim}" for claim in common)
+    expected.add("catalogue.page.first-cancel.next")
+    for event, claims in (("cancel", ("cancelled",)), ("before", ("retry", "recovered")),
+                          ("after", ("reopen", "blocked", "selection"))):
+        expected.update(f"catalogue.page.lists-{event}.{claim}"
+                        for claim in ("songs", "confirmed", "notified", "withdrawal", "disk", *claims))
+    lines = output.splitlines()
+    if (not counts or len(named) != int(counts[1]) or len(set(named)) != len(named)
+            or len(lines) != len(named) + 1 or lines[-1] != counts[0]
+            or len(named) < 762 or not expected.issubset(named) or "FAIL " in output):
+        raise ValueError("Incomplete iOS queue lifetime run")
+    return len(named)
+
+
+def transport_assertions(name: str, output: str) -> int:
+    """Keep each position and occurrence decision visible in both host replays."""
+    if name not in {"MacRouteOrdering", "TransportOrdering"}:
+        raise ValueError("Unknown transport host")
+    mac = name == "MacRouteOrdering"
+    minimum = 403 if mac else 560
+    events = ["terminal", "tracksleep", "explicitscrub", "ordinarystop"]
+    if not mac:
+        events.append("reset")
+    attached = ["success", "sleep", "interrupted", "sleepfailure", "paused", "stopped",
+                "replaced", "scrub", "scrubfailure", "newer"]
+    failures = ["interrupted", "sleepfailure", "scrubfailure"]
+    if mac:
+        attached.append("route")
+        failures.append("route")
+    interrupted = ["playing", "paused", "pausedfailure", "pauseagain", "newer", "stop", "next"]
+    if mac:
+        interrupted.extend(["route", "playingroute"])
+    required = {
+        *(f"scrub.{moment}.{status}.{claim}" for moment in ("before", "during")
+          for status in ("success", "failure")
+          for claim in ("attached", "paused", "held", "position", "identity")),
+        *(f"scrub.{moment}.{claim}" for moment in ("before", "during")
+          for claim in ("success.started", "failure.silent", "failure.retry")),
+        *(f"scrub.live.{request}.{status}.{claim}" for request in ("single", "latest")
+          for status, outcome in (("success", ("playing",)), ("failure", ("silent", "retry")))
+          for claim in ("held", "position", "identity", *outcome)),
+        *(f"scrub.interrupt.{event}.{claim}" for event in interrupted for claim in ("quiet", "identity")),
+        *(f"scrub.interrupt.{event}.{claim}" for event in ("paused", "pauseagain")
+          for claim in ("paused", "later")),
+        *(f"scrub.interrupt.{event}.retired" for event in ("stop", "next")),
+        *(f"scrub.interrupt.{event}.playing" for event in ("playing", "newer")),
+        "scrub.interrupt.pausedfailure.failed", "scrub.interrupt.pausedfailure.retry",
+        "scrub.interrupt.newer.latest",
+        *(f"end.resolving.{event}.{claim}" for event in ("terminal", "tracksleep", "explicitscrub")
+          for claim in ("finished", "pending", "retained", "one-load", "selected")),
+        *(f"end.attached.{event}.{claim}" for event in attached
+          for claim in ("consumed", "held", "quiet", "saved", "once")),
+        *(f"end.attached.{event}.{claim}" for event in failures
+          for claim in ("position", "failure", "durable", "retry")),
+        *(f"end.attached.{event}.play" for event in ("success", "sleep", "scrub", "newer")),
+        "end.attached.paused.silent", "end.attached.stopped.silent",
+        "end.attached.replaced.new-item", "end.attached.newer.superseded",
+        *(f"end.{event}.{claim}" for event in events
+          for claim in ("snapshot", "typed", "durable", "restored", "restored-paused",
+                        "detached-position", "stale", "history", "resume", "identity", "one-resolution")),
+        *(f"end.{event}.{claim}" for event in ("undo", "scrub-undo")
+          for claim in ("second-copy", "position", "paused", "history", "durable", "resume")),
+        *(f"end.proof.{case}.{claim}" for case in ("true.true.true", "true.true.false",
+                                                   "true.false.true", "false.true.true")
+          for claim in ("deferred", "proof", "identity", "audible-intent")),
+        "end.library.restored", "end.library.durable", "end.library.paused", "end.library.distinct",
+        "end.paused-advance", "end.paused-no-output", "end.once", "end.repeated", "end.scrub",
+        "end.resume-staged", "transport.no-provider",
+    }
+    if mac:
+        required.update(f"scrub.interrupt.{event}.{claim}" for event in ("route", "playingroute")
+                        for claim in ("unavailable", "failed", "retry"))
+    else:
+        required.update(f"search.page.{claim}" for claim in (
+            "has-matches", "dismissed", "empty", "edited", "filter", "loading",
+            "cancelled", "retry", "no-duplicate", "recovered", "both", "quiet"))
+    lines = output.splitlines()
+    named = re.findall(r"^PASS ([a-z0-9.-]+)$", output, re.M)
+    cases = set(named)
+    if (len(lines) != len(named) + 1 or len(named) != len(cases) or len(cases) < minimum
+            or lines[-1] != f"RESULT passed={len(cases)} failed=0 provider_requests=0" or not required <= cases):
+        failed = re.findall(r"^FAIL ([a-z0-9.-]+)$", output, re.M)
+        raise ValueError(f"Incomplete {name} run ({len(named)} passed, failed {failed}, missing {sorted(required - cases)})")
+    return len(cases)
+
+
 def verify(scratch: Path) -> None:
     scratch = scratch.resolve()
     products = scratch / "debug"
@@ -60,9 +277,26 @@ def verify(scratch: Path) -> None:
                                         check=True, timeout=390, text=True,
                                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
                 counts = re.search(r"Test run with (\d+) tests in 1 suite passed", result.stdout)
-                if not counts or int(counts[1]) < 16:
+                original = "Test originalAtOpen(route:replaceAfterGrant:) with 12 test cases passed"
+                device = ("deviceWriteFailureSurvivesDeparture", "latestDeviceSaveOwnsItsReply",
+                          "devicePendingClearRetriesAfterSecondFailure", "devicePendingQueueIsSeparateFromProfileAndPlaceholder",
+                          "deviceRetryCannotFollowAReopenedStore", "invalidDeviceRecordingCannotBecomeARetry")
+                saved = (
+                    "Test savedPlaylistReplacementRequiresANewChoiceBeforeOpening() passed after ",
+                    "Test downloadedSongChoiceStaysBoundUntilOpen(surface:control:) with 12 test cases passed after ",
+                    "Test interruptedDownloadedPlayPreservesQueue(before:) with 10 test cases passed after ",
+                    "Test downloadedCheckDoesNotReplaceNewerAutomaticPlay() passed after ",
+                    "Test retiredDownloadsCannotReachQueue(after:) with 4 test cases passed after ",
+                )
+                if (not counts or int(counts[1]) < 31 or result.stdout.count(original) != 1
+                        or any(result.stdout.count(test) != 1 for test in saved)):
                     raise ValueError("Incomplete Mac host controls replay")
-                print(f"MacHostControls passed {counts[1]} tests")
+                for test in device:
+                    passed = re.findall(r"Test " + test + r"\([^)]*\)(?: with (\d+) test cases)? passed after ", result.stdout)
+                    if len(passed) != 1 or (test in (device[0], device[1], device[-1]) and int(passed[0] or 1) < 2):
+                        raise ValueError("Incomplete Mac device queue replay")
+                print(f"MacHostControls passed {counts[1]} tests including 12 original-open cases, "
+                      f"{len(device)} device queue tests and 27 saved song cases")
                 continue
             base = IOS / folder
             sources = [base / source for source in source_names]
@@ -86,6 +320,8 @@ def verify(scratch: Path) -> None:
             if name in {"QueueLifetime", "TransportOrdering", "MacRouteOrdering"}:
                 harness = ROOT / "tests/LinuxAdapters" / ("TransportOrdering" if name == "MacRouteOrdering" else name)
                 sources.append(harness / "Scenarios.swift")
+                if name in {"TransportOrdering", "MacRouteOrdering"}:
+                    sources.append(harness / "EndScenarios.swift")
                 subprocess.run([sys.executable, "-B", harness / "assemble.py", entry], check=True, timeout=15)
             elif name == "MacPersonalJourney":
                 sources.append(ROOT / "apps/macos/Sources/App/MacPersonalListening.swift")
@@ -109,32 +345,27 @@ def verify(scratch: Path) -> None:
             result = subprocess.run([executable, *arguments], cwd=stage, env=environment, check=True,
                                     timeout=120 if name.startswith("Long") else 60,
                                     text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-            if name == "QueueLifetime":
-                counts = re.search(r"^RESULT passed=(\d+) failed=0 reader_checks=4 released=4 provider_requests=0$",
-                                   result.stdout, re.M)
-                named = re.findall(r"^PASS ([a-z0-9.-]+)$", result.stdout, re.M)
-                if (not counts or len(named) != int(counts[1]) or len(set(named)) != len(named)
-                        or len(named) < 249 or "FAIL " in result.stdout):
-                    raise ValueError("Incomplete iOS queue lifetime run")
-                print(f"QueueLifetime passed {len(named)} assertions, 4 reads, 4 releases, 0 provider calls")
+            if name == "DeviceCollectionChecks":
+                lines = result.stdout.splitlines()
+                if (len(lines) != 12 or len(set(lines)) != len(lines)
+                        or any(not line.startswith("PASS ") for line in lines)
+                        or lines[-1] != "PASS 11 device adapter fixtures with a fictional inspector and a temporary store"
+                        or "PASS same-title credits and exact occurrence order after reopening" not in lines):
+                    raise ValueError("Incomplete device playlist checks")
+                print(f"DeviceCollectionChecks passed {len(lines) - 1} cases")
+            elif name == "QueueLifetime":
+                count = queue_assertions(result.stdout)
+                print(f"QueueLifetime passed {count} assertions, 4 reads, 4 releases, 0 provider calls")
             elif name in {"TransportOrdering", "MacRouteOrdering"}:
-                minimum = 120 if name == "MacRouteOrdering" else 268
-                counts = re.search(r"^RESULT passed=(\d+) failed=0 provider_requests=0$", result.stdout, re.M)
-                named = re.findall(r"^PASS ([a-z0-9.-]+)$", result.stdout, re.M)
-                if (not counts or len(named) != int(counts[1]) or len(set(named)) != len(named)
-                        or len(named) < minimum or "FAIL " in result.stdout):
-                    failed = re.findall(r"^FAIL ([a-z0-9.-]+)$", result.stdout, re.M)
-                    raise ValueError(f"Incomplete {name} run ({len(named)} passed, failed {failed})")
-                print(f"{name} passed {len(named)} assertions, 0 provider calls")
+                count = transport_assertions(name, result.stdout)
+                print(f"{name} passed {count} assertions, 0 provider calls")
             elif name == "MacPersonalJourney":
                 counts = re.search(r"Test run with (\d+) tests in 1 suite passed", result.stdout)
                 if not counts or int(counts[1]) < 18:
                     raise ValueError("Incomplete Mac personal playback journey")
                 print(f"MacPersonalJourney passed {counts[1]} tests")
             elif name == "IntegrationBridgeChecks":
-                count = json.loads(result.stdout.splitlines()[-1])["count"]
-                if count < 64:
-                    raise ValueError("Missing integration bridge checks")
+                count = bridge_assertions(json.loads(result.stdout.splitlines()[-1]))
                 print(f"{name} passed {count} named assertions")
             elif name == "PreparedBoundaryJourney":
                 if result.stdout.strip() != "PreparedBoundaryJourney passed 6 synthetic lifetimes":
@@ -143,32 +374,12 @@ def verify(scratch: Path) -> None:
             elif name == "FiniteRenderJourney":
                 finite = json.loads(result.stdout)
                 events = finite["journeys"]
-                if events != [
-                    dict(crossed=[1, 126], frames=8202, releases=2, resolutions=2, samples=16404,
-                         skipped=False, split=4093, signal="authoredSilence", heldOutgoingRelease=False,
-                         alteredOutputsRejected=0, naturalSelections=1, positionBFrames=4109,
-                         preservedUserSelection=False),
-                    dict(crossed=[], frames=4092, releases=2, resolutions=2, samples=8184, skipped=True,
-                         signal="authoredSilence", heldOutgoingRelease=False, alteredOutputsRejected=0,
-                         naturalSelections=0, positionBFrames=0, preservedUserSelection=True),
-                    dict(crossed=[1, 126], frames=8202, releases=2, resolutions=2, samples=16404,
-                         skipped=False, split=4093, signal="splitImpulses", heldOutgoingRelease=True,
-                         alteredOutputsRejected=5, naturalSelections=1, positionBFrames=4109,
-                         preservedUserSelection=False),
-                ]:
-                    raise ValueError("Incomplete synthetic finite-render checks")
-                expected = {"cancelBeforeStart": 0, "cancelBeforeSplit": 4092, "cancelAtSplit": 4093,
-                            "cancelOnB": 4219, "bothInOnePull": 8202, "reentrantStop": 4092,
-                            "lateDiscard": 4219, "newPreparation": 4219}
                 checks = finite["custody"]
-                if (len(checks) != len(expected) or
-                        {row["exercise"]: row["frames"] for row in checks} != expected or
-                        any(row["resolutions"] != 2 or row["releases"] != 2 or
-                            row["samples"] != row["frames"] * 2 or
-                            row["naturalSelections"] != int(row["frames"] >= 4093) or
-                            row["positionBFrames"] != max(0, row["frames"] - 4093)
-                            for row in checks)):
-                    raise ValueError("Incomplete manual custody checks")
+                replaced = finite["replacedIncoming"]
+                if set(finite) != {"journeys", "custody", "replacedIncoming"}:
+                    raise ValueError("Unrecognized finite proof")
+                verify_finite_receipts(events, checks, replaced)
+                print("ReplacedIncoming passed " + json.dumps(replaced, sort_keys=True))
                 print("FiniteRenderJourney passed " + json.dumps(events, sort_keys=True))
                 print("FiniteSessionChecks passed " + json.dumps(checks, sort_keys=True))
             elif name == "PersonalPlaylistJourney":

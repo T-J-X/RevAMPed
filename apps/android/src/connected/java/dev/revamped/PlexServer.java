@@ -114,8 +114,8 @@ final class PlexServer {
     private final PlexWire wire;
     private volatile Grant grant;
     private volatile boolean lost;
-    // A media lease belongs to one verified origin and grant. A successful rediscovery
-    // permits a fresh decision but cannot silently move an already-open decoder.
+    // A lease binds a page sequence or decoder to one verified origin and grant.
+    // Rediscovery requires a fresh snapshot or a new playback decision.
     final class Lease {
         private final Grant binding;
         private Lease(Grant binding) { this.binding = binding; }
@@ -202,11 +202,17 @@ final class PlexServer {
         return read(gate, stage, path, headers, null).body;
     }
     private BoundResponse read(Gate gate, Stage stage, String path, Map<String, String> headers, Grant lease) throws Problem {
-        if (stage == Stage.PLAYBACK && lease == null) throw new Problem(stage, Kind.UNSAFE);
+        return read(gate, stage, path, headers, lease, 0);
+    }
+    private BoundResponse read(Gate gate, Stage stage, String path, Map<String, String> headers,
+                               Grant lease, int firstAttempt) throws Problem {
+        if (lease == null && (stage == Stage.PLAYBACK || stage == Stage.SECTIONS || stage == Stage.CATALOG)) {
+            throw new Problem(stage, Kind.UNSAFE);
+        }
         if (path == null || path.length() > 2048 || !allowed(stage, path, headers)) {
             throw new Problem(stage, Kind.UNSAFE);
         }
-        for (int attempt = 0; attempt < 2; attempt++) {
+        for (int attempt = firstAttempt; attempt < 2; attempt++) {
             gate.check(stage);
             Grant current = grant;
             if (lost) throw new Problem(Stage.RESOURCES, Kind.GRANT_LOST);
@@ -230,7 +236,9 @@ final class PlexServer {
                         current.invalidate();
                     }
                 }
-                if (attempt != 0 || failure.kind != Kind.DENIED || stage == Stage.PLAYBACK) throw failure;
+                // A bound read must never continue under another grant. A catalog
+                // can retry from the first page. An open decoder cannot retry.
+                if (attempt != 0 || failure.kind != Kind.DENIED || lease != null) throw failure;
                 // A first denial invalidates the exact grant above, even on cancellation.
                 // Only a live request may seek fresh resources and retry the operation.
                 gate.check(stage);
@@ -241,17 +249,51 @@ final class PlexServer {
     }
 
     interface Visitor { void accept(JSONObject row) throws Problem; }
-    private void pages(Gate gate, Stage stage, String path, String field, String section, Visitor sink) throws Problem {
+    interface Pages { void read(Visitor sink) throws Problem; }
+    interface Snapshot<T> { T load(Pages pages) throws Problem; }
+
+    // The retry budget belongs to the entire selection. Recreate the visitor and
+    // its result on renewal so no accepted row or count from the old grant survives.
+    private <T> T snapshot(Gate gate, Stage stage, String path, String field, Section section,
+                           Snapshot<T> build) throws Problem {
+        for (int pass = 0; pass < 2; pass++) {
+            if (section != null && !sections.contains(section)) throw new Problem(stage, Kind.LOCKED);
+            Lease lease = new Lease(grant);
+            lease.check(gate, stage);
+            int attempt = pass;
+            try {
+                T result = build.load(sink -> pages(gate, stage, path, field, section, lease.binding, attempt, sink));
+                lease.check(gate, stage);
+                if (section != null && !sections.contains(section)) throw new Problem(stage, Kind.LOCKED);
+                return result;
+            } catch (Problem failure) {
+                if (pass != 0 || failure.stage != stage || failure.kind != Kind.DENIED) throw failure;
+                gate.check(stage);
+                renew(gate, lease.binding);
+            }
+        }
+        throw new Problem(stage, Kind.DENIED);
+    }
+    // Discovery already verified the server. A page or row may omit its ID,
+    // but an explicit marker must agree, even on an empty final page.
+    void checkMachine(JSONObject source, Stage stage) throws Problem {
+        if (source.has("machineIdentifier") && !id.equals(scalar(source.opt("machineIdentifier")))) {
+            throw new Problem(stage, Kind.MISMATCH);
+        }
+    }
+    private void pages(Gate gate, Stage stage, String path, String field, Section section,
+                       Grant binding, int attempt, Visitor sink) throws Problem {
         int offset = 0, total = -1;
         final int page = 200, ceiling = stage == Stage.SECTIONS ? 1024 : 50_000;
         for (int request = 0; request <= 512; request++) {
             Map<String, String> headers = new HashMap<>();
             headers.put("X-Plex-Container-Start", Integer.toString(offset));
             headers.put("X-Plex-Container-Size", Integer.toString(page));
-            Response response = read(gate, stage, path, headers);
+            Response response = read(gate, stage, path, headers, binding, attempt).body;
             JSONObject data = container(response, stage);
+            checkMachine(data, stage);
             if (section != null && data.has("librarySectionID") &&
-                    !section.equals(digits(data.opt("librarySectionID"), stage))) throw new Problem(stage, Kind.MISMATCH);
+                    !section.id.equals(digits(data.opt("librarySectionID"), stage))) throw new Problem(stage, Kind.MISMATCH);
             int size = data.has("size") ? number(digits(data.opt("size"), stage), stage) : -1;
             JSONArray rows = data.optJSONArray(field);
             if (rows == null && !data.has(field) && size == 0) rows = new JSONArray();
@@ -269,6 +311,7 @@ final class PlexServer {
             for (int i = 0; i < rows.length(); i++) {
                 JSONObject row = rows.optJSONObject(i);
                 if (row == null) throw new Problem(stage, Kind.INVALID);
+                checkMachine(row, stage);
                 sink.accept(row);
             }
             offset += rows.length();
@@ -291,21 +334,23 @@ final class PlexServer {
         return Integer.parseInt(value);
     }
     List<Section> music(Gate gate) throws Problem {
-        Set<String> seen = new HashSet<>();
-        List<Section> loaded = new ArrayList<>();
-        pages(gate, Stage.SECTIONS, "/library/sections", "Directory", null, row -> {
-            if (!"artist".equals(scalar(row.opt("type")))) return;
-            String key = digits(row.opt("key"), Stage.SECTIONS);
-            if (!seen.add(key)) throw new Problem(Stage.SECTIONS, Kind.INVALID);
-            loaded.add(new Section(key, label(row, "title", "Music")));
+        sections = snapshot(gate, Stage.SECTIONS, "/library/sections", "Directory", null, pages -> {
+            Set<String> seen = new HashSet<>();
+            List<Section> loaded = new ArrayList<>();
+            pages.read(row -> {
+                if (!"artist".equals(scalar(row.opt("type")))) return;
+                String key = digits(row.opt("key"), Stage.SECTIONS);
+                if (!seen.add(key)) throw new Problem(Stage.SECTIONS, Kind.INVALID);
+                loaded.add(new Section(key, label(row, "title", "Music")));
+            });
+            if (loaded.isEmpty()) throw new Problem(Stage.SECTIONS, Kind.EMPTY);
+            return Collections.unmodifiableList(loaded);
         });
-        if (loaded.isEmpty()) throw new Problem(Stage.SECTIONS, Kind.EMPTY);
-        gate.check(Stage.SECTIONS);
-        sections = Collections.unmodifiableList(loaded);
         return sections;
     }
-    void tracks(Gate gate, Section selection, Visitor sink) throws Problem {
-        if (!sections.contains(selection)) throw new Problem(Stage.CATALOG, Kind.LOCKED);
-        pages(gate, Stage.CATALOG, "/library/sections/" + selection.id + "/all?type=10", "Metadata", selection.id, sink);
+    <T> T tracks(Gate gate, Section selection, Snapshot<T> build) throws Problem {
+        if (selection == null) throw new Problem(Stage.CATALOG, Kind.LOCKED);
+        return snapshot(gate, Stage.CATALOG, "/library/sections/" + selection.id + "/all?type=10",
+                "Metadata", selection, build);
     }
 }

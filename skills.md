@@ -10,6 +10,18 @@ Native implementation now exists alongside this instruction pack. Skill examples
 
 The curated import omits 26 third-party trees, including the previous SwiftUI and screenshot helpers. Their paths below document the original bundle. No global skill or external account is assumed. Keep the full checks and their diagnostics intact. Skip automatic installation and lock refresh. Consult available official SDK documents and [verified tools](docs/TOOLCHAIN_BASELINE.md) where necessary.
 
+## Offline verification with the recovery archive
+
+Use the original private ZIP if available. Keep it outside the checkout. With `recovery_zip` set to its location, run
+
+```sh
+python3 -B scripts/bootstrap_skills.py --check --archive "$recovery_zip"
+python3 -B scripts/validate_pack.py --archive "$recovery_zip"
+python3 -B tests/verify-guidance.py
+```
+
+The checks verify the pinned archive and lock, 31 skill trees and 206 files. Five project trees must be present locally. The curated checkout uses the archive to account for the remaining 26 trees, 51 references to their files and 20 handoff links. Validation does not extract, install or execute archived tools. The default checks still report missing local material. An archive match supplies provenance only and grants no new tool access.
+
 ## What was provisioned in September
 
 | Provenance | Count | Meaning |

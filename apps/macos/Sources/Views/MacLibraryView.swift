@@ -382,7 +382,12 @@ private struct MacDestinationContent: View {
 
     var body: some View {
         Group {
-            if let route {
+            if model.downloadsRequireReopen, model.canUseSelectedLibrary, !model.isUsingDeviceLibrary,
+               destination == .downloads || (destination == .search && offlineOnly) {
+                MacEmptyState(title: "Reopen your library", symbol: "arrow.clockwise",
+                    message: "The last save couldn’t be confirmed. Quit and reopen RevAMPed to check your saved songs and playlists.")
+                    .accessibilityIdentifier("downloads-reopen-library")
+            } else if let route {
                 if isPreparing && route.needsGroupedMusic {
                     ProgressView("Opening collection…")
                 } else {

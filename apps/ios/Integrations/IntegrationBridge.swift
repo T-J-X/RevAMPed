@@ -10,6 +10,22 @@ struct IntegrationTrack: Identifiable, Equatable, Sendable {
     let id: String
     let title: String
     let artist: String
+    // A retained original can be replaced under unchanged metadata. This
+    // value stays in the car display snapshot and never enters a route ID.
+    var offlineArtifactID: UUID? = nil
+
+    func verifyOriginal(in store: isolated LibraryStore, account: String, matching track: Track) throws {
+        try Task.checkCancellation()
+        guard !account.isEmpty, track.id.account == account, !id.isEmpty,
+              id == MusicIntentCatalog.mediaID(track.id), title == track.title, artist == track.artist,
+              let offlineArtifactID else { throw IntegrationError.contentUnavailable }
+        do {
+            try store.verifyOriginal(track, expectedArtifactID: offlineArtifactID)
+        } catch {
+            try Task.checkCancellation()
+            throw IntegrationError.contentUnavailable
+        }
+    }
 }
 
 struct IntegrationPlaylist: Identifiable, Equatable, Sendable {
@@ -64,40 +80,12 @@ extension IntegrationSavedPlaylist {
               self == IntegrationSavedPlaylist(snapshot: expected, readID: readID) else {
             throw IntegrationError.contentUnavailable
         }
-        let current = try store.downloadsSnapshot(account: account)
-        var matches = current.collections.lazy.filter { $0.id == id }.makeIterator()
-        guard let collection = matches.next(), matches.next() == nil,
-              collection.kind == .playlist, collection.title == title,
-              collection.playlistOrigin == expected.collection.playlistOrigin,
-              collection.savedAt == expected.collection.savedAt,
-              collection.playlistOccurrenceIDs == expected.occurrences.map(\.id),
-              collection.tracks == expected.occurrences.map(\.track) else {
+        do {
+            return try store.verifiedDownloadedPlaylist(expected, account: account)
+        } catch {
+            try Task.checkCancellation()
             throw IntegrationError.contentUnavailable
         }
-        let required = Set(collection.tracks.map(\.id))
-        var retained = [MediaID: OfflineTrack]()
-        for item in current.offlineTracks where required.contains(item.id) {
-            guard retained.updateValue(item, forKey: item.id) == nil else { throw IntegrationError.contentUnavailable }
-        }
-        var tracks = [Track]()
-        for occurrence in expected.occurrences {
-            try Task.checkCancellation()
-            let track = occurrence.track
-            let matches = retained[track.id].map {
-                $0.quality == .original && track.matchesRetainedOriginal($0.track, bytes: $0.bytes)
-            } ?? false
-            guard track.id.account == account,
-                  expected.availableOccurrenceIDs.contains(occurrence.id) == matches else {
-                throw IntegrationError.contentUnavailable
-            }
-            if matches { tracks.append(track) }
-        }
-        // Check the first original before replacing the queue. The player
-        // independently verifies and leases each item when it is needed.
-        guard tracks.count == availableCount, let first = tracks.first,
-              try store.localURL(for: first.id) != nil else { throw IntegrationError.contentUnavailable }
-        try Task.checkCancellation()
-        return tracks
     }
 }
 
@@ -239,6 +227,7 @@ final class IntegrationBridge {
         var browseRows: (@MainActor (Int) -> BrowseRows)? = nil
         var listeningSource: (@MainActor () -> CarPlayListening?)? = nil
         var playSavedPlaylist: (@MainActor (IntegrationSavedPlaylist) async throws -> Void)? = nil
+        var commandRevision: (@MainActor () -> UUID?)? = nil
     }
 
     private var configuration: Configuration?
@@ -337,6 +326,15 @@ final class IntegrationBridge {
         fileprivate let presentation: UUID
         fileprivate let device: UUID?
         fileprivate let playlists: UUID?
+        // Page scopes bind even an ID-only tap to its original display. Rows are
+        // bounded value snapshots and share storage with the page. Scope equality
+        // identifies the session, while selection checks the individual row.
+        fileprivate var displayed: BrowseRows?
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.configuration == rhs.configuration && lhs.presentation == rhs.presentation
+                && lhs.device == rhs.device && lhs.playlists == rhs.playlists
+        }
     }
 
     var browseScope: BrowseScope? {
@@ -357,6 +355,24 @@ final class IntegrationBridge {
         var saved: [IntegrationSavedPlaylist] = []
         var favourites: [IntegrationTrack] = []
         var recent: [IntegrationTrack] = []
+
+        func songs(from source: CarPlayNavigation.TrackSource) -> [IntegrationTrack] {
+            switch source {
+            case .library: tracks
+            case .offline: offline
+            case .recent: recent
+            case .favourites: favourites
+            }
+        }
+
+        func contains(_ choice: CarPlayNavigation.Choice) -> Bool {
+            switch choice {
+            case .song(let row, let source): songs(from: source).contains(row)
+            case .playlist(let row): playlists.contains(row)
+            case .saved(let row): saved.contains(row)
+            case .nowPlaying: false
+            }
+        }
     }
 
     struct BrowsePage: Equatable, Sendable {
@@ -386,7 +402,9 @@ final class IntegrationBridge {
                               recent: bounded(personal.recent))
         let hasQueue = configuration.hasQueue()
         guard scope == browseScope else { return nil }
-        return .init(scope: scope, rows: rows, hasQueue: hasQueue)
+        var issued = scope
+        issued.displayed = rows
+        return .init(scope: issued, rows: rows, hasQueue: hasQueue)
     }
 
     private func validateBrowser(_ scope: BrowseScope?) throws {
@@ -394,98 +412,133 @@ final class IntegrationBridge {
         if let scope, browseScope != scope { throw IntegrationError.contentUnavailable }
     }
 
+    /// Capture on the tap, before scheduling any work. A newer phone or
+    /// vehicle command can supersede this selection even during cold restore.
+    struct CarPlaySelection: Sendable {
+        fileprivate let choice: CarPlayNavigation.Choice
+        fileprivate let scope: BrowseScope
+        fileprivate let revision: UUID?
+    }
+
+    func captureSelection(_ choice: CarPlayNavigation.Choice, in scope: BrowseScope) -> CarPlaySelection {
+        .init(choice: choice, scope: scope, revision: configuration?.commandRevision?())
+    }
+
+    private func checkPending(_ selection: CarPlaySelection) throws {
+        guard configuration?.commandRevision?() == selection.revision else { throw CancellationError() }
+        try validateBrowser(selection.scope)
+    }
+
+    func playSelection(_ selection: CarPlaySelection) async throws {
+        try checkPending(selection)
+        let choice = selection.choice, scope = selection.scope
+        guard choice.isEnabled, choice != .nowPlaying,
+              scope.displayed?.contains(choice) != false else { throw IntegrationError.contentUnavailable }
+        do { try await prepare() }
+        catch { try checkPending(selection); throw error }
+        try checkPending(selection)
+        let configuration = try authorizedConfiguration()
+        let expectedID = configurationID
+        let page = browse(limit: Self.browseLimit)
+        try checkPending(selection)
+        guard let page, page.scope == scope, page.rows.contains(choice) else {
+            throw IntegrationError.contentUnavailable
+        }
+        // No suspension between the last revision check and the callback.
+        // Admission itself changes the revision, so only session checks follow.
+        switch choice {
+        case .song(let track, let source):
+            if let device = scope.device {
+                guard source != .offline, let play = configuration.playScopedTrack else { throw IntegrationError.notReady }
+                try await play(track.id, device)
+            } else if source == .offline {
+                guard let play = configuration.playDownloadedTrack else { throw IntegrationError.contentUnavailable }
+                try await play(track.id)
+            } else {
+                try await configuration.playTrack(track.id)
+            }
+        case .playlist(let playlist):
+            if let device = scope.device {
+                guard let session = scope.playlists else { throw MusicIntentError.contextChanged }
+                guard let play = configuration.playDevicePlaylist else { throw IntegrationError.notReady }
+                try await play(playlist.id, device, session)
+            } else {
+                try await configuration.playPlaylist(playlist.id)
+            }
+        case .saved(let saved):
+            guard scope.device == nil, let play = configuration.playSavedPlaylist else {
+                throw IntegrationError.contentUnavailable
+            }
+            try await play(saved)
+        case .nowPlaying:
+            throw IntegrationError.contentUnavailable
+        }
+        try validate(configurationID: expectedID, deviceContextID: scope.device)
+        try validateBrowser(scope)
+    }
+
+    // Older callers may supply a live scope without a page. Snapshot the
+    // selected row before the first await, then use the same post-restore check.
+    private func displayedRows(in scope: BrowseScope) throws -> BrowseRows {
+        try validateBrowser(scope)
+        if let displayed = scope.displayed { return displayed }
+        guard let page = browse(limit: Self.browseLimit), page.scope == scope else {
+            throw IntegrationError.contentUnavailable
+        }
+        return page.rows
+    }
+
     func playTrack(id: String, offlineOnly: Bool = false, in scope: BrowseScope? = nil) async throws {
         try await playTrack(id: id, from: offlineOnly ? .offline : .library, in: scope)
     }
 
     func playTrack(id: String, from source: CarPlayNavigation.TrackSource, in scope: BrowseScope?) async throws {
-        let offlineOnly = source == .offline
-        try validateBrowser(scope)
+        if let scope {
+            guard let row = try displayedRows(in: scope).songs(from: source).first(where: { $0.id == id }) else {
+                throw IntegrationError.contentUnavailable
+            }
+            return try await playSelection(captureSelection(.song(row, source), in: scope))
+        }
+        // Unscoped voice requests still resolve against the complete catalogue.
         try await prepare()
         let configuration = try authorizedConfiguration()
-        try validateBrowser(scope)
-        let expectedConfigurationID = configurationID
-        guard !id.isEmpty else { throw IntegrationError.contentUnavailable }
-        if let scope {
-            guard let page = browse(limit: Self.browseLimit), page.scope == scope else {
-                throw IntegrationError.contentUnavailable
-            }
-            let offered: [IntegrationTrack] = switch source {
-            case .library: page.rows.tracks
-            case .offline: page.rows.offline
-            case .recent: page.rows.recent
-            case .favourites: page.rows.favourites
-            }
-            guard offered.contains(where: { $0.id == id }) else { throw IntegrationError.contentUnavailable }
-        } else {
-            guard source == .library || source == .offline,
-                  (!offlineOnly && tracks.contains { $0.id == id }) || offlineTracks.contains(where: { $0.id == id }) else {
-                throw IntegrationError.contentUnavailable
-            }
+        let expectedID = configurationID
+        guard !id.isEmpty, source == .library || source == .offline,
+              (source == .library && tracks.contains { $0.id == id }) || offlineTracks.contains(where: { $0.id == id }) else {
+            throw IntegrationError.contentUnavailable
         }
         try Task.checkCancellation()
-        if let device = selectedDeviceContextID {
-            guard scope?.device == device, !offlineOnly else { throw MusicIntentError.contextChanged }
-            guard let play = configuration.playScopedTrack else { throw IntegrationError.notReady }
-            try await play(id, device)
-        } else if offlineOnly {
-            // Membership is a presentation hint. A separate callback must require
-            // a verified local acquisition for this exact queue occurrence.
+        guard selectedDeviceContextID == nil else { throw MusicIntentError.contextChanged }
+        if source == .offline {
             guard let play = configuration.playDownloadedTrack else { throw IntegrationError.contentUnavailable }
             try await play(id)
         } else {
             try await configuration.playTrack(id)
         }
-        try validate(configurationID: expectedConfigurationID, deviceContextID: scope?.device)
-        try validateBrowser(scope)
+        try validate(configurationID: expectedID, deviceContextID: nil)
     }
 
     func playPlaylist(id: String, in scope: BrowseScope? = nil) async throws {
-        try validateBrowser(scope)
-        try await prepare()
-        let configuration = try authorizedConfiguration()
-        try validateBrowser(scope)
-        let expectedConfigurationID = configurationID
-        let available: [IntegrationPlaylist]
         if let scope {
-            guard let page = browse(limit: Self.browseLimit), page.scope == scope else {
+            guard let row = try displayedRows(in: scope).playlists.first(where: { $0.id == id }) else {
                 throw IntegrationError.contentUnavailable
             }
-            available = page.rows.playlists
-        } else { available = playlists }
-        guard !id.isEmpty, available.contains(where: { $0.id == id && $0.trackCount > 0 }) else {
+            return try await playSelection(captureSelection(.playlist(row), in: scope))
+        }
+        try await prepare()
+        let configuration = try authorizedConfiguration()
+        let expectedID = configurationID
+        guard !id.isEmpty, playlists.contains(where: { $0.id == id && $0.trackCount > 0 }) else {
             throw IntegrationError.contentUnavailable
         }
         try Task.checkCancellation()
-        if let device = selectedDeviceContextID {
-            guard scope?.device == device, let session = scope?.playlists else { throw MusicIntentError.contextChanged }
-            guard let play = configuration.playDevicePlaylist else { throw IntegrationError.notReady }
-            try await play(id, device, session)
-        } else {
-            try await configuration.playPlaylist(id)
-        }
-        try validate(configurationID: expectedConfigurationID, deviceContextID: scope?.device)
-        try validateBrowser(scope)
+        guard selectedDeviceContextID == nil else { throw MusicIntentError.contextChanged }
+        try await configuration.playPlaylist(id)
+        try validate(configurationID: expectedID, deviceContextID: nil)
     }
 
     func playSavedPlaylist(_ selection: IntegrationSavedPlaylist, in scope: BrowseScope) async throws {
-        try validateBrowser(scope)
-        guard selection.isValid, selection.availableCount > 0, scope.device == nil else {
-            throw IntegrationError.contentUnavailable
-        }
-        try await prepare()
-        try validateBrowser(scope)
-        let configuration = try authorizedConfiguration()
-        let expectedID = configurationID
-        guard let play = configuration.playSavedPlaylist,
-              let page = browse(limit: Self.browseLimit), page.scope == scope,
-              page.rows.saved.contains(selection) else { throw IntegrationError.contentUnavailable }
-        try Task.checkCancellation()
-        // Only the offline route can dispatch this row. Missing local content
-        // must never invoke a server playlist request, even with an equal ID.
-        try await play(selection)
-        try validate(configurationID: expectedID, deviceContextID: nil)
-        try validateBrowser(scope)
+        try await playSelection(captureSelection(.saved(selection), in: scope))
     }
 
     /// Returns only the app's genuine, current selected-device projection.
@@ -652,6 +705,14 @@ struct CarPlayNavigation: Equatable, Sendable {
         case playlist(IntegrationPlaylist)
         case saved(IntegrationSavedPlaylist)
         case nowPlaying
+
+        var isEnabled: Bool {
+            switch self {
+            case .saved(let row): row.isValid && row.availableCount > 0
+            case .playlist(let row): row.trackCount > 0
+            case .song, .nowPlaying: true
+            }
+        }
     }
     struct Section: Equatable, Sendable {
         let shelf: Shelf?
@@ -687,19 +748,26 @@ struct CarPlayNavigation: Equatable, Sendable {
         let featured = Set(rows.favourites.map(\.id)).union(rows.recent.map(\.id))
         add(.listen, .songs, rows.tracks.filter { !featured.contains($0.id) }.map { .song($0, .library) })
 
-        var counts = Array(repeating: 0, count: groups.count)
+        // Share the budget across actionable shelves first. Disabled rows
+        // explain missing content when there is space, in their original order.
+        var selected = Array(repeating: IndexSet(), count: groups.count)
         var remaining = maximumItems
-        while remaining > 0 {
-            let previous = remaining
-            for index in groups.indices where remaining > 0 && counts[index] < groups[index].choices.count {
-                counts[index] += 1
-                remaining -= 1
+        for enabled in [true, false] where remaining > 0 {
+            let eligible = groups.map { group in
+                group.choices.indices.filter { group.choices[$0].isEnabled == enabled }
             }
-            if remaining == previous { break }
+            var round = 0
+            while remaining > 0 && eligible.contains(where: { round < $0.count }) {
+                for index in groups.indices where remaining > 0 && round < eligible[index].count {
+                    selected[index].insert(eligible[index][round])
+                    remaining -= 1
+                }
+                round += 1
+            }
         }
         var output = [Section]()
-        for index in groups.indices where counts[index] > 0 {
-            let choices = Array(groups[index].choices.prefix(counts[index]))
+        for index in groups.indices where !selected[index].isEmpty {
+            let choices = selected[index].map { groups[index].choices[$0] }
             if output.count == maximumSections {
                 let previous = output.removeLast()
                 output.append(Section(shelf: nil, choices: previous.choices + choices))

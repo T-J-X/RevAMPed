@@ -2,7 +2,7 @@
 // these markers. The native controller, view state, and output are *not*
 // simulated audio devices. Any attempt to access Plex fails the run.
 import Foundation
-import PlexKit
+@testable import PlexKit
 import RevAMPedDomain
 import Synchronization
 
@@ -23,6 +23,10 @@ final class HarnessController {
   var canUndoQueue: Bool { model.canUndo }
   var repeatMode: RepeatMode = .off
   var isPlaying = false
+  // Queue-only checks never deliver an end. TransportOrdering replaces
+  // this pair with its real controller cycles and callback factory.
+  let completionCycle = UUID()
+  let consumedCompletionCycle: UUID? = nil
   var wantsPlayback = false
   var error: String?
   var sourceDescription = ""
@@ -75,39 +79,51 @@ final class HarnessController {
 final class NeverNetwork {
   // A distinct, inert catalogue fixture. The production media method below
   // is never allowed to run for a local or retained original.
-  enum Stage { case servers, libraries, songs, playlists }
-  struct Page {
-    let items: [Track]
-    let nextOffset: Int?
-  }
+  enum Stage { case servers, libraries, songs, playlists, locked, cancelled, offline }
+  var total: Int?
   var discovered = [PlexServer]()
   var sections = [MusicLibrary]()
   var songs = [Track]()
   var lists = [MusicPlaylist]()
   var pageStarts = [Int]()
+  var playlistRequests = 0
+  var discoveryRequests = 0
+  var beforePlaylists: (@MainActor () -> Void)?
+  var noticesAtPage = 0
   var queriedServers = [PlexServer]()
   var next: Int?
   var fault: Stage?
+  var hold: Stage = .songs
   var suspend: (@MainActor () async -> Void)?
   func servers() async throws -> [PlexServer] {
+    discoveryRequests += 1
+    if hold == .servers { await suspend?() }
     if fault == .servers { throw PlexError.serverAccessRejected }
     return discovered
   }
   func libraries(server: PlexServer) async throws -> [MusicLibrary] {
     queriedServers.append(server)
+    if hold == .libraries { await suspend?() }
     if fault == .libraries { throw PlexError.incompatibleResponse }
     return sections
   }
   func tracks(server: PlexServer, library: MusicLibrary, start: Int, count: Int) async throws
-    -> Page
+    -> TrackPage
   {
     pageStarts.append(start)
-    let result = Page(items: songs, nextOffset: next)
-    if let suspend { await suspend() }
+    noticesAtPage = IntegrationBridge.shared.notices
+    let result = TrackPage(items: songs, total: total, nextOffset: next)
+    if hold == .songs { await suspend?() }
+    if fault == .offline { throw MusicError.serverUnavailable }
     if fault == .songs { throw PlexError.paginationChanged }
+    if fault == .locked { throw PlexError.homeProfileSelectionRequired }
+    if fault == .cancelled { throw MusicError.cancelled }
     return result
   }
   func playlists(server: PlexServer, library: MusicLibrary) async throws -> [MusicPlaylist] {
+    playlistRequests += 1
+    if hold == .playlists { await suspend?() }
+    beforePlaylists?()
     if fault == .playlists { throw PlexError.incompatibleResponse }
     return lists
   }
@@ -120,7 +136,12 @@ final class NeverNetwork {
 @MainActor
 final class IntegrationBridge {
   static let shared = IntegrationBridge()
-  func notifyLibraryChanged() {}
+  var notices = 0
+  var onChange: (@MainActor () -> Void)?
+  func notifyLibraryChanged() {
+    notices += 1
+    onChange?()
+  }
 }
 
 @MainActor
@@ -147,9 +168,9 @@ final class AppModel {
   var preferences = Preferences()
   var offlineTracks: [Track] = []
   var servers: [PlexServer] = []
-  var refreshedIDs = Set<MediaID>()
   var status: String?
-  func reloadOffline() async {}
+  func restoreDownloads() async { await reloadOffline() }
+  func prepareCurrentSavedMusic() async -> Bool { await prepareSavedMusic(epoch: epoch) }
   func refreshDeviceCatalog(_ id: DeviceLibraryID, context: UUID) async {}
   var deviceCollection = DeviceScope()
   var collection = LibraryScope()
@@ -228,8 +249,6 @@ final class AppModel {
   var connectionError: String?
   var tracks: [Track] = []
   var playlists: [MusicPlaylist] = []
-  var hasMoreTracks = false
-  var nextOffset: Int?
   var embeddedLyricsTask: Task<Void, Never>?
   var lyricsProducerID = UUID()
   var lyricsProducerCapture: UUID?
@@ -258,8 +277,16 @@ final class AppModel {
   let playback = HarnessController()
   let plex = NeverNetwork()
   var deviceMusicProjection: DeviceMusicProjection?
-  struct Retained { var byRecording: [MediaID: OfflineTrack] }
-  var downloadsSnapshot: Retained?
+  var storedDownloadsSnapshot: DownloadsSnapshot?
+  var onSavedRead: (() -> Void)?
+  var storedDownloadedPlaylists: DownloadedPlaylistsPresentation? {
+    didSet { if storedDownloadedPlaylists?.isRefreshing == true { onSavedRead?() } }
+  }
+  var storedDownloadedPlaylistOperation: DownloadedPlaylistOperation?
+  var downloadsReadID = UUID()
+  var downloadedPlaylistsReadID = UUID()
+  var downloadGeneration = UUID()
+  var downloadedBytes: Int64 = 0
   var storedFavouritesContext: FavouritesContext?
   private var pendingQueueWrites:
     [QueueSaveDestination: (operation: UUID, snapshot: QueueSnapshot)] = [:]
@@ -270,8 +297,26 @@ final class AppModel {
     prepareHook?()
     return allowAudio
   }
-  private func recoverLockedHomeProfile(_ error: any Error, context: PlexProfileContext) -> Bool {
-    false
+  // INSERT homeLock
+  var profileTask: Task<Void, Never>?
+  var homeRequestID = UUID()
+  var homeMembers: [String] = []
+  var isUnlockingProfile = false
+  var isLoadingProfiles = false
+  var profileError: String?
+  var chooserContinuations = 0
+
+  // The actual lock decision and start of the transition run here. Stop
+  // before directory access and reuse the existing retirement boundary.
+  private func resetSelectedMusicContext() -> Task<Void, Never>? {
+    let save = leaveProfile()
+    isLoading = false
+    return save
+  }
+  private func finishHomeProfileSelection(generation: UUID, departingSave: Task<Void, Never>?) async {
+    await departingSave?.value
+    guard generation == homeRequestID, !Task.isCancelled else { return }
+    chooserContinuations += 1
   }
   func enter(store: LibraryStore, principal: PlexListeningPrincipal, key: MediaID) {
     self.store = store
@@ -297,9 +342,13 @@ final class AppModel {
     return departingSave
   }
 
-  func restoreSavedLegacy() async {
+  func restoreSavedLegacy(heldBy gate: LeaseGate? = nil) async {
     guard let accountID else { return }
     let restoringEpoch = epoch
+    // INSERT restoration
+    // Hold the same visit between admission and its first cache read.
+    await gate?.wait()
+    guard restoringEpoch == epoch, !Task.isCancelled else { return }
     // INSERT resume
   }
   // INSERT model
@@ -343,6 +392,17 @@ extension AppModel {
   func wait() async { for task in Array(actions.values) { await task.value } }
 
   // INSERT controls
+}
+@MainActor struct SavedPlaylistRetryFixture {
+  let model: AppModel
+  let read: AppModel.DownloadedPlaylistsPresentation
+  // INSERT savedRetry
+}
+@MainActor struct SavedPlaylistFixture {
+  let model: AppModel
+  let snapshot: DownloadedPlaylistSnapshot
+  let context: AppModel.DownloadsContext
+  // INSERT savedControls
 }
 @main @MainActor enum QueueLifetime {
   // INSERT silence

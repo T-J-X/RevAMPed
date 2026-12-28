@@ -205,9 +205,44 @@ public struct DownloadedPlaylistSnapshot: Sendable, Identifiable {
     public var id: String { collection.id }
     public var totalOccurrenceCount: Int { occurrences.count }
     public var availableOccurrenceCount: Int { availableOccurrenceIDs.count }
-    /// Counts unique listed Track identities, not occurrences or newly verified media versions; O(n).
-    public var availableOriginalCount: Int {
-        Set(occurrences.lazy.filter { availableOccurrenceIDs.contains($0.id) }.map { $0.track.id }).count
+    // Only a transient listing retains these identities. Repeated occurrences
+    // of a recording share one entry. Never include them in routes or queues.
+    let availableArtifacts: [MediaID: UUID]
+    public var availableOriginalCount: Int { availableArtifacts.count }
+
+    /// A replacement can have identical metadata, part, version and byte count.
+    /// The player still verifies the file and leases it at acquisition time.
+    public func containsOriginal(_ item: OfflineTrack) -> Bool {
+        availableArtifacts[item.id] == item.artifactID
+    }
+
+    /// Equality for a displayed playback choice. An identical reread stays usable.
+    /// Occurrences carry the saved order, exact tracks and stable occurrence IDs.
+    public func hasSamePlaybackSelection(as other: DownloadedPlaylistSnapshot) -> Bool {
+        id == other.id && collection.account == other.collection.account &&
+            collection.kind == other.collection.kind && collection.title == other.collection.title &&
+            collection.savedAt == other.collection.savedAt && collection.playlistOrigin == other.collection.playlistOrigin &&
+            occurrences == other.occurrences && availableOccurrenceIDs == other.availableOccurrenceIDs &&
+            availableArtifacts == other.availableArtifacts
+    }
+
+    /// Bind an ordered selection to its displayed originals for this player
+    /// session only. The queue entries themselves remain safe to persist.
+    public func playbackOriginals(for entries: [QueueEntry]) throws -> [UUID: UUID] {
+        guard !entries.isEmpty else { throw LibraryStoreError.missingOccurrence }
+        var result = [UUID: UUID](minimumCapacity: entries.count)
+        var next = 0
+        for row in occurrences where availableOccurrenceIDs.contains(row.id) {
+            let entry = entries[next]
+            guard entry.track == row.track else { continue }
+            guard entry.listeningReference == nil, entry.playbackPolicy == .downloadedOnly,
+                  let artifact = availableArtifacts[entry.track.id],
+                  result.updateValue(artifact, forKey: entry.id) == nil else { throw LibraryStoreError.invalidPlaylist }
+            next += 1
+            if next == entries.count { break }
+        }
+        guard next == entries.count else { throw LibraryStoreError.missingOccurrence }
+        return result
     }
 
     /// Creates independent queue IDs in saved order with offline-only intent; changes no player/queue state.

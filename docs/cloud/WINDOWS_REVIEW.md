@@ -1,8 +1,8 @@
 # Windows review
 
-## Current result · 27 December 2026
+## Current result · 28 December 2026
 
-The native WPF desktop project and portable listening library cross-built on Linux for Windows x64. The [Windows verifier](../../apps/windows/verify.sh) passed **544 distinct synthetic checks**. The managed study launch stopped before startup with exit 150 because Linux lacks `Microsoft.WindowsDesktop.App`. Windows UI, media keys, WinRT playback and physical output remain unverified.
+The native WPF desktop project and portable listening library cross-built on Linux for Windows x64. The [Windows verifier](../../apps/windows/verify.sh) passed **637 distinct synthetic checks**. The managed study launch stopped before startup with exit 150. The Linux runtime lacks `Microsoft.WindowsDesktop.App`. Windows UI, media keys, WinRT playback and physical output remain unverified.
 
 | Check | Result |
 | --- | --- |
@@ -15,10 +15,63 @@ The native WPF desktop project and portable listening library cross-built on Lin
 | Earlier version repeat build | The first run passed 484 checks. After adding the explicit retry case, only the test source changed among the 85 inputs. All ten desktop payload hashes matched the first run. |
 | Fresh metadata cases against the earlier assembly | The new runner reproduced 41 failures among 59 new cases. All 483 previous main checks passed. |
 | Fresh metadata fix | All 542 main checks and both missing-dependency launches passed. The Windows cross-build and the portable build each reported zero warnings and errors. |
-| Shared inputs | The 85 build and test inputs include the original app icon, two PrismCore source files and four shared contracts. The portable runner and desktop used byte-identical listening assemblies. |
+| Playback selection | All 560 main checks and both missing-dependency launches passed. Each build reported zero warnings and errors. |
+| Mix attribution | All 565 main checks and both missing-dependency launches passed. Both builds reported zero warnings and errors. |
+| Resume and scrubbing | All 585 main checks and both missing-dependency launches passed. The Windows cross-build and portable build had zero warnings and errors. |
+| End of a song | All 589 main checks and both missing-dependency launches passed. Both builds reported zero warnings and errors. |
+| Library paging | All 615 main checks and both missing-dependency launches passed. Both builds reported zero warnings and errors. |
+| C81 saved selections and progress | 635 main checks and two dependency checks passed. The twenty additional cases cover queue admission, cancellation and the progress controls. |
+| Shared inputs | The 89 build and test inputs include the original app icon, two PrismCore source files and four shared contracts. The portable runner and desktop used byte-identical listening assemblies. |
 | Study artwork | All six exported SVGs matched the [shared sleeves](../../contracts/sleeves/) byte for byte. |
 
 The tests use generated diagnostic signals, invented library records, a temporary store and an in-memory HTTP handler. They make no live Plex requests and require no account. The source tree excludes generated evidence, binaries, private data and build caches.
+
+### Checking a saved selection
+
+From a saved playlist, a row or Search, choose Play, Play next or Add to queue. RevAMPed checks each distinct local file before accepting the batch. Repeated songs retain their positions. Leave the existing queue playing or paused while the check runs. Use **Cancel** or Escape to keep that queue, its position and Undo. A late click from an old check must leave a newer request alone.
+
+The [selection tests](../../apps/windows/Tests/PlaybackSelectionChecks.cs) cover unavailable files, removal, cancellation and later commands. A separate replay used the actual shell handlers with a synthetic player, UI and dispatcher. The first correction raised the result from 16 to 38 passes out of 38. With the progress controls included, 80 of 80 passed, including 21 checks starting with an empty queue and 21 with an existing queue. These tests overlap the verifier.
+
+A further check found that the dock could announce a playback cancellation while the listener was adding songs. Play, Pause and Space now control the current occurrence. Cancel in the progress strip and Escape handle the pending check. The expanded handler replay passed 125 of 125 cases, including 45 with a restored, paused or playing queue. The prior handlers passed 110.
+
+On Windows, check the first large selection before the dock opens. Repeat while playing, with high contrast and Narrator, at high display scaling and at the narrowest supported width. Confirm one useful announcement, visible focus and a reachable Cancel button. Check the audio and queue after reordering during the wait.
+
+### Confirming the end of a library
+
+A two-song fixture returned a single song without a total. The previous build stopped there. The [catalog reader](../../apps/windows/Listening/PlexCatalog.cs) now asks for the next page and confirms the end. If a page supplies the total for the first time after offset zero, it must also supply the offset. Only a completely unmarked empty page can end an unknown-length scan without it.
+
+The [synthetic server](../../apps/windows/Tests/SyntheticPlex.cs) supplied a conflicting server on an empty page, a directory and an individual row. The app rejected those replies and allowed a clean retry. Of 26 additional checks, 19 failed against C78 and all passed against C79. A separate boundary test admitted 100,000 songs after an empty confirmation page and refused one more. Verify recovery and focus through Settings on Windows with an authorized library.
+
+### Resuming playback
+
+A synthetic queue contained the same recording twice. With the saved position at 575 ms and the Windows seek callback held, the previous player sent Play at zero and saved zero back to the queue. The [player](../../apps/windows/Desktop/MediaBackend.cs) now holds Play and keeps 575 ms in the checkpoint. Pause cancels the pending start. A newer scrub replaces the destination. A refused seek or 12 seconds without confirmation leaves the target available for an explicit retry.
+
+[Twenty-four portable checks](../../apps/windows/Tests/PlaybackPositionChecks.cs) exercise the [position and Play state](../../apps/windows/Listening/PlaybackPosition.cs). Windows does not identify the request in a seek completion, so only one seek runs at a time. The reported position must be within the smaller of 50 ms and half the requested movement. A return to zero must report zero, and a nonzero resume cannot accept zero. This tolerance needs validation with actual Windows decoders.
+
+A Linux replay exercised the desktop’s queue checkpoint, active dock toggle and playback methods with a controlled dispatcher and player. An intermediate revision sent Play twice on a fast tap and lost play intent on a second scrub before Windows reported Playing. The revised player paused on the tap and resumed at the new 1,280 ms target. A queued End before Play no longer advances the queue. These observations overlap the portable checks. No desktop or audio device ran in this replay.
+
+On Windows, [repeat the study journey](../../apps/windows/README.md#native-qualification-still-required) with a saved position, two scrubs, a track change and an interruption. Check the first audible sample, the persisted queue and the media-key state together.
+
+### When a song ends
+
+The [Windows player](../../apps/windows/Listening/PlaybackPosition.cs) distinguishes a Pause command from Windows reporting that playback has paused. A command cancels the current play request. A status update changes the dock and leaves the current song eligible for a subsequent End event. A newer start, seek or replacement rules out an old End.
+
+A Linux replay sent 22 callback sequences through the desktop’s [End handler](../../apps/windows/Desktop/MainWindow.xaml.cs) and [queue navigation](../../apps/windows/Desktop/Transport.cs). The previous version missed six finishes when a simulated pause came first. In the revised version, eight finishes offered the correct next occurrence of a repeated recording and one cleared the position for the sleep timer. The other 13 sequences never advanced. The replay used a simulated Windows player and stopped at the request to play the next song.
+
+On Windows, compare a natural finish, Pause just before the end and a sleep timer set to the end of the song. Repeat after a route interruption and with two consecutive copies of one recording. Check the current occurrence, play count and media controls. Record the order of native playback-state and End callbacks.
+
+### Two artists with the same song title
+
+When two playable songs share a title and have different known artists, [Song Mix and daily recommendations](../../apps/windows/Listening/Discovery.cs) identify the artist who inspired the mix. In a saved-only view, only eligible downloads count. A single available credit keeps the shorter title. Artist placeholders, file paths and URLs stay out of the added credit.
+
+| Synthetic selection | Earlier heading | Current heading |
+| --- | --- | --- |
+| Signal by North | Inspired by “Signal” | Inspired by “Signal” (North) |
+| Signal by South | Inspired by “Signal” | Inspired by “Signal” (South) |
+
+Two of the [five additional checks](../../apps/windows/Tests/MixChecks.cs) reproduced the ambiguity on the earlier listening assembly. A separate ten-case replay of the desktop’s portable mix and row-label code kept the same ranked order, evidence recording and queue destination. For example, the pick **Reply** by Echo retained its own identity while the reason changed to **Ambient, like “Signal” (North)**. These observations overlap the main suite.
+
+On Windows, open each recording’s **Make a Song Mix** action with the keyboard. Check the heading and listen to the suggested row, Play, Add and More actions with Narrator. Confirm **Ctrl+P** previews the chosen recording and **Play next** queues that recording. Repeat at narrow width and with long artist names.
 
 ### What changed in direct playback
 
@@ -45,6 +98,14 @@ Windows checks the fresh metadata on opening and whenever a stream needs renewal
 The [W20 checks](../../apps/windows/Tests/AdmissionChecks.cs) cover 29 openings, 29 renewals and one retry after correction. At each level, they exercise a matching or omitted field and reject conversion, remux, null, a boolean and a padded value. Other controls retain the track and disc numbers and ignore a conversion verdict on an unselected version. Rejected renewals retire the reader and leave the destination buffer untouched. The earlier assembly failed 20 opening checks, 20 renewal checks and the retry case.
 
 A separate 124-case replay of C35b changed only the 16 incorrect approvals for conversion and null. That replay overlaps the regular suite and does not establish the semantics of optional pagination fields on single-item lookups.
+
+### When a selected recording disappears
+
+Previously, selecting a missing original or an unavailable entry in Up Next could save the new occurrence and stop the current song before the player discovered the problem. [Playback selection](../../apps/windows/Listening/PlaybackSelection.cs) now verifies a local copy or requests fresh direct-play permission before [changing the queue](../../apps/windows/Desktop/Transport.cs). The same player receives the verified read handle or admitted stream. No remote audio range is requested to make this decision. A revoked session still retires its protected playback.
+
+The [18 additional checks](../../apps/windows/Tests/PlaybackSelectionChecks.cs) cover a restored placeholder, a changed file of the same length, a failed save, cancellation, superseding selections, refusal by the server and successful handoff. A stricter intermediate run caught a generic message for a changed recording ID. The final run distinguishes that case and directs the listener to reopen the library in Settings → Connected Services.
+
+A separate Linux replay used the selection and transport methods with a player double and real portable queue persistence. Five of six unavailable choices had replaced the saved occurrence. All six now preserve it and produce one notice. Three valid choices still advance. Three more checks passed for originals that disappeared after verification. These observations overlap the regular suite. Actual keyboard focus, Narrator feedback, uninterrupted audio output and recovery from a later decoder or byte-range failure still need Windows qualification.
 
 ## Reproduce the checks
 

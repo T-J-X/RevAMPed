@@ -180,7 +180,9 @@ public class ActivitySearchTest {
         ui.tap("Pause"); ui.settle();
         ui.app.unpin(reason); ui.settle();
         assertTrue(ui.app.vault.playback(library.current(), null).isFile());
-        ui.tap("Play"); ui.settle();
+        assertFalse(see("Play").isEnabled());
+        assertFalse(see("Play").performClick());
+        ui.app.player.play(); ui.settle();  // Exercise dispatch even though the dock blocks the action.
         assertFalse(ui.app.player.wanted);
         assertFalse(ui.app.player.playing);
         assertTrue(ui.app.player.failure.startsWith("Saved copy unavailable"));

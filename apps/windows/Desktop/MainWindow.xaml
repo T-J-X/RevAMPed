@@ -16,7 +16,8 @@
                     <ColumnDefinition Width="Auto"/>
                     <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
-                <Button Style="{StaticResource Icon}" Content="&#xE768;" ToolTip="Play now" IsEnabled="{Binding CanPlay}"
+                <Button Style="{StaticResource Icon}" Content="&#xE768;" ToolTip="{Binding PlayHint}" IsEnabled="{Binding CanPlay}"
+                        ToolTipService.ShowOnDisabled="True" AutomationProperties.HelpText="{Binding PlayHint}"
                         AutomationProperties.Name="{Binding PlayLabel}" AutomationProperties.AutomationId="PlayRow" Click="PlayRow"/>
                 <Border Grid.Column="1" Width="40" Height="40" Margin="6,0,12,0" CornerRadius="4">
                     <Border.Background><ImageBrush ImageSource="{Binding Image}" Stretch="Uniform"/></Border.Background>
@@ -63,13 +64,14 @@
             <RowDefinition Height="*"/>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
         <Grid.ColumnDefinitions>
             <ColumnDefinition Width="Auto"/>
             <ColumnDefinition Width="*"/>
         </Grid.ColumnDefinitions>
 
-        <Grid Grid.RowSpan="3" Grid.ColumnSpan="2" IsHitTestVisible="False" Background="{DynamicResource Atmosphere}">
+        <Grid Grid.RowSpan="4" Grid.ColumnSpan="2" IsHitTestVisible="False" Background="{DynamicResource Atmosphere}">
             <Viewbox x:Name="Ribbon" Stretch="Fill" VerticalAlignment="Stretch">
                 <Canvas Width="1200" Height="820">
                     <Path Fill="{DynamicResource RibbonColour}"
@@ -81,7 +83,7 @@
             </Viewbox>
         </Grid>
 
-        <Border x:Name="Rail" Grid.Row="0" Grid.RowSpan="2" Margin="16,16,4,0" Width="206" Padding="10,14"
+        <Border x:Name="Rail" Grid.Row="0" Grid.RowSpan="3" Margin="16,16,4,0" Width="206" Padding="10,14"
                 Style="{StaticResource Surface}">
             <DockPanel>
                 <StackPanel x:Name="BrandBlock" DockPanel.Dock="Top" Margin="0,0,0,22">
@@ -153,7 +155,19 @@
             </DockPanel>
         </Border>
 
-        <Border x:Name="Dock" Grid.Row="2" Grid.ColumnSpan="2" Style="{StaticResource Surface}" Margin="16,12,16,16"
+        <Border x:Name="SelectionProgress" Grid.Column="1" Grid.Row="2" Style="{StaticResource Surface}"
+                Visibility="Collapsed" Margin="18,4,18,4" Padding="12,2,0,2" CornerRadius="16">
+            <DockPanel>
+                <ContentControl x:Name="SelectionCancel" DockPanel.Dock="Right" Focusable="False" VerticalAlignment="Center"/>
+                <Path Stroke="{DynamicResource Accent}" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                      Data="M 1,8 L 1,12 M 6,4 L 6,16 M 11,1 L 11,19 M 16,6 L 16,14 M 21,8 L 21,12"
+                      VerticalAlignment="Center" Margin="0,0,10,0" IsHitTestVisible="False"/>
+                <TextBlock x:Name="SelectionMessage" VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,2,8,2"
+                           FontWeight="SemiBold" AutomationProperties.LiveSetting="Polite"/>
+            </DockPanel>
+        </Border>
+
+        <Border x:Name="Dock" Grid.Row="3" Grid.ColumnSpan="2" Style="{StaticResource Surface}" Margin="16,12,16,16"
                 CornerRadius="28" Padding="12,8">
             <Grid>
                 <Grid.ColumnDefinitions>

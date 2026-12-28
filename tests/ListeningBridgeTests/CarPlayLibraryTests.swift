@@ -16,7 +16,9 @@ import Testing
     var personal: CarPlayListening?
     var saved = [IntegrationSavedPlaylist(id: "trip", readID: UUID(), title: "Trip", availableCount: 3, totalCount: 4)]
     var selected: (@MainActor (IntegrationSavedPlaylist) async throws -> Void)?
+    var selectedSong: (@MainActor (String) async throws -> Void)?
     var songs = [IntegrationTrack(id: "song", title: "Arrival", artist: "Fixture")]
+    var playlists = [IntegrationPlaylist(id: "trip", title: "Trip", trackCount: 4)]
     var hasQueue = true
 
     func install(savedPlayback: Bool = true) {
@@ -31,11 +33,14 @@ import Testing
             ensureReady: { [unowned self] in restored?() },
             deviceLibraryContextID: { [unowned self] in device ? epoch : nil },
             playScopedTrack: { [unowned self] _, _ in calls.append("device") },
-            playDownloadedTrack: { [unowned self] _ in calls.append("offline") },
+            playDownloadedTrack: { [unowned self] id in
+                try await selectedSong?(id)
+                calls.append("offline")
+            },
             presentationID: { [unowned self] in epoch },
             browseRows: { [unowned self] limit in
                 .init(tracks: Array(songs.prefix(limit)), offline: Array(songs.prefix(limit)),
-                      playlists: [.init(id: "trip", title: "Trip", trackCount: 4)], saved: saved)
+                      playlists: playlists, saved: saved)
             },
             listeningSource: { [unowned self] in personal }
         )
@@ -106,6 +111,45 @@ private func fixtureSource(allowHistory: Bool = true, count: Int = 200) throws -
                 }
             }
         }
+    }
+
+    @Test func oneDownloadSlotKeepsThePlayableSongAndLargerMenusExplainMissingMusic() async throws {
+        let f = CarPlayFixture()
+        let missing = IntegrationSavedPlaylist(id: "missing", readID: UUID(), title: "Missing",
+                                               availableCount: 0, totalCount: 4)
+        f.saved = [missing]
+        f.install()
+        let one = CarPlayNavigation(maximumTabs: 4, maximumItems: 1, maximumSections: 1)
+        let page = try #require(f.bridge.browse(limit: one.maximumItems))
+        let choices = one.sections(for: .downloads, page: page).flatMap(\.choices)
+        #expect(choices == [.song(f.songs[0], .offline)])
+        let song = try #require(choices.first)
+        let tap = f.bridge.captureSelection(song, in: page.scope)
+        try await f.bridge.playSelection(tap)
+        #expect(f.calls == ["offline"])
+
+        let two = CarPlayNavigation(maximumTabs: 4, maximumItems: 2, maximumSections: 1)
+        let merged = two.sections(for: .downloads, page: page)
+        #expect(merged.count == 1 && merged.first?.shelf == nil)
+        #expect(merged.first?.choices == [.saved(missing), song])
+        #expect(merged.first?.choices.map(\.isEnabled) == [false, true])
+    }
+
+    @Test func disabledRowsCannotCrowdOutPlayableRowsWithinOneShelfOrFoldedTabs() throws {
+        let f = CarPlayFixture()
+        f.hasQueue = false
+        f.songs = []
+        let saved = f.saved[0]
+        let playlist = f.playlists[0]
+        f.saved.insert(.init(id: "absent", readID: UUID(), title: "Absent", availableCount: 0, totalCount: 2), at: 0)
+        f.playlists.insert(.init(id: "empty", title: "Empty", trackCount: 0), at: 0)
+        f.install()
+        let page = try #require(f.bridge.browse(limit: 2))
+        let folded = CarPlayNavigation(maximumTabs: 1, maximumItems: 2, maximumSections: 1)
+        let actions = folded.sections(for: .listen, page: page).flatMap(\.choices)
+        #expect(actions == [.saved(saved), .playlist(playlist)])
+        let normal = CarPlayNavigation(maximumTabs: 4, maximumItems: 2, maximumSections: 2)
+        #expect(normal.sections(for: .playlists, page: page).flatMap(\.choices).map(\.isEnabled) == [false, true])
     }
 
     @Test func onlyAnIssuedAvailableDownloadUsesTheOfflinePlaylistCallback() async throws {
@@ -268,6 +312,84 @@ private func silence(in directory: URL) throws -> URL {
 }
 
 extension CarPlayLibraryTests {
+    @Test(arguments: ["repeated-first", "later"])
+    func replacingAnIdenticalPartRequiresANewSavedChoice(_ position: String) async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("RevAMPed-CarPlay-\(UUID())")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = try silence(in: root)
+        var pcm = try Data(contentsOf: source)
+        let store = try LibraryStore(root: root)
+        var target = song(1)
+        let part = MediaPart(id: "part-1", path: "/library/parts/1/study.wav",
+                             size: Int64(pcm.count), mediaVersionID: "11")
+        target.parts = [part]
+        let other = song(2)
+        let order = position == "repeated-first" ? [target, other, target] : [other, other, target]
+        for track in [target, other] {
+            _ = try await store.importOriginalFile(source, track: track, part: track.parts[0], retentionID: track.id.key)
+        }
+        let previous = QueueSnapshot(entries: [QueueEntry(track: other)])
+        try await store.saveQueue(previous, account: "71")
+        try await store.saveDownloadedPlaylistSnapshot(collectionID: "trip", account: "71", title: "Trip",
+            origin: .plex(.init(account: "71", server: "server", library: "playlists", key: "road")),
+            occurrences: order.map { DownloadedPlaylistOccurrence(track: $0) })
+        let before = try #require(try await store.downloadedPlaylistSnapshots(account: "71").first)
+        let originals = try await store.downloadsSnapshot(account: "71").offlineTracks
+        let old = try #require(originals.first { $0.id == target.id })
+        let f = CarPlayFixture()
+        var checked = [Track]()
+        var attempts = 0
+        var songAttempts = 0
+        func display(_ snapshot: DownloadedPlaylistSnapshot, _ item: OfflineTrack) {
+            f.saved = [.init(snapshot: snapshot, readID: UUID())]
+            f.songs = [.init(id: MusicIntentCatalog.mediaID(item.id), title: item.track.title,
+                             artist: item.track.artist, offlineArtifactID: item.artifactID)]
+            let rows = f.songs
+            f.selectedSong = { id in
+                songAttempts += 1
+                let row = try #require(rows.first { $0.id == id })
+                try await row.verifyOriginal(in: store, account: "71", matching: try #require(item.retainedEdition))
+            }
+            f.selected = { selection in
+                attempts += 1
+                checked = try await selection.verifiedTracks(in: store, account: "71", expected: snapshot)
+            }
+        }
+        display(before, old)
+        f.install()
+        let page = try #require(f.bridge.browse(limit: 10))
+        let saved = try #require(page.rows.saved.first)
+        let tap = f.bridge.captureSelection(.saved(saved), in: page.scope)
+        let songTap = f.bridge.captureSelection(.song(try #require(page.rows.offline.first), .offline), in: page.scope)
+
+        // Change one synthetic sample in the import source. Both managed copies are valid.
+        pcm[pcm.count - 2] = 1
+        try pcm.write(to: source)
+        _ = try await store.importOriginalFile(source, track: target, part: part, retentionID: target.id.key)
+        let replaced = try await store.downloadsSnapshot(account: "71").offlineTracks
+        let fresh = try #require(replaced.first { $0.id == target.id })
+        #expect(old.track == fresh.track && old.bytes == fresh.bytes && old.artifactID != fresh.artifactID)
+        let after = try #require(try await store.downloadedPlaylistSnapshots(account: "71").first)
+        #expect(after.occurrences == before.occurrences && after.availableOccurrenceIDs == before.availableOccurrenceIDs)
+        // Until the phone publishes a fresh read, the old menu still matches the displayed row.
+        await #expect(throws: IntegrationError.self) { try await f.bridge.playSelection(tap) }
+        await #expect(throws: IntegrationError.self) { try await f.bridge.playSelection(songTap) }
+        #expect(songAttempts == 1 && attempts == 1 && checked.isEmpty && f.calls.isEmpty)
+        #expect(await store.queue(account: "71") == previous)
+
+        display(after, fresh)
+        await #expect(throws: IntegrationError.self) { try await f.bridge.playSelection(songTap) }
+        let next = try #require(f.bridge.browse(limit: 10))
+        let current = try #require(next.rows.saved.first)
+        try await f.bridge.playSelection(f.bridge.captureSelection(.saved(current), in: next.scope))
+        #expect(songAttempts == 1 && attempts == 2 && checked == order && f.calls == ["saved"])
+        let currentSong = try #require(next.rows.offline.first)
+        try await f.bridge.playSelection(f.bridge.captureSelection(.song(currentSong, .offline), in: next.scope))
+        #expect(songAttempts == 2 && f.calls == ["saved", "offline"])
+        #expect(await store.queue(account: "71") == previous)
+    }
+
     @Test(arguments: ["cold", "manual-release", "removed", "missing", "more-available", "changed-part", "replaced-after-display",
                        "wrong-size", "updated-rating", "corrupt", "foreign", "reordered"])
     func onDiskSavedOrderIsVerifiedBeforeTheOfflineCommand(_ scenario: String) async throws {

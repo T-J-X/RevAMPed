@@ -24,6 +24,9 @@ extension LibraryStore {
     public func downloadsSnapshot(account: String) throws -> DownloadsSnapshot {
         try Self.checkDownloadCancellation()
         guard !account.isEmpty else { throw LibraryStoreError.invalidScope }
+        // Never combine an unavailable file list with jobs and collections
+        // from a manifest that may already have been replaced on disk.
+        try requireCurrentManifest()
         let tracks = downloads(account: account)
         let bytes = uniqueRetainedBytes(for: tracks)
         let available = Set(tracks.map(\.artifactID))

@@ -35,6 +35,7 @@ public final class MainActivity extends Chrome {
         Page(String title) { this.title = title; }
     }
     private static final Glyph.Kind[] TABS = {LISTEN, LIBRARY, PLAYLISTS, DOWNLOADS, SEARCH};
+    private enum PlayControl { PLAYER, DOCK, LISTEN }
     private static final class Route {
         final Page page;
         final String id;
@@ -277,7 +278,8 @@ public final class MainActivity extends Chrome {
 
     private void render(boolean navigating) {
         if (isFinishing() || isDestroyed()) return;
-        View focused = getCurrentFocus();
+        // Only preserve focus from the content being replaced, never another window.
+        View focused = findViewById(android.R.id.content).findFocus();
         int caret = !navigating && app.library == lib && searchField != null && focused == searchField ?
                 searchField.getSelectionStart() : -1;
         searchField = null;
@@ -285,6 +287,7 @@ public final class MainActivity extends Chrome {
         finder.retire();
         Object key = menuFocus != null ? menuFocus : focused != null ? focused.getTag() : null;
         Object occurrenceFocus = !navigating && app.library == lib && key instanceof android.util.Pair ? key : null;
+        boolean restorePlay = !navigating && app.library == lib && key instanceof PlayControl && hasWindowFocus();
         menuFocus = null;
         retireMix();
         app.main.removeCallbacks(clock);
@@ -397,7 +400,7 @@ public final class MainActivity extends Chrome {
                 body.addView(retry, body.indexOfChild(scroll), margins);
             }
         }
-        if (player.failure != null) {
+        if (player.failure != null && !retired(lib.queue.current())) {
             TextView error = text(player.failure, 15, 600, theme.danger);
             error.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
             span(page, error); gap(page, 12);
@@ -429,6 +432,10 @@ public final class MainActivity extends Chrome {
         if (caret >= 0 && searchField != null) {
             searchField.requestFocus();
             searchField.setSelection(Math.min(caret, searchField.length()));
+        } else if (restorePlay) {
+            // Finish the handoff in this redraw. A later post could steal a new search or route's focus.
+            View replacement = root.findViewWithTag(key);
+            if (replacement != null && replacement.isEnabled()) replacement.requestFocus();
         }
         boolean showRetry = app.writeFailed && !showingSaveFailure && (largeText || height < 480);
         showingSaveFailure = app.writeFailed;
@@ -523,6 +530,18 @@ public final class MainActivity extends Chrome {
         return surround;
     }
 
+    private boolean retired(Library.Entry entry) {
+        return entry != null && entry.savedDigest != null && !lib.available(entry);
+    }
+    private ImageView playButton(boolean primary) {
+        ImageView button = playIcon(player.wanted, player::toggle, primary);
+        button.setTag(primary ? PlayControl.PLAYER : PlayControl.DOCK);
+        if (retired(lib.queue.current())) unavailable(button, "Saved copy unavailable");
+        return button;
+    }
+    private TextView openLibrary() {
+        return action("Open Library", LIBRARY, true, () -> destination(1));
+    }
     private void dock(LinearLayout parent) {
         Track t = lib.current();
         LinearLayout outer = column();
@@ -531,7 +550,9 @@ public final class MainActivity extends Chrome {
         inset(dock, 11, 9); glass(dock, 24);
         LinearLayout detail = row();
         detail.addView(cover(t, 44)); gap(detail, 12);
-        LinearLayout labels = pair(t.title(), player.wanted && !player.playing ? "Preparing…" : t.artist());
+        boolean missing = retired(lib.queue.current());
+        LinearLayout labels = pair(t.title(), missing ? "Saved copy unavailable" :
+                player.wanted && !player.hasStarted() ? "Preparing…" : t.artist());
         for (int i = 0; i < labels.getChildCount(); i++) {
             if (labels.getChildAt(i) instanceof TextView) {
                 TextView text = (TextView)labels.getChildAt(i);
@@ -539,9 +560,10 @@ public final class MainActivity extends Chrome {
             }
         }
         grow(detail, labels);
-        activate(detail, "Now Playing, " + t.title() + ", " + t.artist(), () -> push(Page.NOW));
+        activate(detail, "Now Playing, " + t.title() + ", " + t.artist() +
+                (missing ? ". Saved copy unavailable" : ""), () -> push(Page.NOW));
         grow(dock, detail);
-        dock.addView(playIcon(player.wanted, player::toggle, false));
+        dock.addView(playButton(false));
         if (here() != Page.QUEUE) dock.addView(icon(QUEUE, "Up Next", () -> push(Page.QUEUE)));
         span(outer, dock); span(parent, outer);
     }
@@ -578,16 +600,20 @@ public final class MainActivity extends Chrome {
         hero.addView(sleeve);
         gap(hero, 18);
         LinearLayout labels = column();
-        span(labels, text(lib.current() == null ? "FROM YOUR LIBRARY" :
-                player.playing ? "NOW PLAYING" : "CONTINUE", 11, 700, theme.detail));
+        boolean missing = retired(lib.queue.current());
+        span(labels, text(missing ? "SAVED COPY UNAVAILABLE" : lib.current() == null ? "FROM YOUR LIBRARY" :
+                player.hasStarted() ? "NOW PLAYING" : "CONTINUE", 11, 700, theme.detail));
         gap(labels, 8);
         span(labels, title(lib.current() == null ? t.album() : t.title(), wide ? 32 : 23));
         gap(labels, 4); span(labels, detail(t.artist()));
         gap(labels, 16);
-        labels.addView(action(lib.current() == null ? "Play album" : player.wanted ? "Pause" : "Play",
+        TextView button = missing ? openLibrary() :
+                action(lib.current() == null ? "Play album" : player.wanted ? "Pause" : "Play",
                 player.wanted ? PAUSE : PLAY, true, () -> {
                     if (lib.current() == null) play(albumTracks(t)); else player.toggle();
-                }));
+                });
+        if (!missing) button.setTag(PlayControl.LISTEN);
+        labels.addView(button);
         if (largeText) span(hero, labels); else grow(hero, labels);
         span(page, hero);
         recommendations(page, null, false, false);
@@ -743,11 +769,15 @@ public final class MainActivity extends Chrome {
         }
         for (int i = 0; i < (full ? hits.size() : Math.min(3, hits.size())); i++) {
             Discovery.Hit hit = hits.get(i);
-            song(parent, hit.track, full ? hit.track.artist() : hit.reason,
+            // "More from …" already names the artist. Other reasons need a separate credit.
+            boolean namesArtist = hit.relation == Discovery.Hit.SAME_ARTIST;
+            boolean qualifyActions = !full || hits.stream().anyMatch(other ->
+                    other != hit && other.track.title().equals(hit.track.title()));
+            song(parent, hit.track, namesArtist ? hit.reason : hit.track.artist(),
                     () -> play(Collections.singletonList(hit.track.id), offline),
                     () -> songMenu(hit.track, offline), list == null ? null :
                     () -> addTo(list, Collections.singletonList(hit.track.id)),
-                    null, 0, 0, false, full ? hit.reason : null);
+                    null, 0, 0, false, namesArtist ? null : hit.reason, qualifyActions);
         }
         if (!full && list == null && !offline) {
             gap(parent, 6);
@@ -802,7 +832,7 @@ public final class MainActivity extends Chrome {
                         "Use Save offline on a tone, album or playlist. Only verified copies appear here." :
                         "Imported originals already live in Library. Downloads is reserved for copies you choose to keep from a connected library."));
                 gap(page, 18);
-                page.addView(action("Open Library", LIBRARY, true, () -> destination(1)));
+                page.addView(openLibrary());
                 return;
             }
             gap(page, 10);
@@ -817,7 +847,7 @@ public final class MainActivity extends Chrome {
             gap(page, 12);
         }
         String chosen = offline ? downloadFilter : filter;
-        LinearLayout types = row();
+        ViewGroup types = actionRows(6);
         for (String category : offline ? new String[]{"Albums", "Artists", "Playlists", "Tracks"} :
                 new String[]{"Albums", "Artists", "Tracks", "Favourites"}) {
             TextView item = action(category, null, category.equals(chosen), () -> {
@@ -826,9 +856,9 @@ public final class MainActivity extends Chrome {
                 render(false);
             });
             item.setSelected(category.equals(chosen));
-            types.addView(item); gap(types, 6);
+            types.addView(item);
         }
-        span(page, horizontal(types));
+        span(page, types);
         gap(page, 14);
         query(offline, false);
     }
@@ -864,7 +894,7 @@ public final class MainActivity extends Chrome {
         span(page, searchRow);
         if (showFilters) {
             gap(page, 9);
-            LinearLayout chips = row();
+            ViewGroup chips = actionRows(7);
             for (String label : new String[]{"Artist","Album","Title","Genre","Year","Codec","Format"}) {
                 String prefix = label.toLowerCase(Locale.ROOT) + ":";
                 chips.addView(action(label, null, false, () -> {
@@ -876,9 +906,8 @@ public final class MainActivity extends Chrome {
                     getSystemService(android.view.inputmethod.InputMethodManager.class)
                             .showSoftInput(field, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);
                 }));
-                gap(chips, 7);
             }
-            span(page, horizontal(chips));
+            span(page, chips);
         }
         gap(page, 12);
         span(page, target);
@@ -1006,10 +1035,11 @@ public final class MainActivity extends Chrome {
     }
     private void song(LinearLayout parent, Track track, String subtitle, Runnable tap, Runnable menu, Runnable quickAdd,
                       Library.Entry occurrence, int position, int total, boolean current) {
-        song(parent, track, subtitle, tap, menu, quickAdd, occurrence, position, total, current, null);
+        song(parent, track, subtitle, tap, menu, quickAdd, occurrence, position, total, current, null, false);
     }
     private void song(LinearLayout parent, Track track, String subtitle, Runnable tap, Runnable menu, Runnable quickAdd,
-                      Library.Entry occurrence, int position, int total, boolean current, String explanation) {
+                      Library.Entry occurrence, int position, int total, boolean current, String explanation,
+                      boolean qualifyActions) {
         String place = position + " of " + total;
         String spoken = track.title() + (occurrence == null ? "" : ", " + place);
         LinearLayout line = row();
@@ -1018,8 +1048,8 @@ public final class MainActivity extends Chrome {
         trackButton.addView(cover(track, 52));
         gap(trackButton, 12);
         LinearLayout metadata = pair(track.title(), occurrence == null ? subtitle : place + " · " + subtitle);
-        String facts = occurrence != null && occurrence.savedDigest != null && !lib.available(occurrence)
-                ? "Saved copy unavailable" : songLabels.format(track);
+        boolean missing = retired(occurrence);
+        String facts = missing ? "Saved copy unavailable" : songLabels.format(track);
         if (explanation != null) {
             gap(metadata, 3); span(metadata, text(explanation, 14, 530, theme.accent));
         }
@@ -1029,14 +1059,25 @@ public final class MainActivity extends Chrome {
         grow(trackButton, metadata);
         activate(trackButton, (current ? "Open Now Playing, " : "Play ") + spoken + ". " + subtitle +
                 (explanation == null ? "" : ". " + explanation) + (facts.isEmpty() ? "" : ". " + facts), tap);
+        if (missing && !current) unavailable(trackButton, "Saved copy unavailable");
         grow(line, trackButton);
-        if (quickAdd != null) line.addView(icon(ADD, "Add " + track.title(), quickAdd));
-        ImageView actions = icon(MORE, "Actions for " + spoken, menu);
+        String actionSubject = qualifyActions ? spoken + ", " + track.artist() : spoken;
+        LinearLayout buttons = line;
+        if (quickAdd != null && largeText) {
+            buttons = column();
+            line.addView(buttons, dp(48), WRAP_CONTENT);
+        }
+        if (quickAdd != null) {
+            buttons.addView(icon(ADD, "Add " + actionSubject, quickAdd));
+            if (largeText) gap(buttons, 4);
+        }
+        ImageView actions = missing && current ? icon(LIBRARY, "Open Library", () -> destination(1)) :
+                icon(MORE, "Actions for " + actionSubject, menu);
         if (occurrence != null) {
             trackButton.setTag(android.util.Pair.create(occurrence.uid, false));
             actions.setTag(android.util.Pair.create(occurrence.uid, true));
         }
-        line.addView(actions);
+        buttons.addView(actions);
         span(parent, line);
     }
     private void album() {
@@ -1154,6 +1195,11 @@ public final class MainActivity extends Chrome {
                 "\n\nOutput\n" + (current ? player.sound.outputDescription() : "No active route for this recording") +
                 ". Output format and resampling are unverified.");
     }
+    private void unavailableSelection() {
+        notice(lib.study ? "A tone is unavailable. Check Downloads for repairs." :
+                lib.connected ? "The selection changed. Open the library again." :
+                "An original is unavailable. Add it again from Library.");
+    }
     private void play(List<String> ids) { play(ids, savedContext()); }
     private void play(List<String> ids, boolean saved) {
         if (ids.isEmpty()) return;
@@ -1163,7 +1209,7 @@ public final class MainActivity extends Chrome {
             if (!currentMix(batch, saved)) return;
             Map<String, String> binding = saved ? lib.savedEdition(batch) : null;
             if (saved && binding == null) { notice("These saved copies are no longer available."); return; }
-            player.replace(batch, binding);
+            if (!player.replace(batch, binding)) { unavailableSelection(); return; }
             app.collectUnused();
         };
         if (lib.queue.upcoming(false).isEmpty()) replace.run();
@@ -1181,6 +1227,7 @@ public final class MainActivity extends Chrome {
         if (!currentMix(ids, saved)) return;
         Map<String, String> binding = saved ? lib.savedEdition(ids) : null;
         if (saved && binding == null) { notice("These saved copies are no longer available."); return; }
+        if (!lib.acceptsQueue(ids, binding)) { unavailableSelection(); return; }
         player.capture();
         lib.queue.add(ids, next, binding);
         player.cancelBoundary();
@@ -1274,8 +1321,8 @@ public final class MainActivity extends Chrome {
         });
     }
     private void playlistControls(LinearLayout target, Library.Playlist list) {
-        LinearLayout actions = row();
-        actions.addView(action("Add songs", ADD, false, () -> selectTracks(list))); gap(actions, 8);
+        ViewGroup actions = actionRows(8);
+        actions.addView(action("Add songs", ADD, false, () -> selectTracks(list)));
         actions.addView(action("Edit", MORE, false, () -> {
             Library.Playlist shown = list.copy();
             java.util.function.BooleanSupplier current = () -> {
@@ -1303,12 +1350,11 @@ public final class MainActivity extends Chrome {
             });
         }));
         if (listUndo != null && listUndo.key.equals(list.key)) {
-            gap(actions, 8);
             TextView undo = action("Undo", null, false, this::undoPlaylist);
             undo.setTag(UNDO_FOCUS);
             actions.addView(undo);
         }
-        span(target, horizontal(actions)); gap(target, 12);
+        span(target, actions); gap(target, 12);
     }
     private void editOccurrence(Library.Playlist list, Library.Entry entry, BitSet matches) {
         android.util.Pair<String, Boolean> key = android.util.Pair.create(entry.uid, true);
@@ -1445,26 +1491,24 @@ public final class MainActivity extends Chrome {
         }
         if (lib.current() == null) {
             section(page, "Your queue is empty");
-            page.addView(action("Open Library", LIBRARY, true, () -> destination(1))); return;
+            page.addView(openLibrary()); return;
         }
         section(page, "Current");
         Track current = lib.current();
         song(page, current, current.artist(), () -> push(Page.NOW), () -> songMenu(current, q.current().savedDigest != null, q.current()),
                 null, q.current(), q.index + 1, q.entries.size(), true);
-        LinearLayout actions = row();
+        ViewGroup actions = actionRows(8);
         actions.addView(action("Save queue", ADD, false, this::saveQueue));
         if (q.entries.size() > q.index + 2 || !q.original.isEmpty()) {
-            gap(actions, 8);
             actions.addView(action(q.original.isEmpty() ? "Shuffle" : "Restore order", null,
                     !q.original.isEmpty(), () -> {
                         player.capture();
                         q.shuffle(new Random()); player.cancelBoundary(); app.changed();
                     }));
         }
-        gap(actions, 8);
         actions.addView(action("Repeat · " + new String[]{"Off", "All", "One"}[q.repeat], null, q.repeat != 0,
                 () -> { q.repeat = (q.repeat + 1) % 3; player.cancelBoundary(); app.changed(); }));
-        span(page, horizontal(actions));
+        span(page, actions);
         section(page, "Next");
         if (q.entries.size() == q.index + 1) span(page, detail("No upcoming tracks."));
         for (int i = q.index + 1; i < Math.min(q.index + 1 + pageLimit, q.entries.size()); i++) {
@@ -1525,9 +1569,14 @@ public final class MainActivity extends Chrome {
         span(meta, title(t.title(), 27)); gap(meta, 4);
         span(meta, text(t.artist() + " · " + t.album(), 16, 500, theme.detail));
         Library.Entry playingEntry = lib.queue.current();
-        String facts = playingEntry.savedDigest != null && !lib.available(playingEntry)
-                ? "Saved copy unavailable" : songLabels.format(t);
-        if (!facts.isEmpty()) { gap(meta, 5); span(meta, text(facts, 14, 570, theme.detail)); }
+        boolean missing = retired(playingEntry);
+        String facts = missing ? "Saved copy unavailable" : songLabels.format(t);
+        if (!facts.isEmpty()) {
+            gap(meta, 5);
+            TextView label = text(facts, 14, 570, missing ? theme.danger : theme.detail);
+            if (missing) label.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+            span(meta, label);
+        }
         grow(track, meta);
         boolean saved = lib.favourites.contains(t.id);
         ImageView heart = icon(saved ? SAVED : HEART, saved ? "Remove favourite" : "Favourite", () -> favourite(t));
@@ -1535,13 +1584,18 @@ public final class MainActivity extends Chrome {
         track.addView(heart);
         span(panel, track);
         gap(panel, 10);
+        if (missing) {
+            span(panel, openLibrary());
+            gap(panel, 10);
+        }
         seek = new SeekBar(this);
         seek.setContentDescription("Playback position");
         seek.setMax(t.durationMs);
         seek.setProgress(player.position());
         styleSlider(seek);
         String currentID = player.occurrence();
-        seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+        if (missing) unavailable(seek, "Saved copy unavailable");
+        else seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             public void onProgressChanged(SeekBar bar, int progress, boolean user) {
                 if (!user || !currentID.equals(player.occurrence())) return;
                 elapsed.setText(time(progress));
@@ -1565,8 +1619,12 @@ public final class MainActivity extends Chrome {
         LinearLayout controls = row();
         glass(controls, 42);
         inset(controls, 8, 8);
-        grow(controls, icon(PREVIOUS, "Previous or restart", player::previous));
-        controls.addView(playIcon(player.wanted, player::toggle, true));
+        ImageView previous = icon(PREVIOUS, "Previous or restart", player::previous);
+        if (missing && (player.position() > 3000 || !lib.dispatchable(player.adjacent(false)))) {
+            unavailable(previous, "Saved copy unavailable");
+        }
+        grow(controls, previous);
+        controls.addView(playButton(true));
         ImageView next = icon(NEXT, "Next", player::next);
         if (!player.canNext()) {
             next.setEnabled(false);
@@ -1577,19 +1635,19 @@ public final class MainActivity extends Chrome {
         }
         grow(controls, next);
         span(panel, controls);
-        if (player.wanted && !player.playing) span(panel, detail("Preparing audio…"));
+        if (player.wanted && !player.hasStarted()) span(panel, detail("Preparing audio…"));
         gap(panel, 12);
-        LinearLayout tools = row();
-        tools.addView(action("Up Next", QUEUE, false, () -> push(Page.QUEUE))); gap(tools, 8);
-        tools.addView(action("Add", ADD, false, () -> destinationPicker(Collections.singletonList(t.id))));
-        gap(tools, 8);
-        boolean savedEntry = lib.queue.current().savedDigest != null;
-        tools.addView(icon(MORE, "Song actions", () -> songMenu(t, savedEntry, playingEntry)));
-        gap(tools, 4);
+        ViewGroup tools = actionRows(8);
+        tools.addView(action("Up Next", QUEUE, false, () -> push(Page.QUEUE)));
+        if (!missing) {
+            tools.addView(action("Add", ADD, false, () -> destinationPicker(Collections.singletonList(t.id))));
+            tools.addView(icon(MORE, "Song actions", () -> songMenu(t, playingEntry.savedDigest != null, playingEntry)));
+        }
         soundBypass = icon(EQ, "Enable equalizer", player.sound::toggle);
         tools.addView(soundBypass);
-        span(panel, horizontal(tools));
-        span(panel, option("Audio details", t.study() ? "Generated test tone" : t.remote ? "Online recording" : "Imported recording", () -> details(t)));
+        span(panel, tools);
+        if (!missing) span(panel, option("Audio details", t.study() ? "Generated test tone" :
+                t.remote ? "Online recording" : "Imported recording", () -> details(t)));
         timerText = detail(player.sleepMode == null ? "Off" : player.sleepMode);
         LinearLayout timer = row();
         inset(timer, 6, 10);

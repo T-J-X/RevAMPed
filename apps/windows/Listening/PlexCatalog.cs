@@ -186,7 +186,8 @@ internal sealed partial class PlexSession
         return root.Field("MediaContainer");
     }
 
-    private async Task Pages(Grant grant, string path, string key, Action<JsonElement, JsonElement> admit, CancellationToken ct)
+    private async Task Pages(Grant grant, string path, string key, Action<JsonElement, JsonElement> admit,
+        CancellationToken ct, string? trackSection = null, Action<JsonElement>? validateContainer = null)
     {
         int offset = 0;
         long? total = null;
@@ -207,7 +208,10 @@ internal sealed partial class PlexSession
                 start = Header(headers, "X-Plex-Container-Start");
                 expected = Header(headers, "X-Plex-Container-Total-Size");
             });
+            validateContainer?.Invoke(container);
             var rows = container.Items(key, container.Integer("size") == 0);
+            // Empty track pages skip the row callback, including the scope check.
+            if (trackSection != null && rows.Length == 0) CheckSectionSource(container, trackSection);
             var bodyStart = container.Integer("offset");
             var bodyExpected = container.Integer("totalSize");
             if ((start != null && bodyStart != null && start != bodyStart) ||
@@ -215,14 +219,19 @@ internal sealed partial class PlexSession
             start ??= bodyStart;
             expected ??= bodyExpected;
             int next = offset + rows.Length;
-            if ((start ?? 0) != offset || (page > 0 && expected != total) ||
+            bool unmarked = start == null && expected == null;
+            bool emptyProof = trackSection != null && unmarked && total == null && rows.Length == 0;
+            // A server can cap tracks below the requested page size. Require an
+            // offset on every later nonempty reply and keep any declared total stable.
+            if ((!emptyProof && (start ?? 0) != offset) ||
+                (page > 0 && (trackSection == null || total != null) && expected != total) ||
                 (container.Integer("size") is long count && count != rows.Length) ||
                 expected < next || expected > 100000 || next > 100000 ||
                 (rows.Length == 0 && expected > next) ||
-                (start == null && expected == null && rows.Length >= PageSize)) throw Changed();
+                (trackSection != null ? rows.Length > PageSize : unmarked && rows.Length >= PageSize)) throw Changed();
             total = expected;
             foreach (var item in rows) { ct.ThrowIfCancellationRequested(); admit(item, container); }
-            if (rows.Length == 0 || next == total || (start == null && total == null)) return;
+            if (rows.Length == 0 || next == total || (trackSection == null && unmarked)) return;
             offset = next;
         }
         throw Changed();
@@ -234,13 +243,19 @@ internal sealed partial class PlexSession
             if (library != null || !presentedServers.Contains(serverID)) throw new PlexException(PlexFault.Denied);
             var result = await Authorized(serverID, async grant =>
             {
+                // The selected machine changes only after the whole directory succeeds.
+                void CheckServer(JsonElement node)
+                {
+                    if (!Matches(node, "machineIdentifier", grant.Machine)) throw new PlexException(PlexFault.Denied);
+                }
                 var loaded = new Dictionary<string, Section>();
                 await Pages(grant, "/library/sections", "Directory", (row, _) =>
                 {
+                    CheckServer(row);
                     if (row.Optional("type") != "artist") return;
                     if (!loaded.TryAdd(row.NumberID("key"), new(row.Text("title"), row.Optional("uuid"))))
                         throw Wire.Invalid();
-                }, ct);
+                }, ct, validateContainer: CheckServer);
                 return loaded;
             }, ct);
             ct.ThrowIfCancellationRequested();
@@ -302,7 +317,7 @@ internal sealed partial class PlexSession
                         AdditionalGenres = genres.Length > 1 ? genres[1..] : null,
                         Rendition = part == null ? null : RenditionID(id, part)
                     });
-                }, ct);
+                }, ct, trackSection: sectionID);
                 return (admitted, tracks);
             }, ct);
             ct.ThrowIfCancellationRequested();

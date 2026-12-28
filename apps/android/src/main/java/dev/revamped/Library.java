@@ -262,11 +262,22 @@ final class Library {
                 !damaged.contains(entry.id) && retained().contains(entry.id));
     }
 
+    private boolean playableRecording(String id) {
+        Track track = tracks.get(id);
+        return track != null && track.libraryScope.equals(scope()) &&
+                !unavailable.contains(id) && !damaged.contains(id);
+    }
+
+    // Admit the whole selection before changing the queue. Preserve order and duplicates.
+    boolean acceptsQueue(List<String> ids, Map<String, String> saved) {
+        if (ids.isEmpty() || saved != null && !saved.equals(savedEdition(ids))) return false;
+        for (String id : ids) if (!playableRecording(id)) return false;
+        return true;
+    }
+
     // Recheck at dispatch. The file is still verified on the preparation worker before decoding.
     boolean dispatchable(Entry entry) {
-        if (entry == null || unavailable.contains(entry.id) || damaged.contains(entry.id)) return false;
-        Track track = tracks.get(entry.id);
-        return track != null && track.libraryScope.equals(scope()) && available(entry);
+        return entry != null && playableRecording(entry.id) && available(entry);
     }
 
     boolean hasEvidence(Playlist source) {

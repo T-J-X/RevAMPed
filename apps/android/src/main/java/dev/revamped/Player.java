@@ -7,10 +7,13 @@ import android.os.SystemClock;
 
 import java.io.File;
 import java.io.FileInputStream;
+import java.io.IOException;
 import java.util.List;
 
 /** Main-thread transport. Native callbacks must match the current generation and occurrence. */
 final class Player {
+    private static final String MISSING_SAVED = "Saved copy unavailable. Choose another recording in Library.";
+    private static final String ONLINE_UNAVAILABLE = "Online playback unavailable. Check Connected Services or try another recording.";
     private final RevAMPed app;
     final SoundEngine sound;
     private final AudioManager audio;
@@ -18,9 +21,12 @@ final class Player {
             .setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build();
     private final AudioFocusRequest focus;
     private MediaPlayer media;
-    private MediaDataSource remote;
+    private ConnectedServices.OnlineSource remote;
     private boolean preparingRemote;
-    private boolean ownsFocus, registered, seeking, buffering;
+    private boolean ownsFocus, registered, buffering;
+    private PendingSeek pendingSeek;
+    private long traversal;
+    private long localCopyRevision;
     private volatile long serial;
     private String bound;
     boolean wanted, playing;
@@ -40,7 +46,7 @@ final class Player {
         if (!hasTrack() || !app.library.history.enabled()) return;
         ListeningHistory history = app.library.history;
         try {
-            if (!playing || seeking || buffering || media == null || !media.isPlaying()) {
+            if (!playing || buffering || media == null || !media.isPlaying()) {
                 history.interrupt();
                 return;
             }
@@ -85,9 +91,12 @@ final class Player {
     boolean hasTrack() { return app.library != null && app.library.current() != null; }
     String occurrence() { return hasTrack() ? queue().current().uid : ""; }
     long generation() { return serial; }
+    // A live scrub keeps the same listening screen. PlaybackService uses
+    // playing separately so the system clock is held at zero speed.
+    boolean hasStarted() { return playing || pendingSeek != null && pendingSeek.live; }
     int position() {
         if (!hasTrack()) return 0;
-        if (playing && !seeking && media != null) {
+        if (playing && media != null) {
             try { return Math.max(0, Math.min(media.getCurrentPosition(), app.library.current().durationMs)); }
             catch (IllegalStateException ignored) { return queue().positionMs; }
         }
@@ -96,15 +105,15 @@ final class Player {
     void capture() { if (hasTrack() && occurrence().equals(bound)) queue().positionMs = position(); }
 
     void replace(List<String> tracks) { replace(tracks, null); }
-    void replace(List<String> tracks, java.util.Map<String, String> saved) {
-        if (saved != null && !saved.equals(app.library.savedEdition(tracks))) return;
-        if (tracks.isEmpty() || !app.library.tracks.keySet().containsAll(tracks)) return;
+    boolean replace(List<String> tracks, java.util.Map<String, String> saved) {
+        if (!app.library.acceptsQueue(tracks, saved)) return false;
         unload();
         cancelBoundary();
         app.library.history.resetPass();
         queue().replace(tracks, saved);
         app.save();
         play();
+        return true;
     }
     void jump(String uid) {
         int index = Library.locate(queue().entries, uid);
@@ -153,23 +162,33 @@ final class Player {
         if (media != null && playing) {
             clearBoundaryWait();
             discardNext();
-            app.library.history.interrupt();
-            seeking = true;
-            try { media.seekTo(queue().positionMs, MediaPlayer.SEEK_CLOSEST); }
-            catch (IllegalStateException e) { fail("Seeking failed. Play again to resume."); }
+            // Keep the play request and session, but stop the old playhead.
+            // Further scrubs only replace the saved target while waiting.
+            playing = false;
+            app.main.removeCallbacks(checkpoint);
+            restartObservation();
+            try {
+                media.pause();
+                submitSeek(media, serial, true);
+            } catch (RuntimeException e) { fail("Seeking failed. Play again to resume."); }
         }
         app.save();
+        publishPosition();
+    }
+    private void publishPosition() {
         for (Runnable listener : new java.util.ArrayList<>(app.playheadListeners)) listener.run();
     }
     void toggle() { if (wanted) pause(); else play(); }
-    private boolean checkEdition() {
-        if (app.library.dispatchable(queue().current())) return true;
-        fail(unavailableMessage());
-        return false;
+    private boolean checkPlayback() {
+        if (!app.library.dispatchable(queue().current())) { fail(unavailableMessage()); return false; }
+        if (remote == null) return true;
+        // The worker can revoke this stream before its UI update reaches us.
+        // Recheck the exact lease on prepare and every confirmed seek.
+        try { remote.checkActive(); return true; }
+        catch (IOException retired) { fail(sourceFailure(remote, ONLINE_UNAVAILABLE)); return false; }
     }
     private String unavailableMessage() {
-        if (queue().current().savedDigest != null)
-            return "Saved copy unavailable. Restore it in Downloads or choose a new recording.";
+        if (queue().current().savedDigest != null) return MISSING_SAVED;
         if (app.library.damaged.contains(queue().current().id))
             return "Offline copy damaged. Save this tone again in Downloads.";
         return app.library.study ? "This tone is unavailable. Check storage and try again." :
@@ -185,8 +204,7 @@ final class Player {
         wanted = true;
         failure = null;
         long revision = serial;
-        if (!checkEdition()) return;
-        String retained = app.library.digests.get(track.id);
+        if (!checkPlayback()) return;
         try {
             app.startForegroundService(new Intent(app, PlaybackService.class));
         } catch (RuntimeException refused) {
@@ -194,16 +212,29 @@ final class Player {
             return;
         }
         app.publish();
+        prepareSource(track, revision);
+    }
+
+    // Only a successful publication for the pending recording can supersede its read.
+    // The main thread owns this revision, independently of the playback generation.
+    void verifiedLocalCopy(String id) {
+        if (wanted && media == null && hasTrack() && id.equals(queue().current().id)) localCopyRevision++;
+    }
+
+    private void prepareSource(Track track, long revision) {
         Vault vault = app.vault;
+        String retained = app.library.digests.get(track.id);
+        long observed = localCopyRevision;
         preparingRemote = track.remote;
         app.preparing.execute(() -> {
             if (serial != revision) return;
             try {
                 if (track.remote) {
-                    MediaDataSource stream = app.services.authorize(track, () -> serial == revision);
+                    ConnectedServices.OnlineSource stream = app.services.authorize(track, () -> serial == revision);
                     app.main.post(() -> {
                         if (!valid(revision)) { closeRemote(stream); return; }
                         remote = stream;
+                        if (!checkPlayback()) return;
                         delivered = "Online · server approved direct play";
                         prepare(null, revision);
                     });
@@ -211,15 +242,21 @@ final class Player {
                 }
                 File source = vault.playback(track, retained, () -> serial == revision);
                 app.main.post(() -> {
-                    if (!valid(revision) || !checkEdition()) return;
+                    if (!valid(revision) || !checkPlayback()) return;
                     delivered = delivery(track, retained);
                     prepare(source, revision);
                 });
             } catch (Exception missing) {
                 app.main.post(() -> {
                     if (!valid(revision)) return;
-                    if (track.remote) { fail("Online playback unavailable. Check Connected Services or try another recording."); return; }
-                    if (!checkEdition()) return;
+                    if (track.remote) { fail(ONLINE_UNAVAILABLE); return; }
+                    if (!checkPlayback()) return;
+                    if (observed != localCopyRevision) {
+                        // The old descriptor could fail after a same-digest repair. Verify the
+                        // published file on the worker without restarting the service or queue.
+                        prepareSource(app.library.current(), revision);
+                        return;
+                    }
                     if (retained != null && retained.equals(app.library.digests.get(track.id))) app.library.damaged.add(track.id);
                     if (!track.study()) app.library.unavailable.add(track.id);
                     fail(track.study() ? "This tone is unavailable. Check storage and try again." :
@@ -313,7 +350,7 @@ final class Player {
     }
 
     private Library.Entry successor() {
-        if (!playing || !wanted || !ownsFocus || media == null || remote != null || seeking || buffering ||
+        if (!playing || !wanted || !ownsFocus || media == null || remote != null || buffering ||
                 !hasTrack() || app.library.connected || app.cancelJob != null || app.writeFailed ||
                 sleepTarget != null || sleepUntil > 0 || !app.settings.getBoolean("prepareNext", true)) return null;
         Library.Queue q = queue();
@@ -341,6 +378,10 @@ final class Player {
         app.publish();
     }
     void reconcileNext() {
+        // A deliberate, verified re-save can make the same digest available again.
+        if (MISSING_SAVED.equals(failure) && hasTrack() && app.library.dispatchable(queue().current())) {
+            failure = null;
+        }
         if (wanted && hasTrack() && !app.library.dispatchable(queue().current())) {
             // A save can finish, a pin can disappear or a damaged copy can be discovered
             // while an item is preparing or playing. Retire both decoders synchronously.
@@ -384,7 +425,7 @@ final class Player {
         bound = occurrence();
         delivered = delivery(next.track, next.digest);
         playing = wanted = true;
-        seeking = buffering = false;
+        buffering = false;
         callbacks(media, serial);
         boolean safeRoute = sound.bind(media, next.track);
         prior.release();
@@ -407,15 +448,18 @@ final class Player {
         return promote(next);
     }
     private void boundary(MediaPlayer ended, long generation) {
-        if (!valid(generation) || media != ended || awaitingStart != null) return;
+        if (!playing || !valid(generation) || media != ended || awaitingStart != null) return;
         if (started()) return;
         if (!linkedNext() || !candidate.matches(successor())) { complete(); return; }
         // Some drivers post completion before MEDIA_INFO_STARTED_AS_NEXT. This timer
         // only detects missing confirmation. It never starts a linked player.
         app.library.history.interrupt();
-        awaitingStart = () -> {
-            awaitingStart = null;
-            if (valid(generation) && media == ended && !started()) complete();
+        awaitingStart = new Runnable() {
+            @Override public void run() {
+                if (this != awaitingStart) return;
+                awaitingStart = null;
+                if (playing && valid(generation) && media == ended && !started()) complete();
+            }
         };
         app.main.postDelayed(awaitingStart, 350);
     }
@@ -433,6 +477,67 @@ final class Player {
         }
         return fallback;
     }
+
+    // MediaPlayer does not identify a completed seek. Submit just one at a
+    // time, for both a saved start and a live scrub. The queue keeps the
+    // newest target until this decoder has acknowledged that exact request.
+    private final class PendingSeek implements Runnable, MediaPlayer.OnSeekCompleteListener {
+        final MediaPlayer decoder;
+        final long generation;
+        final int target;
+        final boolean live;
+        PendingSeek(MediaPlayer decoder, long generation, boolean live) {
+            this.decoder = decoder;
+            this.generation = generation;
+            this.target = queue().positionMs;
+            this.live = live;
+        }
+        private boolean current() {
+            return pendingSeek == this && media == decoder && valid(generation);
+        }
+        @Override public void run() {
+            if (current()) fail("Couldn’t reach the selected position. Tap Play to retry.");
+        }
+        @Override public void onSeekComplete(MediaPlayer player) {
+            if (player != decoder || !current()) return;
+            clearSeek();
+            startAtPosition(decoder, generation, target, live);
+        }
+    }
+    private void clearSeek() {
+        if (pendingSeek != null) app.main.removeCallbacks(pendingSeek);
+        pendingSeek = null;
+    }
+    private void submitSeek(MediaPlayer decoder, long generation, boolean live) {
+        PendingSeek seek = new PendingSeek(decoder, generation, live);
+        pendingSeek = seek;
+        decoder.setOnSeekCompleteListener(seek);
+        app.main.postDelayed(seek, 15_000);
+        decoder.seekTo(seek.target, MediaPlayer.SEEK_CLOSEST);
+    }
+    private void startAtPosition(MediaPlayer ready, long generation, int confirmed, boolean live) {
+        if (!valid(generation) || ready != media || playing || !ownsFocus || !checkPlayback()) return;
+        try {
+            if (queue().positionMs != confirmed) {
+                submitSeek(ready, generation, live);
+                return;
+            }
+            // A seek restarts the same decoder and queue occurrence. An end
+            // captured before this restart cannot finish the new traversal.
+            listenForEnd(ready, generation);
+            ready.start();
+            playing = true;
+            if (!sound.bind(ready, app.library.current())) { pause(); return; }
+            restartObservation();
+            app.main.postDelayed(checkpoint, 5000);
+            if (live) {
+                // A full Activity refresh would detach a focused slider or
+                // cancel a new gesture while the last reply is arriving.
+                reconcileNext();
+                publishPosition();
+            } else app.publish();
+        } catch (RuntimeException error) { fail("Audio couldn’t start. Check your output and try again."); }
+    }
     private void prepare(File file, long generation) {
         try (FileInputStream in = file == null ? null : new FileInputStream(file)) {
             MediaPlayer next = new MediaPlayer();
@@ -440,25 +545,16 @@ final class Player {
             next.setAudioAttributes(attributes);
             next.setWakeMode(app, PowerManager.PARTIAL_WAKE_LOCK);
             next.setOnPreparedListener(ready -> {
-                if (!valid(generation) || media != ready || !checkEdition()) return;
+                if (!valid(generation) || media != ready || playing || pendingSeek != null || !checkPlayback()) return;
                 try {
                     ownsFocus = audio.requestAudioFocus(focus) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
                     if (!ownsFocus) { fail("Another app has audio focus. Try Play again."); return; }
-                    if (queue().positionMs > 0) {
-                        seeking = true;
-                        ready.seekTo(queue().positionMs, MediaPlayer.SEEK_CLOSEST);
-                    }
                     IntentFilter filter = new IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
                     if (android.os.Build.VERSION.SDK_INT >= 33) {
                         app.registerReceiver(unplugged, filter, Context.RECEIVER_NOT_EXPORTED);
                     } else app.registerReceiver(unplugged, filter);
                     registered = true;
-                    ready.start();
-                    playing = true;
-                    if (!sound.bind(ready, app.library.current())) { pause(); return; }
-                    restartObservation();
-                    app.main.postDelayed(checkpoint, 5000);
-                    app.publish();
+                    startAtPosition(ready, generation, 0, false);
                 } catch (RuntimeException error) { fail("Audio couldn’t start. Check your output and try again."); }
             });
             callbacks(next, generation);
@@ -468,12 +564,6 @@ final class Player {
         } catch (Exception e) { fail(sourceFailure(remote, "Couldn’t prepare this recording. Check its format and try again.")); }
     }
     private void callbacks(MediaPlayer next, long generation) {
-        next.setOnSeekCompleteListener(player -> {
-            if (!valid(generation) || player != media) return;
-            seeking = false;
-            restartObservation();
-            reconcileNext();
-        });
         next.setOnInfoListener((player, what, extra) -> {
             if (!valid(generation) || player != media) return false;
             if (what == MediaPlayer.MEDIA_INFO_BUFFERING_START || what == MediaPlayer.MEDIA_INFO_BUFFERING_END) {
@@ -487,7 +577,13 @@ final class Player {
             if (valid(generation) && media == failed) fail(sourceFailure(remote, "Android couldn’t play this file. Try another recording."));
             return true;
         });
-        next.setOnCompletionListener(ended -> boundary(ended, generation));
+        listenForEnd(next, generation);
+    }
+    private void listenForEnd(MediaPlayer decoder, long generation) {
+        long pass = ++traversal;
+        decoder.setOnCompletionListener(ended -> {
+            if (pass == traversal) boundary(ended, generation);
+        });
     }
     private static void closeRemote(MediaDataSource stream) {
         try { stream.close(); } catch (java.io.IOException ignored) { }
@@ -510,12 +606,13 @@ final class Player {
     }
     void unload() {
         serial++;
+        clearSeek();
         clearBoundaryWait();
         discardNext();
         app.main.removeCallbacks(checkpoint);
         app.main.removeCallbacks(sample);
         if (app.library != null) app.library.history.interrupt();
-        seeking = buffering = false;
+        buffering = false;
         bound = null;
         wanted = playing = false;
         failure = delivered = null;

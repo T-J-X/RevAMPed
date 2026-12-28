@@ -93,6 +93,210 @@ struct DownloadedCollectionOccurrenceTests {
         }
     }
 
+    /// Keep the generated WAV header and byte count intact while changing one sample.
+    private func changeSample(at file: URL) throws {
+        var bytes = try Data(contentsOf: file)
+        bytes[bytes.count - 2] ^= 1
+        try bytes.write(to: file)
+    }
+
+    @Test func savedSelectionSurvivesReopenButNotReorderedRepeats() async throws {
+        let root = try directory(); defer { try? FileManager.default.removeItem(at: root) }
+        let source = try wave(at: root)
+        let store = try LibraryStore(root: root)
+        let a = track(), b = track(key: "B"), missing = track(key: "missing")
+        for song in [a, b] {
+            _ = try await store.importOriginalFile(source, track: song, part: song.parts[0], retentionID: "manual")
+        }
+        let rows = [a, missing, b, a].map { DownloadedPlaylistOccurrence(track: $0) }
+        let queue = QueueSnapshot(entries: [QueueEntry(track: b)], position: 0.03)
+        try await store.saveQueue(queue, account: account)
+        let collection = try await store.saveDownloadedPlaylistSnapshot(collectionID: "trip", account: account,
+            title: "Trip", origin: .localPlaylist(account: account, id: UUID()), occurrences: rows)
+        let displayed = try #require(try await store.downloadedPlaylistSnapshots(account: account).first)
+        let reopened = try LibraryStore(root: root)
+        let current = try #require(try await reopened.downloadedPlaylistSnapshots(account: account).first)
+        #expect(displayed.hasSamePlaybackSelection(as: current))
+        #expect(try await reopened.verifiedDownloadedPlaylist(displayed, account: account,
+            startingAt: rows[3].id) == [a, b, a])
+        let sparse: Set<UUID> = [rows[3].id, rows[1].id, rows[2].id]
+        #expect(try await reopened.verifiedDownloadedPlaylist(displayed, account: account,
+            selectedOccurrenceIDs: sparse) == [b, a])
+        let invalidSelections: [Set<UUID>] = [[], [rows[1].id], [rows[0].id, UUID()]]
+        for ids in invalidSelections {
+            await #expect(throws: LibraryStoreError.missingOccurrence) {
+                try await reopened.verifiedDownloadedPlaylist(displayed, account: account, selectedOccurrenceIDs: ids)
+            }
+        }
+        for start in [rows[0].id, rows[1].id, UUID()] {
+            await #expect(throws: LibraryStoreError.missingOccurrence) {
+                try await reopened.verifiedDownloadedPlaylist(displayed, account: account,
+                    startingAt: start, selectedOccurrenceIDs: sparse)
+            }
+        }
+        await #expect(throws: LibraryStoreError.invalidScope) {
+            try await reopened.verifiedDownloadedPlaylist(displayed, account: "fixture-bob")
+        }
+
+        // Swap only the occurrence IDs of the two A rows. Tracks, availability and date still match.
+        var ids = rows.map(\.id)
+        ids.swapAt(0, 3)
+        try await reopened.saveDownloadCollection(.init(id: collection.id, account: account, title: collection.title,
+            kind: .playlist, tracks: collection.tracks, savedAt: collection.savedAt, playlistOccurrenceIDs: ids,
+            playlistOrigin: collection.playlistOrigin))
+        let reordered = try #require(try await reopened.downloadedPlaylistSnapshots(account: account).first)
+        #expect(reordered.availableOccurrenceIDs == displayed.availableOccurrenceIDs)
+        #expect(!displayed.hasSamePlaybackSelection(as: reordered))
+        await #expect(throws: LibraryStoreError.missingOccurrence) {
+            try await reopened.verifiedDownloadedPlaylist(displayed, account: account)
+        }
+        #expect(await reopened.queue(account: account) == queue)
+        #expect(await reopened.leases.isEmpty)
+    }
+
+    @Test func playbackOriginalsRequireAnOrderedSubsetWithDistinctQueueOccurrences() async throws {
+        let root = try directory(); defer { try? FileManager.default.removeItem(at: root) }
+        let source = try wave(at: root)
+        let store = try LibraryStore(root: root)
+        let a = track(), b = track(key: "B"), missing = track(key: "missing")
+        let first = try await store.importOriginalFile(source, track: a, part: a.parts[0], retentionID: "manual")
+        let second = try await store.importOriginalFile(source, track: b, part: b.parts[0], retentionID: "manual")
+        let rows = [a, missing, b, a].map { DownloadedPlaylistOccurrence(track: $0) }
+        try await store.saveDownloadedPlaylistSnapshot(collectionID: "trip", account: account, title: "Trip", occurrences: rows)
+        let saved = try #require(try await store.downloadedPlaylistSnapshots(account: account).first)
+        let entries = saved.makeAvailableQueueEntries()
+        try #require(entries.map(\.track) == [a, b, a])
+        let bindings = try saved.playbackOriginals(for: entries)
+        #expect(bindings == [entries[0].id: first.artifactID, entries[1].id: second.artifactID, entries[2].id: first.artifactID])
+        #expect(Set(bindings.keys).isDisjoint(with: rows.map(\.id)))
+        let repeats = [entries[0], entries[2]]
+        #expect(try saved.playbackOriginals(for: repeats) == [entries[0].id: first.artifactID, entries[2].id: first.artifactID])
+        let tail = [entries[1], entries[2]]
+        #expect(try saved.playbackOriginals(for: tail) == [entries[1].id: second.artifactID, entries[2].id: first.artifactID])
+
+        var changed = a
+        changed.title = "Changed after display"
+        let mismatches: [[QueueEntry]] = [
+            [], [QueueEntry(track: missing, playbackPolicy: .downloadedOnly)],
+            [QueueEntry(track: changed, playbackPolicy: .downloadedOnly)],
+            [entries[1], entries[0], entries[2]],
+            repeats + [entries[0].repeatedOccurrence()]
+        ]
+        for input in mismatches {
+            #expect(throws: LibraryStoreError.missingOccurrence) { try saved.playbackOriginals(for: input) }
+        }
+        #expect(throws: LibraryStoreError.invalidPlaylist) {
+            try saved.playbackOriginals(for: [entries[0], entries[0]])
+        }
+        #expect(throws: LibraryStoreError.self) {
+            try saved.playbackOriginals(for: [entries[0], QueueEntry(track: b)])
+        }
+        #expect(await store.leases.isEmpty)
+    }
+
+    @Test func gainingOrLosingAnOriginalRequiresARefreshedSavedSelection() async throws {
+        let root = try directory(); defer { try? FileManager.default.removeItem(at: root) }
+        let source = try wave(at: root)
+        let store = try LibraryStore(root: root)
+        let a = track(), b = track(key: "B")
+        _ = try await store.importOriginalFile(source, track: a, part: a.parts[0], retentionID: "manual")
+        let rows = [a, b, a].map { DownloadedPlaylistOccurrence(track: $0) }
+        try await store.saveDownloadedPlaylistSnapshot(collectionID: "trip", account: account, title: "Trip", occurrences: rows)
+        let partial = try #require(try await store.downloadedPlaylistSnapshots(account: account).first)
+        #expect(try await store.verifiedDownloadedPlaylist(partial, account: account) == [a, a])
+        try changeSample(at: source)
+        _ = try await store.importOriginalFile(source, track: b, part: b.parts[0], retentionID: "manual")
+        let complete = try #require(try await store.downloadedPlaylistSnapshots(account: account).first)
+        #expect(!partial.hasSamePlaybackSelection(as: complete))
+        await #expect(throws: LibraryStoreError.missingOccurrence) {
+            try await store.verifiedDownloadedPlaylist(partial, account: account)
+        }
+        #expect(try await store.verifiedDownloadedPlaylist(complete, account: account) == [a, b, a])
+        let lost = try #require(await store.localURL(for: b.id))
+        try FileManager.default.removeItem(at: lost)
+        await #expect(throws: LibraryStoreError.missingOccurrence) {
+            try await store.verifiedDownloadedPlaylist(complete, account: account, selectedOccurrenceIDs: [rows[0].id])
+        }
+        let remaining = try #require(try await store.downloadedPlaylistSnapshots(account: account).first)
+        #expect(remaining.hasSamePlaybackSelection(as: partial))
+        #expect(try await store.verifiedDownloadedPlaylist(remaining, account: account) == [a, a])
+        #expect(await store.leases.isEmpty)
+    }
+
+    @Test func samePartReplacementBetweenSelectionAndLeaseCannotSatisfyTheOldChoice() async throws {
+        let root = try directory(); defer { try? FileManager.default.removeItem(at: root) }
+        let source = try wave(at: root)
+        let store = try LibraryStore(root: root)
+        let a = track(size: Int64(try Data(contentsOf: source).count))
+        let old = try await store.importOriginalFile(source, track: a, part: a.parts[0], retentionID: "manual")
+        let queue = QueueSnapshot(entries: [QueueEntry(track: track(key: "previous"))], position: 0.02)
+        try await store.saveQueue(queue, account: account)
+        try await store.saveDownloadedPlaylistSnapshot(collectionID: "trip", account: account, title: "Trip",
+            occurrences: [.init(track: a), .init(track: a)])
+        let displayed = try #require(try await store.downloadedPlaylistSnapshots(account: account).first)
+        let accepted = try await store.verifiedDownloadedPlaylist(displayed, account: account)
+        try #require(accepted == [a, a])
+        let held = try #require(await store.acquireOriginalPlaybackLease(matching: a, expectedArtifactID: old.artifactID))
+
+        try changeSample(at: source)
+        let fresh = try await store.importOriginalFile(source, track: a, part: a.parts[0], retentionID: "manual")
+        try #require(fresh.track == old.track && fresh.bytes == old.bytes && fresh.artifactID != old.artifactID)
+        let current = try #require(try await store.downloadedPlaylistSnapshots(account: account).first)
+        #expect(current.occurrences == displayed.occurrences)
+        #expect(current.availableOccurrenceIDs == displayed.availableOccurrenceIDs)
+        #expect(!current.hasSamePlaybackSelection(as: displayed))
+        await #expect(throws: LibraryStoreError.missingOccurrence) {
+            try await store.verifiedDownloadedPlaylist(displayed, account: account)
+        }
+        await #expect(throws: LibraryStoreError.corruptFile) {
+            try await store.verifyOriginal(a, expectedArtifactID: old.artifactID)
+        }
+        #expect(try await store.acquireOriginalPlaybackLease(matching: accepted[1], expectedArtifactID: old.artifactID) == nil)
+        #expect(try await store.verifiedDownloadedPlaylist(current, account: account) == [a, a])
+        #expect(await store.leases == [held.id: 1])
+        let next = try #require(await store.acquireOriginalPlaybackLease(matching: a, expectedArtifactID: fresh.artifactID))
+        #expect(next.id == fresh.artifactID && next.content != held.content)
+        #expect(try Data(contentsOf: held.url) != Data(contentsOf: next.url))
+        try await store.releasePlaybackLease(next.id)
+        try await store.releasePlaybackLease(held.id)
+        #expect(await store.leases.isEmpty)
+        #expect(await store.queue(account: account) == queue)
+    }
+
+    @Test func chosenLaterOccurrenceRequiresFullVerificationDespiteAnUnchangedListing() async throws {
+        let root = try directory(); defer { try? FileManager.default.removeItem(at: root) }
+        let source = try wave(at: root)
+        let store = try LibraryStore(root: root)
+        let a = track(), b = track(key: "B")
+        _ = try await store.importOriginalFile(source, track: a, part: a.parts[0], retentionID: "manual")
+        try changeSample(at: source)
+        let original = try await store.importOriginalFile(source, track: b, part: b.parts[0], retentionID: "manual")
+        let rows = [a, b, a].map { DownloadedPlaylistOccurrence(track: $0) }
+        try await store.saveDownloadedPlaylistSnapshot(collectionID: "trip", account: account, title: "Trip", occurrences: rows)
+        let queue = QueueSnapshot(entries: [QueueEntry(track: a)], position: 0.01)
+        try await store.saveQueue(queue, account: account)
+        let local = try #require(await store.localURL(for: b.id))
+        let date = Date(timeIntervalSince1970: 1_700_000_000)
+        try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: local.path)
+        let displayed = try #require(try await store.downloadedPlaylistSnapshots(account: account).first)
+        try changeSample(at: local)
+        try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: local.path)
+        let cached = try #require(try await store.downloadedPlaylistSnapshots(account: account).first)
+        try #require(cached.hasSamePlaybackSelection(as: displayed))
+        #expect(try await store.verifiedDownloadedPlaylist(displayed, account: account) == [a, b, a])
+        await #expect(throws: LibraryStoreError.corruptFile) {
+            try await store.verifiedDownloadedPlaylist(displayed, account: account, startingAt: rows[1].id)
+        }
+        await #expect(throws: LibraryStoreError.corruptFile) {
+            try await store.verifiedDownloadedPlaylist(displayed, account: account, selectedOccurrenceIDs: [rows[1].id, rows[2].id])
+        }
+        await #expect(throws: LibraryStoreError.corruptFile) {
+            try await store.acquireOriginalPlaybackLease(matching: b, expectedArtifactID: original.artifactID)
+        }
+        #expect(await store.queue(account: account) == queue)
+        #expect(await store.leases.isEmpty)
+    }
+
     @Test func legacyDecoderNeverIssuesIDsAndStartupPersistsOneStableMigration() async throws {
         let root = try directory(); defer { try? FileManager.default.removeItem(at: root) }
         let songs = [track(), track(), track(key: "B"), track(key: "missing")]

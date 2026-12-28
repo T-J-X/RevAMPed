@@ -14,6 +14,15 @@ import Glibc
 import Foundation
 import RevAMPedDomain
 
+/// One reference to a verified original. Carry its exact byte identity to
+/// the opened descriptor. The content proof alone grants no library access.
+/// Release the reference once, after the consumer's byte operations drain.
+public struct OriginalPlaybackLease: Sendable {
+    public let id: UUID
+    public let url: URL
+    public let content: VerifiedOriginalContentID
+}
+
 /// A serialized, versioned local store. Every metadata mutation commits one atomic snapshot.
 /// File promotion precedes the snapshot commit; an interrupted promotion can leave only an orphan,
 /// never a ready record pointing at an incomplete file. This is not a remote sync transaction.
@@ -25,7 +34,9 @@ public actor LibraryStore {
     private var savedManifest: (size: Int, digest: Data)?
     private(set) var manifestRevision = UUID()
     var isOptimizingOriginals = false
-    private(set) var manifestRequiresReopen = false
+    /// An unconfirmed change retired this snapshot. Reopen the store before
+    /// offering writes again, even when the prior rows are still visible.
+    public private(set) var manifestRequiresReopen = false
     var leases: [UUID: Int] = [:]
     // Process-local receipt identity only; the existing leases remain the pin authority.
     let receiverDeliveryStoreID = UUID()
@@ -226,19 +237,45 @@ public actor LibraryStore {
         return (record.item.artifactID, url)
     }
 
-    /// Compare the queue's chosen part and the retained artifact in one actor
-    /// turn. Never let a same-ID replacement silently satisfy a saved occurrence.
+    /// Compatibility for clients requiring only a pin. Decoders use the
+    /// original lease so they can verify the file they actually open.
     public func acquirePlaybackLease(matching track: Track) throws -> (id: UUID, url: URL)? {
+        try acquireOriginalPlaybackLease(matching: track).map { ($0.id, $0.url) }
+    }
+
+    /// A visible download can be replaced by a different original with the
+    /// same recording, part and length. Never substitute it during admission.
+    private func retainedOriginal(matching track: Track, expectedArtifactID: UUID?) throws -> ArtifactRecord? {
         try requireCurrentManifest()
         var matches = manifest.artifacts.lazy.filter { $0.item.id == track.id && !$0.retentionIDs.isEmpty }.makeIterator()
         guard let record = matches.next(), matches.next() == nil,
+              expectedArtifactID == nil || record.item.artifactID == expectedArtifactID,
               record.item.quality == .original,
               let selected = record.selectedOriginal,
               track.matchesRetainedOriginal(selected, bytes: record.item.bytes),
               record.sourceSize.map({ $0 == record.item.bytes }) ?? true else { return nil }
+        return record
+    }
+
+    /// Validate the displayed retained edition before replacing the queue.
+    /// Playback independently obtains a verified lease when opening the file.
+    public func verifyOriginal(_ track: Track, expectedArtifactID: UUID) throws {
+        try Self.checkDownloadCancellation()
+        guard let record = try retainedOriginal(matching: track, expectedArtifactID: expectedArtifactID) else {
+            throw LibraryStoreError.corruptFile
+        }
+        _ = try verifiedURL(record)
+        try Self.checkDownloadCancellation()
+    }
+
+    /// The optional selection is transient. Restored queues still require an
+    /// exact part and length, a unique retained original and full integrity.
+    public func acquireOriginalPlaybackLease(matching track: Track, expectedArtifactID: UUID? = nil) throws -> OriginalPlaybackLease? {
+        guard let record = try retainedOriginal(matching: track, expectedArtifactID: expectedArtifactID) else { return nil }
         let url = try verifiedURL(record)
+        let content = try VerifiedOriginalContentID(sha256: record.sha256, bytes: record.item.bytes)
         leases[record.item.artifactID, default: 0] += 1
-        return (record.item.artifactID, url)
+        return OriginalPlaybackLease(id: record.item.artifactID, url: url, content: content)
     }
 
     /// Releases one playback reference and collects unretained files after the last lease.
@@ -357,23 +394,69 @@ public actor LibraryStore {
 
     /// Reads saved playlist occurrences and actual cached listing state without live membership requests.
     public func downloadedPlaylistSnapshots(account: String) throws -> [DownloadedPlaylistSnapshot] {
+        try requireCurrentManifest()
         let stored = try downloadsSnapshot(account: account)
         var saved = [MediaID: OfflineTrack]()
         for original in stored.offlineTracks {
             guard saved.updateValue(original, forKey: original.id) == nil else { throw LibraryStoreError.invalidManifest }
         }
-        return try stored.collections.filter { $0.kind == .playlist }.map { collection in
-            try collection.validatePlaylistMetadata(allowLegacy: false)
-            guard let ids = collection.playlistOccurrenceIDs else { throw LibraryStoreError.invalidPlaylist }
-            let occurrences = zip(ids, collection.tracks).map { DownloadedPlaylistOccurrence(id: $0.0, track: $0.1) }
-            let available = occurrences.compactMap { row -> UUID? in
-                guard let local = saved[row.track.id], local.quality == .original,
-                      row.track.matchesRetainedOriginal(local.track, bytes: local.bytes) else { return nil }
-                return row.id
-            }
-            return DownloadedPlaylistSnapshot(collection: collection, occurrences: occurrences,
-                availableOccurrenceIDs: Set(available))
+        return try stored.collections.filter { $0.kind == .playlist }.map {
+            try Self.playlistSnapshot($0, originals: saved)
         }
+    }
+
+    private static func playlistSnapshot(_ collection: DownloadCollection,
+                                          originals: [MediaID: OfflineTrack]) throws -> DownloadedPlaylistSnapshot {
+        try collection.validatePlaylistMetadata(allowLegacy: false)
+        guard collection.kind == .playlist, let ids = collection.playlistOccurrenceIDs else {
+            throw LibraryStoreError.invalidPlaylist
+        }
+        let occurrences = zip(ids, collection.tracks).map { DownloadedPlaylistOccurrence(id: $0.0, track: $0.1) }
+        var available = Set<UUID>()
+        var artifacts = [MediaID: UUID]()
+        for row in occurrences {
+            try checkDownloadCancellation()
+            guard let local = originals[row.track.id], local.quality == .original,
+                  row.track.matchesRetainedOriginal(local.track, bytes: local.bytes) else { continue }
+            available.insert(row.id)
+            artifacts[local.id] = local.artifactID
+        }
+        return DownloadedPlaylistSnapshot(collection: collection, occurrences: occurrences,
+            availableOccurrenceIDs: available, availableArtifacts: artifacts)
+    }
+
+    /// Revalidate a displayed saved playlist in one Store turn. Only inspect
+    /// files in this selection. Keep repetitions, reject changed availability,
+    /// and verify the chosen starting file before any queue mutation.
+    public func verifiedDownloadedPlaylist(_ expected: DownloadedPlaylistSnapshot, account: String,
+                                            startingAt occurrenceID: UUID? = nil,
+                                            selectedOccurrenceIDs: Set<UUID>? = nil) throws -> [Track] {
+        try requireCurrentManifest()
+        try Self.checkDownloadCancellation()
+        guard !account.isEmpty, expected.collection.account == account else { throw LibraryStoreError.invalidScope }
+        var matches = manifest.collections.lazy.filter { $0.account == account && $0.id == expected.id }.makeIterator()
+        guard let collection = matches.next(), matches.next() == nil else { throw LibraryStoreError.missingPlaylist }
+        let required = Set(collection.tracks.map(\.id))
+        var originals = [MediaID: OfflineTrack]()
+        for record in manifest.artifacts where required.contains(record.item.id) && !record.retentionIDs.isEmpty {
+            try Self.checkDownloadCancellation()
+            guard let item = record.selectedItem, (try? listedURL(record)) != nil else { continue }
+            guard originals.updateValue(item, forKey: item.id) == nil else { throw LibraryStoreError.invalidManifest }
+        }
+        let current = try Self.playlistSnapshot(collection, originals: originals)
+        guard current.hasSamePlaybackSelection(as: expected) else { throw LibraryStoreError.missingOccurrence }
+        // A selection can include known unavailable rows. Unknown rows
+        // belong to a different read and must never be silently dropped.
+        if let selectedOccurrenceIDs, !selectedOccurrenceIDs.isSubset(of: current.occurrences.map(\.id)) {
+            throw LibraryStoreError.missingOccurrence
+        }
+        let available = current.occurrences.filter {
+            current.availableOccurrenceIDs.contains($0.id) && selectedOccurrenceIDs?.contains($0.id) != false
+        }
+        guard let first = available.first(where: { occurrenceID == nil || $0.id == occurrenceID }),
+              let artifact = current.availableArtifacts[first.track.id] else { throw LibraryStoreError.missingOccurrence }
+        try verifyOriginal(first.track, expectedArtifactID: artifact)
+        return available.map(\.track)
     }
 
     /// Snapshot collections remain available offline, even if some members failed to download.

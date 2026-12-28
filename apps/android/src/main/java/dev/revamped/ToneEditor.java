@@ -69,14 +69,13 @@ final class ToneEditor {
         ui.span(page, card);
         ui.gap(page, 12);
 
-        LinearLayout presets = ui.row();
+        ViewGroup presets = ui.actionRows(7);
         for (String name : book.factory.keySet()) {
-            if (presets.getChildCount() > 0) ui.gap(presets, 7);
             TextView button = ui.action(name, null, false, () -> pick(name));
             presetsByName.put(name, button);
             presets.addView(button);
         }
-        ui.span(page, ui.horizontal(presets));
+        ui.span(page, presets);
         ui.span(page, ui.option("Presets", "Choose, save or reset a sound", this::manage));
         ui.span(page, ui.option("Output profile", book.manual == null ? "Automatic · " + assigned.title :
                 "This session · " + assigned.title, this::outputs));

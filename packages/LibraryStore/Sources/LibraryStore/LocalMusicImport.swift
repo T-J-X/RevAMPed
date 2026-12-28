@@ -148,7 +148,11 @@ extension LibraryStore {
                             filename: shared?.filename ?? original.filename, sharedAssetID: shared?.fileID,
                             sha256: original.sha256, bytes: original.bytes,
                             verifiedModificationDate: shared == nil ? original.modificationDate : nil, retained: true))
-                        state.queue.entries = state.queue.entries.map { $0.track.id == recordingID.mediaID ? .init(id: $0.id, track: record.track) : $0 }
+                        // Repair the recording, preserving each occurrence's own source policy.
+                        state.queue.entries = state.queue.entries.map { entry in
+                            guard entry.track.id == recordingID.mediaID else { return entry }
+                            return QueueEntry(id: entry.id, track: record.track, playbackPolicy: entry.playbackPolicy)
+                        }
                         current.deviceMusic = state
                     }
                     try setImportItem(&current, batchID: batchID, itemID: itemID, disposition: .imported, recording: recordingID)
@@ -212,15 +216,26 @@ extension LibraryStore {
         var next = manifest; next.deviceMusic?.queue = canonical
         do { try commit(next) } catch { throw LocalMusicImportError.storageFailure }
     }
+
     public func acquireLocalMusicPlaybackLease(for id: LocalMusicID, in library: DeviceLibraryID) throws -> (id: UUID, url: URL)? {
+        try acquireLocalOriginalPlaybackLease(for: id, in: library).map { ($0.id, $0.url) }
+    }
+
+    /// Pin and verify the exact artifact and its recording before a decoder
+    /// takes ownership. A projected media identifier is insufficient.
+    public func acquireLocalOriginalPlaybackLease(for id: LocalMusicID, in library: DeviceLibraryID) throws -> OriginalPlaybackLease? {
         try requireCurrentManifest()
         guard validateDeviceLibrary(library), id.libraryID == library else { throw LocalMusicImportError.invalidLibrary }
         guard let state = manifest.deviceMusic, let record = state.records.first(where: { $0.id == id && $0.availability != .removed }),
               let original = state.originals.first(where: { $0.artifactID == record.artifactID && $0.retained }) else { return nil }
+        guard original.recordingID == id, record.bytes == original.bytes,
+              record.originalSHA256 == original.sha256 else { throw LocalMusicImportError.corruptOriginal }
         let url = try verifiedLocalMusicURL(original)
+        let content = try VerifiedOriginalContentID(sha256: original.sha256, bytes: original.bytes)
         leases[original.artifactID, default: 0] += 1
-        return (original.artifactID, url)
+        return OriginalPlaybackLease(id: original.artifactID, url: url, content: content)
     }
+
     public func removeLocalMusic(_ id: LocalMusicID, in library: DeviceLibraryID) throws {
         guard validateDeviceLibrary(library), id.libraryID == library,
               let index = manifest.deviceMusic?.records.firstIndex(where: { $0.id == id }) else { throw LocalMusicImportError.invalidLibrary }

@@ -36,6 +36,26 @@ public struct DiscoveryPick: Hashable, Identifiable, Sendable {
     }
 }
 
+public extension Track {
+    /// A checked download can fill a missing length on the selected or
+    /// catalogue row. The same ID, or two incomplete parts, cannot prove
+    /// that two *different* rows represent the listener's selection.
+    func matchesDiscoverySeed(_ selected: Track, retained: Track?) -> Bool {
+        // Swift considers canonically equivalent strings equal. Resource
+        // identity is byte-exact even when two names look identical.
+        if !parts.isEmpty || !selected.parts.isEmpty {
+            guard matchesRetainedOriginal(selected) else { return false }
+        }
+        if self == selected { return true }
+        guard let retained, let bytes = retained.parts.first?.size,
+              matchesRetainedOriginal(retained, bytes: bytes),
+              selected.matchesRetainedOriginal(retained, bytes: bytes),
+              let row = retainedEdition(bytes: bytes),
+              let seed = selected.retainedEdition(bytes: bytes) else { return false }
+        return row == seed
+    }
+}
+
 /// Bounded on-device selection over an already authorized, playable catalogue.
 /// Run off the main actor. Suggestions never mutate history, queues or playlists.
 public enum PersonalDiscovery {
@@ -87,18 +107,26 @@ public enum PersonalDiscovery {
     }
 
     public static func songMix(
-        around anchor: Track, in catalog: Catalog, favourites: Set<MediaID> = [],
+        around anchor: Track, in catalog: Catalog, retainedAnchor: Track? = nil,
+        favourites: Set<MediaID> = [],
         excluding: Set<MediaID> = [], offlineReady: Set<MediaID> = [], offlineOnly: Bool = false,
         history: [MediaID: DiscoveryListening] = [:], day: Date = .now, limit: Int = 12
     ) -> [DiscoveryPick] {
-        guard let actual = catalog.track(for: anchor.id), actual == anchor else { return [] }
+        let witness = offlineReady.contains(anchor.id) ? retainedAnchor : nil
+        guard let actual = catalog.track(for: anchor.id),
+              actual.matchesDiscoverySeed(anchor, retained: witness) else { return [] }
         // Explicitly asking for a mix allows even a previously down-rated song
         // to serve as the anchor, without recording a favourite or suggesting it.
         var allowed = favourites
         allowed.insert(actual.id)
-        return recommendations(in: catalog, favourites: allowed, seeds: [actual.id],
+        let picks = recommendations(in: catalog, favourites: allowed, seeds: [actual.id],
             excluding: excluding, offlineReady: offlineReady, offlineOnly: offlineOnly,
             playlistOnly: true, history: history, day: day, limit: limit)
+        // Dispatch rechecks the exact selection. Never change the ranked
+        // songs or label a different seed as the listener's choice.
+        guard actual != anchor else { return picks }
+        guard picks.allSatisfy({ $0.anchor == actual }) else { return [] }
+        return picks.map { DiscoveryPick(track: $0.track, anchor: anchor, reason: $0.reason) }
     }
 
     /// Ambiguous copies of the same identity, invalid IDs and mixed scopes fail closed.
@@ -153,7 +181,8 @@ public enum PersonalDiscovery {
             for (index, track) in tracks.enumerated() {
                 if index.isMultiple(of: 256), Task.isCancelled { return nil }
                 guard belongs(track.id) else { return nil }
-                if let previous = unique.updateValue(index, forKey: track.id), tracks[previous] != track { return nil }
+                if let previous = unique.updateValue(index, forKey: track.id),
+                   !tracks[previous].matchesDiscoverySeed(track, retained: nil) { return nil }
             }
             catalogue = unique.values.sorted { tracks[$0].id.key < tracks[$1].id.key }
         }

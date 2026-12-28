@@ -25,6 +25,12 @@ These calculations use relative luminance and the known artwork blend limits. Th
 - **Windows.** The six original illustrations have distinct silhouettes. Check fine rain and road lines at 40 and 50 logical units. The first WPF study measured a focus border below 1.3∶1 against its primary fill. Inspect the current two-edge focus treatment on Mica and on the opaque fallback at high scale. See the [Windows review](WINDOWS_REVIEW.md).
 - **Apple.** Source and numeric checks only in this session. Test actual toolbar, tabs, EQ title bar, seek rail, action tint and cursor focus on device. Keep every window's navigation independent while all transports operate on one player. CarPlay uses approved system templates. Setup stays on the parked phone.
 
+### Colour stability · 28 December 2026
+
+Translucent pixels with equal total coverage could choose different dominant colours when scanned in a different order. [ArtworkKit](../../packages/ArtworkKit/Sources/ArtworkKit/ArtworkPaletteExtractor.swift) now sums premultiplied sRGB samples as integer bytes. A region at exactly 2% of visible coverage qualifies. The original image decoder and the Prism fallback stay in place.
+
+In the synthetic sweep, 160 of 720 tied permutations and 48 of 224 threshold cases changed the expected result before the fix. Both counts fell to zero. Run the [pixel tests](../../packages/ArtworkKit/Tests/ArtworkKitTests/ArtworkPalettePixelTests.swift) with `swift test --filter ArtworkPalettePixelTests`. Compare translucent and near-tied covers on native displays in D3. A stable numerical choice can still produce a visibly different field.
+
 ## Next installed-app checks
 
 | Case | Journey and observation |

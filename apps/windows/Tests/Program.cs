@@ -88,6 +88,8 @@ try
     await RecoveryChecks.Run(Test);
     await MusicSearchChecks.Run(Test, original, Path.Combine(folder, "search"));
     await QueueUndoChecks.Run(Check, queue);
+    await PlaybackSelectionChecks.Run(Test, Path.Combine(folder, "play-selection"));
+    await PlaybackPositionChecks.Run(Check);
     await SongLabelChecks.Run(Test, original, Path.Combine(folder, "labels"));
     await MixChecks.Run(Check, Test, original);
     await PlaylistRepairChecks.Run(Test, original, Path.Combine(folder, "reimport"));
@@ -454,7 +456,13 @@ try
             }
             Require(calls.IsSupersetOf(["MusicSearch.Find", "MusicSearch.Cancel", "MusicResults.TryQueue",
                 "MusicResults.Current", "ServiceRecovery.Notice", "ServiceRecovery.Retry",
-                "QueueEdits.Edited", "QueueEdits.Navigated", "QueueEdits.Clear", "QueueEdits.Restore"]));
+                "QueueEdits.Edited", "QueueEdits.Navigated", "QueueEdits.Clear", "QueueEdits.Restore",
+                "PlaybackSelection.TryStart", "PlaybackSelection.Cancel", "PlaybackAvailability.For",
+                "QueueSelection.Capture", "QueueSelection.Current", "PlaybackSelection.TryAppend", "PlaybackSelection.SavedChanged",
+                "PlaybackSelection.get_PendingRequest", "PlaybackSelection.TryCancel",
+                "PlaybackPosition.Begin", "PlaybackPosition.Confirm", "PlaybackPosition.Reject",
+                "PlaybackPosition.get_Target", "PlaybackPosition.get_CanPlay", "PlaybackPosition.CanFinish",
+                "PlaybackPosition.TryStart", "PlaybackPosition.ObservePlayback"]));
         });
         await Check("windows.package-home-prompt-compiled", () =>
         {

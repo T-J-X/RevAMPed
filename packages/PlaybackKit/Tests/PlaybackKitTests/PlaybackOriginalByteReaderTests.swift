@@ -62,6 +62,48 @@ struct PlaybackOriginalByteReaderTests {
         #expect(await releases.value == 1)
     }
 
+    @Test(arguments: ["intact", "changed", "override"])
+    func admittedOriginalCannotBeSubstitutedAtReaderOpen(_ scenario: String) async throws {
+        let f = try await OriginalReaderFixture.make()
+        defer { f.clean() }
+        let expected = try f.content()
+        let releases = OriginalReaderCounter(), loader = ManagedLocalMediaLoader()
+        let a = PlaybackSourceAcquisition(localFile: f.url, expectedOriginal: expected) {
+            await releases.increment()
+        }
+        #expect(a.listeningReference == nil && a.expectedOriginal == expected)
+        if scenario == "intact" {
+            let reader = try await a.openOriginalReader(expectedContent: expected, loader: loader)
+            let bytes = try await reader.readRange(offset: 0, count: expected.bytes)
+            #expect(bytes == f.bytes)
+            try await reader.close()
+        } else {
+            var replacement = f.bytes
+            replacement[replacement.startIndex] ^= 1
+            try replacement.write(to: f.url, options: .atomic)
+            if scenario == "override" {
+                // Even a caller with an exact digest of the replacement cannot
+                // rebind the source. Refuse it before registering any borrower.
+                let changed = try OriginalReaderFixture(root: f.root, url: f.url, bytes: replacement).content()
+                #expect(changed.bytes == expected.bytes && changed.sha256 != expected.sha256)
+                await #expect(throws: PlaybackOriginalByteReaderError.requiresManagedLocalAcquisition) {
+                    _ = try await a.openOriginalReader(expectedContent: changed, loader: loader)
+                }
+                #expect(!loader.isFileClosed)
+            } else {
+                await #expect(throws: PlaybackOriginalByteReaderError.contentMismatch) {
+                    _ = try await a.openOriginalReader(expectedContent: expected, loader: loader)
+                }
+            }
+        }
+        if scenario != "override" { #expect(loader.isFileClosed) }
+        #expect(a.state == .released && a.isByteDrainComplete && !loader.hasActiveByteOperations)
+        await #expect(throws: PlaybackSourceAcquisitionError.alreadyConsumed) {
+            _ = try await a.openOriginalReader(expectedContent: expected)
+        }
+        #expect(await releases.value == 1)
+    }
+
     @Test func equalLengthWrongBytesCannotSatisfyAnEarlierExpectedOriginal() async throws {
         let f = try await OriginalReaderFixture.make(); defer { f.clean() }
         let expected = try f.content(), releases = OriginalReaderCounter()

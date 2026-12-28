@@ -13,10 +13,9 @@ public final class PlaybackSourceAcquisition {
     public nonisolated let source: PlaybackSource
     /// Set only after the Store has admitted the exact typed occurrence.
     public nonisolated let listeningReference: ListeningRecordingReference?
-    nonisolated var expectedOriginal: VerifiedOriginalContentID? {
-        guard case .originalContent(let content) = listeningReference?.representation.evidence else { return nil }
-        return content
-    }
+    /// Evidence for the descriptor that will supply bytes. A device or
+    /// retained recording can have this proof without a personal queue.
+    nonisolated let expectedOriginal: VerifiedOriginalContentID?
     /// Terminal release status remains observable even when the controller retires it.
     public private(set) var state: PlaybackSourceAcquisitionState = .available
     /// A failed release is retained and never automatically retried.
@@ -32,12 +31,28 @@ public final class PlaybackSourceAcquisition {
                 release: @escaping @Sendable () async throws -> Void) {
         self.source = source
         self.listeningReference = listeningReference
+        if case .originalContent(let content) = listeningReference?.representation.evidence {
+            expectedOriginal = content
+        } else {
+            expectedOriginal = nil
+        }
+        self.release = release
+    }
+
+    /// Only for a local original already authorized and pinned by its owner.
+    /// Verify again on open. The path can change between those actor turns.
+    public init(localFile url: URL, expectedOriginal: VerifiedOriginalContentID,
+                release: @escaping @Sendable () async throws -> Void) {
+        source = .local(url)
+        listeningReference = nil
+        self.expectedOriginal = expectedOriginal
         self.release = release
     }
 
     private init(unmanaged source: PlaybackSource) {
         self.source = source
         listeningReference = nil
+        expectedOriginal = nil
         release = nil
     }
 
@@ -45,6 +60,13 @@ public final class PlaybackSourceAcquisition {
     func holdsManagedClaim(_ claim: PlaybackSourceClaim) -> Bool {
         claim.acquisition === self && isManaged && state == .consumed && receipt == claim.receipt
     }
+    /// Release may fail *after* the borrower drained. Keep the failure for
+    /// the caller, but that completed drain no longer consumes byte capacity.
+    fileprivate func completedRetirement(of claim: PlaybackSourceClaim) -> Bool {
+        claim.acquisition === self && claim.receipt == receipt && isByteDrainComplete
+            && (state == .released || state == .releaseFailed)
+    }
+
     static func unmanaged(_ source: PlaybackSource) -> PlaybackSourceAcquisition { .init(unmanaged: source) }
 
     /// Closes an unused reference, or awaits its already started close. A consumed
@@ -69,7 +91,7 @@ public final class PlaybackSourceAcquisition {
         do {
             try Task.checkCancellation()
             guard isManaged, case .local(let url) = source,
-                  listeningReference == nil || expectedOriginal == expectedContent else {
+                  expectedOriginal == expectedContent || (expectedOriginal == nil && listeningReference == nil) else {
                 throw PlaybackOriginalByteReaderError.requiresManagedLocalAcquisition
             }
             try register(loader, receipt: originalClaim.receipt)
@@ -224,6 +246,19 @@ final class PlaybackSourceLifecycle {
         }
         try Task.checkCancellation()
         guard contextID == context, active == nil, retired == nil else { throw CancellationError() }
+    }
+
+    /// Join a claim already detached by its owner. A later command can
+    /// change the context (or attach a new source) without undoing its drain.
+    /// This wait cannot admit a resolver, initiate a close or release storage.
+    func waitForRetirement(of claim: PlaybackSourceClaim) async throws {
+        if retired?.receipt == claim.receipt || (activeIsRetiring && active?.receipt == claim.receipt) {
+            await cleanupTask?.value
+        }
+        try Task.checkCancellation()
+        guard claim.acquisition.completedRetirement(of: claim) else {
+            throw claim.acquisition.releaseFailure ?? CancellationError()
+        }
     }
 
     /// Admission and registration happen before the real resource factory suspends.

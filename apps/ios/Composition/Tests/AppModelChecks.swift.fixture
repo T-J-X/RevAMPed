@@ -2,6 +2,7 @@ import Foundation
 import Synchronization
 import RevAMPedDomain
 import LibraryStore
+import PlaybackKit
 @testable import PlexKit
 
 /// Fictional credentials and denied transport are mandatory; no default PlexClient is created.
@@ -249,11 +250,23 @@ struct AppModelChecks {
         precondition(model.pinCode == nil && model.authURL == nil && fixture.audioAdmissions == 0)
     }
 
+    /// Capture the same scoped choice as a device song intent, while its original is available.
+    @MainActor private static func deviceSong(_ record: LocalMusicRecord, in model: AppModel) async throws
+        -> (id: String, contextID: UUID) {
+        model.configureSystemIntegrations()
+        let catalog = try await IntegrationBridge.shared.catalog()
+        guard catalog.libraryID == record.id.libraryID, catalog.contextID == model.libraryPresentationID,
+              let song = catalog.songs.first(where: { $0.id == MusicIntentCatalog.mediaID(record.track.id) }),
+              song.isAvailable else { throw MusicIntentError.contentUnavailable }
+        return (song.id, catalog.contextID)
+    }
+
     @MainActor private static func rejectedSystemPlayback(missingOriginal: Bool) async throws {
         let fixture = try Fixture()
         defer { fixture.cleanUp() }
         let model = fixture.makeModel()
         let record = try await fixture.importOriginal(into: model)
+        let choice = try await deviceSong(record, in: model)
         if missingOriginal {
             let lease = try await fixture.store.acquireLocalMusicPlaybackLease(for: record.id, in: record.id.libraryID)!
             precondition(lease.url.path.hasPrefix(fixture.root.path + "/"))
@@ -263,11 +276,11 @@ struct AppModelChecks {
             precondition(!model.canPlay(record.track) && model.tracks.contains(where: { $0.id == record.track.id }))
         }
         let queue = fixture.retainPausedQueue(model, track: record.track)
-        model.configureSystemIntegrations()
-        let bridge = IntegrationBridge.shared
-        guard let id = bridge.tracks.first?.id else { throw IntegrationError.contentUnavailable }
-        do { try await bridge.playTrack(id: id); preconditionFailure("Rejected playback was acknowledged") }
-        catch IntegrationError.playbackUnavailable {}
+        do {
+            try await IntegrationBridge.shared.playTrack(id: choice.id, contextID: choice.contextID)
+            preconditionFailure("Rejected playback was acknowledged")
+        } catch MusicIntentError.contentUnavailable where missingOriginal {
+        } catch MusicIntentError.playbackUnavailable where !missingOriginal {}
         precondition(model.playback.snapshot == queue && model.playback.error == nil)
         precondition(fixture.audioAdmissions == (missingOriginal ? 0 : 1))
         let requests = await fixture.transport.requests
@@ -281,9 +294,10 @@ struct AppModelChecks {
         let model = fixture.makeModel()
         let record = try await fixture.importOriginal(into: model)
         let queue = fixture.retainPausedQueue(model, track: record.track)
-        model.configureSystemIntegrations()
-        guard let id = IntegrationBridge.shared.tracks.first?.id else { throw IntegrationError.contentUnavailable }
-        let task = Task { @MainActor in try await IntegrationBridge.shared.playTrack(id: id) }
+        let choice = try await deviceSong(record, in: model)
+        let task = Task { @MainActor in
+            try await IntegrationBridge.shared.playTrack(id: choice.id, contextID: choice.contextID)
+        }
         task.cancel()
         do { try await task.value; preconditionFailure("Cancelled playback was acknowledged") }
         catch is CancellationError {}

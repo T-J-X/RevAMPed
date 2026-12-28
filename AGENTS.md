@@ -2,7 +2,7 @@
 
 ## Scope and precedence
 
-The [current board](docs/POLISH_WORK_QUEUE.md) governs this cloud continuation. Resume the signed private `T-J-X/RevAMPed` source and its reviewed checkpoints. Check GitHub heads, open reviews, local changes and the closest guidance before editing. The original iOS/iPadOS and Mac hosts share Swift packages. CarPlay runs through the phone. Windows WPF and Android studies share portable code and remain first-release qualification targets.
+Use the [task index](TASKS.md) to find the relevant acceptance checks. The [current board](docs/POLISH_WORK_QUEUE.md) governs this cloud continuation. Resume the signed private `T-J-X/RevAMPed` source and its reviewed checkpoints. Preserve interrupted edits and useful test receipts before reconciling. Check GitHub heads, open reviews, local changes and the closest guidance before editing. Compare the signed tree with the last review tree. A merge commit can already contain the complete candidate. The original iOS/iPadOS and Mac hosts share Swift packages. CarPlay runs through the phone. Windows WPF and Android studies share portable code and remain first-release qualification targets.
 
 Keep Listen, Library, Search and Now Playing focused on music. Account management belongs in **Settings → Connected Services**. Support authorized personal Plex libraries and local DRM-free purchases. An approved play decision does not grant download rights. Follow the [service boundaries](docs/cloud/CONNECTED_SERVICES.md). Keep provider-managed content out of personal transitions, EQ, ranking and storage.
 

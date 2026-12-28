@@ -105,14 +105,16 @@ public partial class MainWindow
         internal SongLabels Labels { get; init; }
         public string LabelText => Labels.Text;
         public string LabelSpeech => Labels.Spoken;
-        public bool CanPlay => Results == null || Results.Songs[ResultIndex].Playable;
+        internal string? PlaybackHelp { get; init; }
+        public bool CanPlay => PlaybackHelp == null;
+        public string PlayHint => PlaybackHelp ?? "Play now";
         public ImageSource Image => Cache.For(Track, localOnly: Results != null);
         public string Subtitle => $"{Track.DisplayArtist}   ·   {Track.DisplayAlbum}";
         public int Position { get; set; }
         public int Total { get; set; }
         public RowAnchor Anchor => RowAnchor.For(Track.Id, OccurrenceID, Position);
         public string Description => Labels.After(ListeningLabels.Row(Track, Position, Total, Note));
-        public string PlayLabel => $"Play {Description}";
+        public string PlayLabel => CanPlay ? $"Play {Description}" : $"Playback unavailable, {Description}";
         public string AddLabel => $"Add to playlist, {Description}";
         public string MenuLabel => $"More actions for {Description}";
     }
@@ -122,12 +124,16 @@ public partial class MainWindow
     {
         var details = new List<string>();
         if (note != "") details.Add(note);
-        if (catalog[id].Remote) details.Add(catalog[id].Bytes > 0 ? "Online" : "Direct playback unavailable");
-        else if (!verified.Contains(id)) details.Add(checking ? "Checking original" : "Check original");
+        var availability = PlaybackAvailability.For(catalog[id], verified.Contains(id), checking);
+        if (availability.Status.Length > 0) details.Add(availability.Status);
+        string? help = availability.Recovery;
+        if (results != null && !results.Songs[index].Playable)
+            help ??= checking ? "Wait for the original to be checked, then try again." : "Choose an available search result.";
         if (favouriteIDs.Contains(id)) details.Add("Favourite");
         if (starsByID.TryGetValue(id, out int halfStars)) details.Add($"{halfStars / 2.0:0.#} stars");
         return new(catalog[id], occurrence, covers, string.Join("   ·   ", details))
-            { Results = results, ResultIndex = index, Suggestions = suggestions, Labels = SongLabels.For(catalog[id], state.Options) };
+            { Results = results, ResultIndex = index, Suggestions = suggestions, PlaybackHelp = help,
+                Labels = SongLabels.For(catalog[id], state.Options) };
     }
 
     private FrameworkElement Table(IEnumerable<TrackRow> input, string name, UIElement? header = null,
@@ -265,7 +271,7 @@ public partial class MainWindow
             }
             if (focused == null ||
                 list.ItemContainerGenerator.ContainerFromItem(focused) is not ListBoxItem target) return;
-            if (!toolbar && prior.Action != "" && FindButton(target, prior.Action) is { } button) button.Focus();
+            if (!toolbar && prior.Action != "" && FindButton(target, prior.Action) is { IsEnabled: true } button) button.Focus();
             else target.Focus();
         }, System.Windows.Threading.DispatcherPriority.Loaded);
         static Button? FindButton(DependencyObject node, string id)
@@ -305,8 +311,18 @@ public partial class MainWindow
     private void Play(TrackRow row)
     {
         if (!IsLive(row)) return;
+        if (row.PlaybackHelp is { } help)
+        {
+            playbackSelection.Cancel();
+            Inform(help);
+            RefreshDock();
+            return;
+        }
         if (location.Screen == Screen.UpNext && row.OccurrenceID is Guid occurrence)
-            ChangeQueue(Checkpoint().Jump(occurrence), start: true, navigation: true);
+        {
+            if (state.Queue.Upcoming.Any(item => item.Id == occurrence && item.TrackID == row.Track.Id))
+                _ = PlaySelection(Checkpoint().Jump(occurrence), navigation: true);
+        }
         else QueueRows([row], Placement.Now);
     }
 
@@ -338,6 +354,7 @@ public partial class MainWindow
             Item("Play next", () => QueueRows([row], Placement.Next));
             Item("Add to end of queue", () => QueueRows([row], Placement.End));
         }
+        else Item("Why can’t I play this song?", () => Inform(row.PlayHint));
         if (CanMakeSongMix(track)) Item("Make a Song Mix", () => OpenSongMix(track));
         Item("Add to playlist…", () => AddRows([row]));
         Item(state.Favourites.Contains(track.Id) ? "Remove from favourites" : "Add to favourites", () => Favourite(track.Id));

@@ -24,7 +24,7 @@ public final class PlaybackService extends Service {
     private PendingIntent open;
     private final Runnable update = this::publish;
     private final Runnable retire = () -> {
-        if (!app.player.wanted) stopSelf();
+        if (active && !app.player.wanted) retireService();
     };
 
     @Override public IBinder onBind(Intent intent) { return null; }
@@ -74,7 +74,11 @@ public final class PlaybackService extends Service {
         @Override public void onSeekTo(long ms) {
             if (allowed()) app.player.seek((int)Math.max(0, Math.min(ms, Integer.MAX_VALUE)));
         }
-        @Override public void onStop() { if (current()) { app.player.pause(); stopSelf(); } }
+        @Override public void onStop() {
+            if (!current()) return;
+            retireService();
+            app.player.pause();
+        }
     }
     private void closeSession() {
         controls = null;
@@ -117,9 +121,7 @@ public final class PlaybackService extends Service {
         // Never republish a now-visible device queue to the retired profile's controllers.
         if (sessionScope != app.library) closeSession();
         if (!p.hasTrack() || !app.library.dispatchable(app.library.queue.current()) || session == null && !p.wanted) {
-            closeSession();
-            stopForeground(STOP_FOREGROUND_REMOVE);
-            stopSelf();
+            retireService();
             return;
         }
         if (session == null) openSession();
@@ -187,17 +189,21 @@ public final class PlaybackService extends Service {
         try {
             startForeground(NOTIFICATION, builder.build(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
         } catch (RuntimeException refused) {
-            active = false;
-            app.listeners.remove(update);
+            retireService();
             app.player.pause();
             app.player.failure = "Playback service unavailable. Open the app and try again.";
             app.publish();
-            stopSelf();
             return;
         }
         if (!p.wanted) app.main.postDelayed(retire, 60000);
     }
-    @Override public void onDestroy() {
+    private void retireService() {
+        // stopSelf is asynchronous. Detach first so a new Play cannot reattach
+        // this session while Android is still retiring the service.
+        detach();
+        stopSelf();
+    }
+    private void detach() {
         active = false;
         artwork.shutdownNow();
         app.playheadListeners.remove(playhead);
@@ -205,6 +211,14 @@ public final class PlaybackService extends Service {
         app.main.removeCallbacks(retire);
         closeSession();
         stopForeground(STOP_FOREGROUND_REMOVE);
+    }
+    @Override public void onDestroy() {
+        if (active) {
+            // The application and decoder can outlive their foreground service.
+            // Pause also cancels preparation and saves a pending seek target.
+            detach();
+            app.player.pause();
+        }
         super.onDestroy();
     }
 }

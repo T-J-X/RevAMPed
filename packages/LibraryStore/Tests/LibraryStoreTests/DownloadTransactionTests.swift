@@ -117,6 +117,29 @@ private struct DownloadTransactionFixture: Sendable {
 
 @Suite("Atomic original Downloads transactions")
 struct DownloadTransactionTests {
+    @Test(arguments: [false, true])
+    func retainedPlaybackPinsMeasuredOriginalAndRejectsChangedBytes(knownSize: Bool) async throws {
+        let f = try DownloadTransactionFixture(knownSize: knownSize)
+        defer { f.remove() }
+        let retained = try await f.seed()
+        let lease = try #require(await f.store.acquireOriginalPlaybackLease(matching: f.track))
+        let pin = try #require(await f.store.acquirePlaybackLease(matching: f.track))
+        let expected = SHA256.hash(data: f.bytes).map { String(format: "%02x", $0) }.joined()
+        #expect(lease.id == retained.artifactID && lease.id == pin.id && lease.url == pin.url)
+        #expect(lease.content.sha256 == expected && lease.content.bytes == Int64(f.bytes.count))
+        #expect(await f.store.leases[lease.id] == 2)
+        var changed = f.bytes
+        changed[changed.startIndex] ^= 1
+        try changed.write(to: lease.url, options: .atomic)
+        await #expect(throws: LibraryStoreError.corruptFile) {
+            _ = try await f.store.acquireOriginalPlaybackLease(matching: f.track)
+        }
+        #expect(await f.store.leases[lease.id] == 2)
+        try await f.store.releasePlaybackLease(pin.id)
+        try await f.store.releasePlaybackLease(lease.id)
+        #expect(await f.store.leases.isEmpty)
+    }
+
     @Test func explicitAlternateLeadsOnlyTheRetainedCopyAndCannotBeRelabelled() async throws {
         let f = try DownloadTransactionFixture()
         defer { f.remove() }

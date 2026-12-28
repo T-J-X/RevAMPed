@@ -3,7 +3,6 @@ package dev.revamped;
 import android.app.AlertDialog;
 import android.content.DialogInterface;
 import android.graphics.*;
-import android.media.MediaDataSource;
 import android.text.InputFilter;
 import android.text.InputType;
 import android.view.*;
@@ -362,7 +361,7 @@ final class PlexConnection implements ConnectedServices {
         }
         app.main.post(() -> { if (active == scope) fail(failure); });
     }
-    @Override public MediaDataSource authorize(Track track, BooleanSupplier current) throws IOException {
+    @Override public OnlineSource authorize(Track track, BooleanSupplier current) throws IOException {
         PlexCatalog scope;
         Gate gate;
         synchronized (this) {
@@ -379,6 +378,7 @@ final class PlexConnection implements ConnectedServices {
                 throw new Problem(Stage.ITEM, Kind.CANCELLED);
             }
             return new OnlineSource() {
+                @Override void checkActive() throws IOException { stream.checkActive(); }
                 @Override public long getSize() throws IOException { return stream.length(); }
                 @Override public int readAt(long position, byte[] buffer, int offset, int size) throws IOException {
                     try { return stream.read(position, buffer, offset, size); }

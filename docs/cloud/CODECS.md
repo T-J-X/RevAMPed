@@ -1,6 +1,6 @@
 # Codec and transition evidence
 
-**Linux cloud, 26–27 December 2026 · C14, C24b and C36**
+**Linux cloud, 26–28 December 2026 · C14, C24b, C36 and C77**
 
 The [reference harness](../../scripts/verify-codecs.py) measures locally generated signals with FFmpeg and the app's [shared C renderer](../../packages/PlaybackKit/Sources/AudioDSP/AudioDSP.c). Sequential codec pairs and render checks passed. **Direct seeking and forward-only parity failed** on some reference paths. Native player qualification remains open.
 
@@ -17,6 +17,10 @@ python3 scripts/verify-codecs.py --require-all-paths --json "$receipt_dir/revamp
 Use a fresh output path per wave. The command replaces its named receipt atomically. The normal command returns 0 for successful baseline tests, 1 for a baseline failure and 2 for missing tools. Check the independent `directSeek` and `forwardOnly` fields even on exit 0. With `--require-all-paths`, either coverage failure also makes the command fail. A stable JSON receipt includes source and tool-report hashes, host versions, generated input and encoded hashes, measured stream facts, counts, failure categories and unresolved native checks. It omits filenames from the host filesystem, raw tool output, machine identities, user data and sample bytes.
 
 The harness accepts no media inputs. Every signal is deterministic filtered numerical noise with authored zero runs and isolated impulses. Temporary files have generic extensions. FFmpeg and ffprobe can read only file and pipe protocols. The harness uses private temporary storage and opens no audio output or account. FFmpeg 7.1.5 from the Debian host is a test tool only. No app package, binary, encoder or decoder dependency was added.
+
+### Interpreting a cloud run
+
+The cloud verifier compares the process exit with the reported result. A successful reference run with a failed seek or forward-only path is **PARTIAL**. A missing tool with a matching diagnostic is **BLOCKED**. A crash or an inconsistent exit and receipt is **FAILED**, even if a complete receipt was written before the process stopped. Only a successful reference run can proceed to receipt controls. Use strict mode to require all paths.
 
 ## Reference results
 
@@ -51,6 +55,16 @@ Fifty measured impulse responses cover all ten bands at five rates. Each check c
 | Extra edge seeks | 40/40 matched. Exercise start, seven frames before end, exact end, beyond end and repeat at 40 ms on eight 24-bit stereo lossless cases. Include FLAC in Ogg at 96 kHz and small-block FLAC for the native container. |
 | Forward-only pipe | 54/57 matched the seekable raw decode. The CAF case failed to open. Both MP3 cases retained 1,072 extra end-padding frames whose count matched the seekable file's packet evidence. Streaming paths cannot assume the same trim evidence will be available. |
 | Half-file input | 29 rejected the input and 28 returned a shorter decode. A successful decoder exit with a valid prefix cannot certify a complete download. |
+
+## Sample-indexed seek on a verified original
+
+The reference command also decodes each generated part from the beginning, selecting the requested samples from the verified presentation timeline. It compares the bytes after 40 ms with the suffix of the sequential decode. This includes both lengths of each recording and preserves authored silence. The direct seek and forward-only measurements above stay separate.
+
+On FFmpeg 7.1.5, all 114 parts matched. Ten representative inputs also passed nine positions each, including the last frame, the end, a position beyond it and a repeated seek. Seven deliberate changes tested early and late starts, short and padded output, silence, a channel swap and reversed frames. The [receipt controls](../../tests/verify-codec-receipt.py) rejected 98 inconsistent reports. Strict mode still fails the 15 direct seeks and three pipes.
+
+This route requires the same authorized, seekable original, a known start and a verified end for that part. Piped MP3 can lack final padding metadata and CAF can carry its packet table after the audio. Do not guess a constant trim, cache a provider stream or restart on an unverified version. If the required original is unavailable, keep the selected occurrence and requested position for retry.
+
+The synthetic matrix is short and bounded. A full decode from the start can be expensive on long tracks. Native decoder alignment, cancellation, energy use and seek latency need measurement before enabling any such recovery for real output.
 
 ## Prior waves and next checks
 

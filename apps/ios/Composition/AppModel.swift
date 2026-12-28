@@ -26,6 +26,10 @@ final class AppModel {
     private(set) var offlineTracks: [Track] = []
     private(set) var playlists: [MusicPlaylist] = []
     private(set) var isLoading = false
+    // Cached selection arrives before its songs. Keep recovery actions out
+    // of that interval, including when a newer profile has taken over.
+    private var libraryRestoration: (presentation: UUID, request: UUID)?
+    var isRestoringLibrary: Bool { libraryRestoration?.presentation == libraryPresentationID }
     private(set) var connectionError: String?
     private(set) var isConnecting = false
     private(set) var isDisconnecting = false
@@ -110,6 +114,11 @@ final class AppModel {
         let snapshots: [DownloadedPlaylistSnapshot]
         let isRefreshing: Bool
         let error: String?
+        var playbackNotice: (collectionID: String, text: String)?
+        /// An empty loading placeholder cannot confirm an empty library, even
+        /// when it is the previous value seen by a second window.
+        var hasConfirmedListing = true
+        var canShowEmptyState: Bool { hasConfirmedListing && !isRefreshing && error == nil }
     }
 
     struct DownloadedPlaylistOperation: Sendable {
@@ -246,7 +255,6 @@ final class AppModel {
                      isRefreshing: favouritesRefreshing, error: favouritesError)
     }
 
-    private(set) var hasMoreTracks = false
     private(set) var ambientPalette: ArtworkPalette?
     private(set) var libraryPresentationID = UUID()
     private(set) var deviceLibraryID: DeviceLibraryID?
@@ -349,14 +357,13 @@ final class AppModel {
             personalPlaylists.retire()
             retireDownloadLifetime(hidePresentation: true)
             catalogueFailure = nil
+            pendingMusicPage = nil
             libraryPresentationID = newValue
         }
     }
     @ObservationIgnored private var paletteGeneration = UUID()
-    @ObservationIgnored private var nextOffset: Int?
     @ObservationIgnored private var restored = false
     @ObservationIgnored private var restoreTask: Task<Void, Never>?
-    @ObservationIgnored private var refreshedIDs: Set<MediaID> = []
     @ObservationIgnored private var systemPlayback: SystemPlaybackAdapter?
     @ObservationIgnored private var systemPlaybackSessionID = UUID()
     @ObservationIgnored private var musicIntentCommands = MusicIntentCommandFence()
@@ -436,7 +443,7 @@ final class AppModel {
     /// New transfers need separate approval. Stored music keeps its existing
     /// account, profile and playback checks, even when new transfers are unavailable.
     var canRequestOfflineOriginals: Bool {
-        !isDesignStudy && !isUsingDeviceLibrary && !requiresProfileSelection &&
+        !isDesignStudy && !isUsingDeviceLibrary && !requiresProfileSelection && !musicNeedsReopen &&
             accountID != nil && plex.canRequestOfflineOriginals
     }
     var canUseSelectedLibrary: Bool {
@@ -495,7 +502,7 @@ final class AppModel {
     }
 
     private var storageSource: MusicLibraryContext? {
-        guard canUseSelectedLibrary, !isDesignStudy else { return nil }
+        guard canUseSelectedLibrary, !isDesignStudy, !musicNeedsReopen else { return nil }
         if let deviceLibraryID { return .device(deviceLibraryID) }
         guard let context = downloadsContext, let server = context.serverID,
               let library = context.libraryID else { return nil }
@@ -873,7 +880,7 @@ final class AppModel {
         deviceLibraryID = nil; deviceRegistryValidated = false; publishLocalMusic(nil)
         musicImportBatch = nil; musicImportProgress = nil; musicImportError = nil
         lastSavedQueue = nil; ambientPalette = nil; pinCode = nil; authURL = nil
-        hasMoreTracks = false; nextOffset = nil; refreshedIDs = []; isLoading = false
+        isLoading = false
         isLoadingDeviceLibrary = false; status = nil; error = nil
         IntegrationBridge.shared.notifyLibraryChanged()
         return departingSave
@@ -923,8 +930,15 @@ final class AppModel {
         let restoringEpoch = epoch
         let favouriteGeneration = profileGeneration
         var profileContext = plexProfileContext()
+        let request = UUID()
+        libraryRestoration = (restoringEpoch, request)
         restoringQueue = true
-        defer { if restoringEpoch == epoch { restoringQueue = false } }
+        defer {
+            if libraryRestoration?.request == request {
+                if restoringEpoch == epoch { restoringQueue = false }
+                libraryRestoration = nil
+            }
+        }
         if !playback.equalizerProfiles.isLoaded, let equalizerProfileURL {
             do {
                 let legacy = preferences.data(forKey: "equalizer").flatMap { try? JSONDecoder().decode(EqualizerSettings.self, from: $0) }
@@ -1309,16 +1323,89 @@ final class AppModel {
     }
     private var catalogueFailure: CatalogueFailure?
 
+    /// A rendered button can only request the exact page it represented.
+    /// A retry, a new first page or a different visit retires that button.
+    struct MusicPageAction: Equatable, Sendable {
+        enum Problem: Equatable, Sendable { case request, save, changed, refresh, reopen }
+        static let reopenMessage = "The last save couldn’t be confirmed. Close and reopen RevAMPed to continue."
+        private let id = UUID()
+        let problem: Problem?
+        fileprivate init(_ problem: Problem? = nil) { self.problem = problem }
+        var needsRefresh: Bool { problem == .changed || problem == .refresh }
+    }
+
+    private struct PendingMusicPage {
+        let scan: TrackCatalogRefresh?
+        var action = MusicPageAction()
+    }
+    private var pendingMusicPage: PendingMusicPage?
+    var musicPageAction: MusicPageAction? { pendingMusicPage?.action }
+    var hasMoreTracks: Bool { pendingMusicPage?.scan?.nextOffset != nil }
+    var musicNeedsReopen: Bool { musicPageAction?.problem == .reopen }
+
+    private func publishSongs(_ scan: TrackCatalogRefresh) {
+        tracks = scan.tracks
+        pendingMusicPage = scan.nextOffset == nil ? nil : PendingMusicPage(scan: scan)
+    }
+
+    /// A failed replacement can still have changed the manifest. Both saves
+    /// use the same file. Discard the cursor until the store has reopened.
+    private func requiresCatalogReopen(_ store: LibraryStore, epoch token: UUID) async -> Bool {
+        guard await store.manifestRequiresReopen else { return false }
+        if token == epoch, self.store === store, canUseSelectedLibrary, !musicNeedsReopen {
+            pendingMusicPage = PendingMusicPage(scan: nil, action: MusicPageAction(.reopen))
+            // The same manifest backs songs, jobs and saved playlists. Retire
+            // both reads together, including results still on their way back.
+            if let context = downloadsContext {
+                let wasVisible = downloadsSnapshot != nil || downloadedPlaylists?.snapshots.isEmpty == false
+                downloadsReadID = UUID()
+                downloadedPlaylistsReadID = UUID()
+                storedDownloadsSnapshot = nil
+                offlineTracks = []
+                downloadedBytes = 0
+                storedDownloadedPlaylists = .init(context: context, readID: downloadedPlaylistsReadID,
+                    snapshots: [], isRefreshing: false, error: MusicPageAction.reopenMessage,
+                    hasConfirmedListing: false)
+                if wasVisible { IntegrationBridge.shared.notifyLibraryChanged() }
+            }
+        }
+        return true
+    }
+
+    /// Cancellation can stop acquisition. Once the store confirms the write,
+    /// retire this cursor and publish it to the same visit, even if its tab closed.
+    private func saveSongs(_ scan: TrackCatalogRefresh, store: LibraryStore, account: String,
+                           server: String, library: String, epoch token: UUID,
+                           action: MusicPageAction? = nil) async throws -> Bool {
+        func isCurrent() -> Bool {
+            epoch == token && self.store === store && accountID == account && canUseSelectedLibrary && !musicNeedsReopen
+                && selectedServer?.id == server && selectedLibrary?.id == library
+                && (action == nil || action == musicPageAction)
+        }
+        guard !Task.isCancelled, isCurrent() else { return false }
+        do {
+            try await store.saveCatalog(scan.tracks, account: account, server: server, library: library)
+        } catch {
+            guard await requiresCatalogReopen(store, epoch: token) else { throw error }
+            return false
+        }
+        guard isCurrent() else { return false }
+        publishSongs(scan)
+        return true
+    }
+
     var musicRefreshMessage: String? {
-        guard !isLoading, !isUsingDeviceLibrary, canUseSelectedLibrary, selectedLibrary != nil,
-              catalogueFailure == .music else { return nil }
+        guard !isLoading, !isUsingDeviceLibrary, canUseSelectedLibrary, selectedLibrary != nil else { return nil }
+        if musicNeedsReopen { return MusicPageAction.reopenMessage }
+        guard catalogueFailure == .music else { return nil }
         return tracks.isEmpty ? "Music couldn’t be loaded. Try refreshing your library."
             : "Music couldn’t be refreshed. Showing the last available songs."
     }
 
     var playlistRefreshMessage: String? {
-        guard !isLoading, !isUsingDeviceLibrary, canUseSelectedLibrary, selectedLibrary != nil,
-              catalogueFailure != nil else { return nil }
+        guard !isLoading, !isUsingDeviceLibrary, canUseSelectedLibrary, selectedLibrary != nil else { return nil }
+        if musicNeedsReopen { return MusicPageAction.reopenMessage }
+        guard catalogueFailure != nil else { return nil }
         return playlists.isEmpty ? "Playlists couldn’t be loaded. Try again."
             : "Playlists couldn’t be refreshed. Showing the last available playlists."
     }
@@ -1340,9 +1427,6 @@ final class AppModel {
         selectedLibrary = nil
         tracks = []
         playlists = []
-        hasMoreTracks = false
-        nextOffset = nil
-        refreshedIDs = []
         catalogueFailure = nil
         connectionError = nil
         status = nil
@@ -1362,11 +1446,36 @@ final class AppModel {
         await reloadOffline()
     }
 
+    private func shouldReportCatalogueFailure(_ failure: any Error, epoch token: UUID, profile: PlexProfileContext) -> Bool {
+        // The client has already locked this person. A dismissed or cancelled
+        // library request cannot keep that person's saved rows accessible.
+        if failure as? PlexError == .homeProfileSelectionRequired {
+            _ = recoverLockedHomeProfile(failure, context: profile)
+            return false
+        }
+        return token == epoch && !musicNeedsReopen && !Task.isCancelled && !(failure is CancellationError)
+            && failure as? MusicError != .cancelled
+    }
+
     private func reportRefreshFailure(_ failure: any Error, epoch token: UUID, profile: PlexProfileContext) {
-        guard token == epoch, !Task.isCancelled, !(failure is CancellationError),
-              !recoverLockedHomeProfile(failure, context: profile) else { return }
+        guard shouldReportCatalogueFailure(failure, epoch: token, profile: profile) else { return }
         connectionError = safeMessage(failure)
-        if selectedLibrary != nil, catalogueFailure == nil { catalogueFailure = .music }
+        if selectedLibrary != nil, catalogueFailure == nil {
+            catalogueFailure = .music
+            pendingMusicPage?.action = MusicPageAction(.refresh)
+        }
+    }
+
+    // A server or library changes the Downloads context even within one visit.
+    // Restore the saved rows before a network request can stall or be cancelled.
+    private func prepareSavedMusic(epoch token: UUID) async -> Bool {
+        guard token == epoch, !Task.isCancelled, !musicNeedsReopen, let context = downloadsContext else { return false }
+        if downloadsSnapshot == nil { await refreshDownloads(context: context) }
+        guard context == downloadsContext, !Task.isCancelled, !musicNeedsReopen else { return false }
+        if downloadedPlaylists?.isRefreshing != false || downloadedPlaylists?.error != nil {
+            await refreshDownloadedPlaylists(context: context)
+        }
+        return context == downloadsContext && !Task.isCancelled && !musicNeedsReopen
     }
 
     func refresh() async {
@@ -1376,14 +1485,15 @@ final class AppModel {
             await refreshDeviceCatalog(library, context: epoch)
             return
         }
-        guard canUseSelectedLibrary, !isLoading else { return }
+        guard canUseSelectedLibrary, !isLoading, !musicNeedsReopen else { return }
         let token = epoch
         let profileContext = plexProfileContext()
         isLoading = true; connectionError = nil; catalogueFailure = nil; error = nil
         defer { if token == epoch { isLoading = false } }
         do {
+            guard await prepareSavedMusic(epoch: token) else { return }
             let discovered = try await plex.servers()
-            guard token == epoch, !Task.isCancelled else { return }
+            guard token == epoch, !Task.isCancelled, !musicNeedsReopen else { return }
             servers = discovered
             status = discovered.isEmpty ? "No Plex music servers are available for this account." : nil
             let server: PlexServer
@@ -1398,8 +1508,9 @@ final class AppModel {
                 server = only
             }
             selectedServer = server
+            guard await prepareSavedMusic(epoch: token) else { return }
             let available = try await plex.libraries(server: server)
-            guard token == epoch, !Task.isCancelled else { return }
+            guard token == epoch, !Task.isCancelled, !musicNeedsReopen else { return }
             libraries = available
             let library: MusicLibrary
             if let selectedLibrary {
@@ -1413,6 +1524,7 @@ final class AppModel {
                 library = only
             }
             selectedLibrary = library
+            guard await prepareSavedMusic(epoch: token) else { return }
             try await fetchFirstPage(server: server, library: library, epoch: token)
         } catch {
             reportRefreshFailure(error, epoch: token, profile: profileContext)
@@ -1420,7 +1532,7 @@ final class AppModel {
     }
 
     func chooseServer(_ requested: PlexServer) async {
-        guard !isDesignStudy, !Task.isCancelled, !isUsingDeviceLibrary, canUseSelectedLibrary, !isLoading,
+        guard !isDesignStudy, !Task.isCancelled, !isUsingDeviceLibrary, canUseSelectedLibrary, !isLoading, !musicNeedsReopen,
               let server = servers.first(where: { $0.id == requested.id }) else { return }
         leaveCurrentCatalogue()
         let token = epoch, profile = plexProfileContext()
@@ -1428,23 +1540,22 @@ final class AppModel {
         selectedServer = server; libraries = []; isLoading = true
         defer { if token == epoch { isLoading = false } }
         do {
-            await downloadRetirementTask?.value
-            guard token == epoch, !Task.isCancelled else { return }
+            guard await prepareSavedMusic(epoch: token) else { return }
             let fetched = try await plex.libraries(server: server)
-            guard token == epoch, !Task.isCancelled else { return }
+            guard token == epoch, !Task.isCancelled, !musicNeedsReopen else { return }
             libraries = fetched
             if fetched.count == 1, let library = fetched.first {
                 selectedLibrary = library
+                guard await prepareSavedMusic(epoch: token) else { return }
                 try await fetchFirstPage(server: server, library: library, epoch: token)
             }
         } catch {
             reportRefreshFailure(error, epoch: token, profile: profile)
         }
-        if token == epoch, !Task.isCancelled { await reloadOffline() }
     }
 
     func chooseLibrary(_ requested: MusicLibrary) async {
-        guard !isDesignStudy, !Task.isCancelled, !isUsingDeviceLibrary, canUseSelectedLibrary, !isLoading,
+        guard !isDesignStudy, !Task.isCancelled, !isUsingDeviceLibrary, canUseSelectedLibrary, !isLoading, !musicNeedsReopen,
               let library = libraries.first(where: { $0.id == requested.id }), let selectedServer else { return }
         leaveCurrentCatalogue()
         let token = epoch, profile = plexProfileContext()
@@ -1452,72 +1563,95 @@ final class AppModel {
         selectedLibrary = library; isLoading = true
         defer { if token == epoch { isLoading = false } }
         do {
-            await downloadRetirementTask?.value
-            guard token == epoch, !Task.isCancelled else { return }
+            guard await prepareSavedMusic(epoch: token) else { return }
             try await fetchFirstPage(server: selectedServer, library: library, epoch: token)
         } catch {
             reportRefreshFailure(error, epoch: token, profile: profile)
         }
-        if token == epoch, !Task.isCancelled { await reloadOffline() }
     }
 
     private func fetchFirstPage(server: PlexServer, library: MusicLibrary, epoch token: UUID) async throws {
+        guard let accountID, let store else { return }
         let page = try await plex.tracks(server: server, library: library, start: 0, count: 200)
-        guard token == epoch, !Task.isCancelled, selectedServer?.id == server.id,
-              selectedLibrary?.id == library.id else { return }
-        refreshedIDs = Set(page.items.map(\.id))
-        let cached = tracks.filter { $0.id.account == accountID && $0.id.server == server.id && $0.id.library == library.id && !refreshedIDs.contains($0.id) }
-        tracks = page.nextOffset == nil ? page.items : page.items + cached
-        nextOffset = page.nextOffset; hasMoreTracks = page.nextOffset != nil
-        if let accountID {
-            try await store?.saveCatalog(tracks, account: accountID, server: server.id, library: library.id)
-            guard token == epoch, !Task.isCancelled else { return }
-            let saved = SavedSelection(account: accountID, server: server, library: library)
-            preferences.set(try JSONEncoder().encode(saved), forKey: "selection.\(accountID)")
-            preferences.removeObject(forKey: "reviewLibrary.\(accountID)")
-        }
+        guard token == epoch, !Task.isCancelled, !musicNeedsReopen, selectedServer?.id == server.id,
+              selectedLibrary?.id == library.id, self.accountID == accountID else { return }
+        var scan = TrackCatalogRefresh(account: accountID, server: server.id, library: library.id, cached: tracks)
+        try scan.append(page, at: 0)
+        let saved = try JSONEncoder().encode(SavedSelection(account: accountID, server: server, library: library))
+        guard try await saveSongs(scan, store: store, account: accountID, server: server.id,
+                                  library: library.id, epoch: token) else { return }
+        preferences.set(saved, forKey: "selection.\(accountID)")
+        preferences.removeObject(forKey: "reviewLibrary.\(accountID)")
         // New songs remain usable even if the separate playlist request fails.
         await collection.activate(account: accountID, tracks: tracks + offlineTracks)
-        guard token == epoch, !Task.isCancelled else { return }
+        guard token == epoch, !musicNeedsReopen else { return }
         IntegrationBridge.shared.notifyLibraryChanged()
+        guard !Task.isCancelled else { return }
         do {
             let fetchedPlaylists = try await plex.playlists(server: server, library: library)
-            guard token == epoch, !Task.isCancelled else { return }
-            playlists = fetchedPlaylists
-            if let accountID, let store {
+            guard token == epoch, !Task.isCancelled, !musicNeedsReopen else { return }
+            do {
                 try await store.saveRemotePlaylists(fetchedPlaylists, account: accountID,
                                                     server: server.id, library: library.id)
+            } catch {
+                guard await requiresCatalogReopen(store, epoch: token) else { throw error }
+                return
             }
-            guard token == epoch, !Task.isCancelled else { return }
+            guard token == epoch, self.store === store, canUseSelectedLibrary, !musicNeedsReopen else { return }
+            playlists = fetchedPlaylists
             IntegrationBridge.shared.notifyLibraryChanged()
         } catch {
-            if token == epoch, !Task.isCancelled, !(error is CancellationError) { catalogueFailure = .playlists }
+            if token == epoch, !musicNeedsReopen, !Task.isCancelled, !(error is CancellationError),
+               error as? MusicError != .cancelled, error as? PlexError != .homeProfileSelectionRequired {
+                catalogueFailure = .playlists
+            }
             throw error
         }
     }
 
     func loadMore() async {
-        guard !Task.isCancelled, canUseSelectedLibrary, !isUsingDeviceLibrary, hasMoreTracks, let start = nextOffset,
-              let selectedServer, let selectedLibrary, let accountID, !isLoading else { return }
-        let token = epoch; isLoading = true
-        let profileContext = plexProfileContext()
+        guard let action = musicPageAction else { return }
+        await loadMore(action)
+    }
+
+    func loadMore(_ action: MusicPageAction) async {
+        guard !Task.isCancelled, !isLoading, !isDesignStudy, canUseSelectedLibrary, !isUsingDeviceLibrary,
+              musicPageAction == action, var scan = pendingMusicPage?.scan, let start = scan.nextOffset,
+              let selectedServer, let selectedLibrary, let accountID, let store else { return }
+        if action.needsRefresh {
+            await refresh()
+            return
+        }
+        let token = epoch
+        let profile = plexProfileContext()
+        isLoading = true
         defer { if token == epoch { isLoading = false } }
         do {
             let page = try await plex.tracks(server: selectedServer, library: selectedLibrary, start: start, count: 200)
-            guard token == epoch, !Task.isCancelled else { return }
-            refreshedIDs.formUnion(page.items.map(\.id))
-            let replacements = Dictionary(uniqueKeysWithValues: page.items.map { ($0.id, $0) })
-            tracks = tracks.map { replacements[$0.id] ?? $0 }
-            var seen = Set(tracks.map(\.id))
-            tracks.append(contentsOf: page.items.filter { seen.insert($0.id).inserted })
-            nextOffset = page.nextOffset; hasMoreTracks = page.nextOffset != nil
-            if page.nextOffset == nil { tracks.removeAll { !refreshedIDs.contains($0.id) } }
-            try await store?.saveCatalog(tracks, account: accountID, server: selectedServer.id, library: selectedLibrary.id)
-            guard token == epoch, !Task.isCancelled else { return }
-            await collection.activate(account: accountID, tracks: tracks + offlineTracks)
+            guard token == epoch, !Task.isCancelled, musicPageAction == action else { return }
+            try scan.append(page, at: start)
         } catch {
-            reportRefreshFailure(error, epoch: token, profile: profileContext)
+            guard shouldReportCatalogueFailure(error, epoch: token, profile: profile),
+                  musicPageAction == action else { return }
+            let changed = error as? PlexError == .paginationChanged || error as? PlexError == .incompatibleResponse
+            pendingMusicPage?.action = MusicPageAction(changed ? .changed : .request)
+            return
         }
+        // Saving can fail independently of fetching. Leave both the displayed
+        // list and the cursor intact until this exact page is durable.
+        do {
+            guard try await saveSongs(scan, store: store, account: accountID, server: selectedServer.id,
+                                      library: selectedLibrary.id, epoch: token, action: action) else { return }
+        } catch {
+            if shouldReportCatalogueFailure(error, epoch: token, profile: profile), musicPageAction == action {
+                let invalid = error as? LibraryStoreError
+                pendingMusicPage?.action = MusicPageAction(invalid == .unsafeMetadata || invalid == .invalidScope ? .changed : .save)
+            }
+            return
+        }
+        await collection.activate(account: accountID, tracks: tracks + offlineTracks)
+        guard token == epoch, !musicNeedsReopen else { return }
+        IntegrationBridge.shared.notifyLibraryChanged()
     }
 
     func play(_ tracks: [Track], startingAt: Track? = nil,
@@ -1529,23 +1663,32 @@ final class AppModel {
     func play(_ tracks: [Track], startingAtIndex: Int,
               playbackPolicy: QueueEntryPlaybackPolicy = .automatic) async {
         guard let claim = admitPlay(tracks, startingAtIndex: startingAtIndex, playbackPolicy: playbackPolicy) else { return }
-        _ = await playAdmitted(tracks, startingAtIndex: startingAtIndex, claim: claim, playbackPolicy: playbackPolicy)
+        _ = await playFromListing(tracks, startingAtIndex: startingAtIndex, claim: claim, playbackPolicy: playbackPolicy)
     }
 
     /// Scenes admit synchronously before creating a deferred task, then carry this exact claim.
     func admitPlay(_ tracks: [Track], startingAtIndex: Int = 0,
                    expectedContextID: UUID? = nil,
                    playbackPolicy: QueueEntryPlaybackPolicy = .automatic) -> MusicUserCommandClaim? {
-        guard expectedContextID == nil || expectedContextID == epoch else { return nil }
+        guard !Task.isCancelled, expectedContextID == nil || expectedContextID == epoch,
+              tracks.indices.contains(startingAtIndex),
+              tracks.allSatisfy({ canStart($0, policy: playbackPolicy) }) else { return nil }
+        var choices = [MediaID: UUID]()
+        if playbackPolicy == .downloadedOnly, !isUsingDeviceLibrary, !isDesignStudy {
+            guard let listing = downloadsSnapshot else { return nil }
+            for track in tracks {
+                guard let item = listing.byRecording[track.id] else { return nil }
+                choices[track.id] = item.artifactID
+            }
+        }
         return admitMusicCommand(.play(trackIDs: tracks.map(\.id), startingAtIndex: startingAtIndex),
-            eligible: !Task.isCancelled && !tracks.isEmpty && tracks.indices.contains(startingAtIndex) &&
-                tracks.allSatisfy { canStart($0, policy: playbackPolicy) })
+            eligible: true, downloadedOriginals: playbackPolicy == .downloadedOnly ? choices : nil)
     }
 
     func play(_ tracks: [Track], startingAtIndex: Int, admitted claim: MusicUserCommandClaim,
               playbackPolicy: QueueEntryPlaybackPolicy = .automatic) async {
         guard claim.command == .play(trackIDs: tracks.map(\.id), startingAtIndex: startingAtIndex) else { return }
-        _ = await playAdmitted(tracks, startingAtIndex: startingAtIndex, claim: claim, playbackPolicy: playbackPolicy)
+        _ = await playFromListing(tracks, startingAtIndex: startingAtIndex, claim: claim, playbackPolicy: playbackPolicy)
     }
 
     /// Capture the user's request before deferring a SwiftUI button action.
@@ -1557,8 +1700,149 @@ final class AppModel {
                                     playbackPolicy: playbackPolicy) else { return nil }
         return Task { @MainActor [weak self] in
             guard let self else { return false }
-            return await self.playAdmitted(tracks, startingAtIndex: index, claim: claim, playbackPolicy: playbackPolicy)
+            return await self.playFromListing(tracks, startingAtIndex: index, claim: claim, playbackPolicy: playbackPolicy)
         }
+    }
+
+    /// Downloads, Search and listening mixes all defer their button action.
+    /// Reject a refreshed replacement even when the Track value is identical.
+    private func playFromListing(_ tracks: [Track], startingAtIndex index: Int, claim: MusicUserCommandClaim,
+                                 playbackPolicy: QueueEntryPlaybackPolicy) async -> Bool {
+        guard isCurrentMusicCommand(claim, unchangedQueue: true),
+              (claim.downloadedOriginals != nil) == (playbackPolicy == .downloadedOnly) else { return false }
+        if let choices = claim.downloadedOriginals, !choices.isEmpty {
+            guard tracks.indices.contains(index), let expected = choices[tracks[index].id],
+                  let context = downloadsContext, let store else { return false }
+            do {
+                try await store.verifyOriginal(tracks[index], expectedArtifactID: expected)
+            } catch {
+                await refreshRejectedSelection(in: context, store: store, claim: claim)
+                return false
+            }
+            guard self.store === store, downloadsContext == context,
+                  isCurrentMusicCommand(claim, unchangedQueue: true) else { return false }
+        }
+        return await playAdmitted(tracks, startingAtIndex: index, claim: claim, playbackPolicy: playbackPolicy)
+    }
+
+    enum SavedPlaylistAction: Sendable {
+        case play(startingAt: UUID?)
+        case append(playNext: Bool)
+    }
+
+    func acceptsSavedPlaylistActions(_ id: String, context: DownloadsContext) -> Bool {
+        guard context == downloadsContext, let view = downloadedPlaylists, !view.isRefreshing, view.error == nil else { return false }
+        if let work = downloadedPlaylistOperation, work.collectionID == id,
+           work.phase == .removing || work.phase == .removed { return false }
+        return true
+    }
+
+    private func displaysSavedPlaylist(_ expected: DownloadedPlaylistSnapshot, in context: DownloadsContext) -> Bool {
+        guard acceptsSavedPlaylistActions(expected.id, context: context), expected.collection.account == context.accountID,
+              let current = downloadedPlaylists?.snapshots.first(where: { $0.id == expected.id }) else { return false }
+        return current.hasSamePlaybackSelection(as: expected)
+    }
+
+    private func matchesSavedOriginals(_ tracks: [Track], in expected: DownloadedPlaylistSnapshot) -> Bool {
+        guard let snapshot = downloadsSnapshot else { return false }
+        return tracks.allSatisfy { track in
+            guard let item = snapshot.byRecording[track.id] else { return false }
+            return expected.containsOriginal(item) && track.matchesRetainedOriginal(item.track, bytes: item.bytes)
+        }
+    }
+
+    /// Claim the tap before the Store read. A newer transport command, library
+    /// visit or queue edit wins even if its visible values are identical.
+    @discardableResult
+    func requestSavedPlaylist(_ expected: DownloadedPlaylistSnapshot, context: DownloadsContext,
+                              action: SavedPlaylistAction) -> Task<Bool, Never>? {
+        guard !Task.isCancelled, context == downloadsContext, let store,
+              expected.collection.account == context.accountID,
+              acceptsSavedPlaylistActions(expected.id, context: context) else { return nil }
+        guard displaysSavedPlaylist(expected, in: context) else {
+            storedDownloadedPlaylists?.playbackNotice = (expected.id, "Review the saved songs and try again.")
+            return nil
+        }
+        let rows = expected.occurrences.filter { expected.availableOccurrenceIDs.contains($0.id) }
+        let tracks = rows.map(\.track)
+        guard !tracks.isEmpty, tracks.allSatisfy(canPlay) else { return nil }
+        guard matchesSavedOriginals(tracks, in: expected) else {
+            storedDownloadedPlaylists?.playbackNotice = (expected.id, "Pull down to refresh your downloads, then try again.")
+            return nil
+        }
+        let start: UUID?
+        let index: Int
+        let command: MusicUserCommand
+        switch action {
+        case .play(let occurrence):
+            guard let selected = rows.firstIndex(where: { occurrence == nil || $0.id == occurrence }) else { return nil }
+            start = occurrence
+            index = selected
+            command = .play(trackIDs: tracks.map(\.id), startingAtIndex: selected)
+        case .append(let playNext):
+            guard !isPersonalQueue else { return nil }
+            start = nil
+            index = 0
+            command = .append(trackIDs: tracks.map(\.id), playNext: playNext)
+        }
+        guard let claim = admitMusicCommand(command, eligible: true) else { return nil }
+        return Task { @MainActor [weak self] in
+            guard let self, self.store === store, context == self.downloadsContext,
+                  self.isCurrentMusicCommand(claim, unchangedQueue: true) else { return false }
+            do {
+                let verified = try await store.verifiedDownloadedPlaylist(expected, account: context.accountID, startingAt: start)
+                guard self.store === store, context == self.downloadsContext,
+                      self.isCurrentMusicCommand(claim, unchangedQueue: true) else { return false }
+                guard verified == tracks, self.displaysSavedPlaylist(expected, in: context),
+                      self.matchesSavedOriginals(verified, in: expected) else { throw LibraryStoreError.missingOccurrence }
+                self.storedDownloadedPlaylists?.playbackNotice = nil
+                switch action {
+                case .play:
+                    return await self.playAdmitted(verified, startingAtIndex: index, claim: claim, playbackPolicy: .downloadedOnly)
+                case .append(let playNext):
+                    return self.appendAdmitted(verified, playNext: playNext, claim: claim, playbackPolicy: .downloadedOnly)
+                }
+            } catch {
+                await self.refreshRejectedSelection(in: context, store: store, claim: claim, playlistID: expected.id)
+                return false
+            }
+        }
+    }
+
+    private func refreshRejectedSelection(in context: DownloadsContext, store: LibraryStore,
+                                          claim: MusicUserCommandClaim, playlistID: String? = nil) async {
+        func current() -> Bool {
+            self.store === store && context == downloadsContext && isCurrentMusicCommand(claim, unchangedQueue: true)
+        }
+        guard current() else { return }
+        let reopen = await requiresCatalogReopen(store, epoch: context.presentationID)
+        guard current() else { return }
+        await refreshDownloads(context: context)
+        guard current() else { return }
+        await refreshDownloadedPlaylists(context: context)
+        guard current() else { return }
+        let message = reopen ? "Reopen your library to check the last save." : Self.savedCopyUnavailable
+        if let playlistID {
+            storedDownloadedPlaylists?.playbackNotice = (playlistID, message)
+        } else if transientError == nil {
+            transientError = message
+        }
+    }
+
+    private static let savedCopyUnavailable = "The saved copy changed or couldn’t be verified. Review the available songs and try again."
+
+    /// Carry the listing choice through playback and future queue edits.
+    /// The controller owns these transient bindings for the undo lifetime.
+    private func selectedOriginals(for entries: [QueueEntry]) -> [UUID: UUID]? {
+        guard entries.first?.playbackPolicy == .downloadedOnly, !isUsingDeviceLibrary, !isDesignStudy else { return [:] }
+        guard let snapshot = downloadsSnapshot else { return nil }
+        var originals = [UUID: UUID](minimumCapacity: entries.count)
+        for entry in entries {
+            guard let item = snapshot.byRecording[entry.track.id], item.quality == .original,
+                  entry.track.matchesRetainedOriginal(item.track, bytes: item.bytes) else { return nil }
+            originals[entry.id] = item.artifactID
+        }
+        return originals
     }
 
     /// The child records a positive receipt only at the guarded canonical queue/player call.
@@ -1566,16 +1850,22 @@ final class AppModel {
                               playbackPolicy: QueueEntryPlaybackPolicy = .automatic,
                               cancellation: MusicIntentCancellation? = nil) async -> Bool {
         guard cancellation?.isCancelled != true, isCurrentMusicCommand(claim, unchangedQueue: true), !tracks.isEmpty,
-              tracks.indices.contains(startingAtIndex), tracks.allSatisfy({ canStart($0, policy: playbackPolicy) }),
-              prepareAudioSession(),
+              tracks.indices.contains(startingAtIndex), tracks.allSatisfy({ canStart($0, policy: playbackPolicy) }) else { return false }
+        let entries = tracks.map { QueueEntry(track: $0, playbackPolicy: playbackPolicy) }
+        guard let originals = selectedOriginals(for: entries) else { return false }
+        if let choices = claim.downloadedOriginals {
+            guard playbackPolicy == .downloadedOnly,
+                  entries.allSatisfy({ choices[$0.track.id] == originals[$0.id] }) else { return false }
+        }
+        guard prepareAudioSession(),
               cancellation?.isCancelled != true, isCurrentMusicCommand(claim, unchangedQueue: true),
               musicIntentCommands.recordDispatch(claim) else { return false }
+        if !originals.isEmpty, transientError == Self.savedCopyUnavailable { transientError = nil }
         if isPersonalQueue {
             // Capture the departing position before publication switches the
             // observer back to the ordinary queue's save destination.
             enqueueQueueSave()
         }
-        let entries = tracks.map { QueueEntry(track: $0, playbackPolicy: playbackPolicy) }
         #if DEBUG
         if isDesignStudy, let studyMediaURL {
             await playback.play(entries: entries, startingAtIndex: startingAtIndex,
@@ -1586,7 +1876,7 @@ final class AppModel {
         // After this call the coordinator owns preparation. A newer pause may keep the
         // committed occurrence paused; retiring a Siri claim must not cancel that preparation.
         await playback.play(entries: entries, startingAtIndex: startingAtIndex,
-                            acquisitionResolver: sourceResolver(context: claim.context.contextID))
+                            selectedOriginals: originals, acquisitionResolver: sourceResolver(context: claim.context.contextID))
         guard isCurrentMusicCommand(claim), musicIntentCommands.didDispatch(claim), playback.error == nil else { return false }
         await persistQueue()
         return isCurrentMusicCommand(claim) && musicIntentCommands.didDispatch(claim) && playback.error == nil
@@ -1625,11 +1915,21 @@ final class AppModel {
     }
 
     private func capturePlaybackLease(_ lease: (id: UUID, url: URL), store: LibraryStore,
-                                      reference: ListeningRecordingReference? = nil) -> PlaybackSourceAcquisition {
+                                      reference: ListeningRecordingReference) -> PlaybackSourceAcquisition {
+        PlaybackSourceAcquisition(source: .local(lease.url), listeningReference: reference,
+                                  release: playbackLeaseRelease(lease.id, store: store))
+    }
+
+    private func capturePlaybackLease(_ lease: OriginalPlaybackLease, store: LibraryStore) -> PlaybackSourceAcquisition {
+        PlaybackSourceAcquisition(localFile: lease.url, expectedOriginal: lease.content,
+                                  release: playbackLeaseRelease(lease.id, store: store))
+    }
+
+    private func playbackLeaseRelease(_ leaseID: UUID, store: LibraryStore) -> @Sendable () async throws -> Void {
         let captureID = UUID()
         playbackLeaseIDs.insert(captureID)
-        return PlaybackSourceAcquisition(source: .local(lease.url), listeningReference: reference) { [weak self] in
-            try await store.releasePlaybackLease(lease.id)
+        return { [weak self] in
+            try await store.releasePlaybackLease(leaseID)
             await self?.finishPlaybackLease(captureID)
         }
     }
@@ -1652,7 +1952,7 @@ final class AppModel {
     }
 
     private static func acquireLocalPlaybackLease(store: isolated LibraryStore,
-        expected: LocalMusicRecord, library: DeviceLibraryID) throws -> (id: UUID, url: URL)? {
+        expected: LocalMusicRecord, library: DeviceLibraryID) throws -> OriginalPlaybackLease? {
         try Task.checkCancellation()
         guard store.validateDeviceLibrary(library), expected.id.libraryID == library,
               let current = store.localMusicRecord(for: expected.id.mediaID, in: library),
@@ -1660,13 +1960,14 @@ final class AppModel {
             throw LocalMusicImportError.corruptOriginal
         }
         // One Store actor turn binds the entire edition to the acquired artifact.
-        return try store.acquireLocalMusicPlaybackLease(for: current.id, in: library)
+        return try store.acquireLocalOriginalPlaybackLease(for: current.id, in: library)
     }
 
     private func resolveSource(for entry: QueueEntry, context: UUID, personalID: UUID? = nil) async throws -> PlaybackSourceAcquisition {
         guard context == epoch, !Task.isCancelled else { throw CancellationError() }
         guard canUseSelectedLibrary, let store else { throw MusicError.authenticationRequired }
         let track = entry.track
+        let expectedArtifactID = playback.selectedOriginalID(for: entry)
         let capture = PlaybackAcquisitionContext(presentationID: context, generation: sourceGeneration,
             profileGeneration: profileGeneration, authorizationAccountID: playbackAuthorization,
             accountID: accountID, serverID: selectedServer?.id, libraryID: selectedLibrary?.id,
@@ -1703,7 +2004,7 @@ final class AppModel {
                 error = LocalMusicImportError.corruptOriginal.localizedDescription
                 throw MusicError.storage(LocalMusicImportError.corruptOriginal.localizedDescription)
             }
-            let lease: (id: UUID, url: URL)?
+            let lease: OriginalPlaybackLease?
             do { lease = try await Self.acquireLocalPlaybackLease(store: store, expected: record, library: library) }
             catch {
                 try checkPlaybackAcquisition(capture)
@@ -1718,8 +2019,8 @@ final class AppModel {
             throw MusicError.storage(LocalMusicImportError.corruptOriginal.localizedDescription)
         }
         guard track.id.account == capture.accountID, !requiresProfileSelection else { throw MusicError.authenticationRequired }
-        let lease: (id: UUID, url: URL)?
-        do { lease = try await store.acquirePlaybackLease(matching: track) }
+        let lease: OriginalPlaybackLease?
+        do { lease = try await store.acquireOriginalPlaybackLease(matching: track, expectedArtifactID: expectedArtifactID) }
         catch {
             try checkPlaybackAcquisition(capture)
             throw error
@@ -1817,10 +2118,11 @@ final class AppModel {
               collectionSessionID: collection.accountSessionID, systemPlaybackSessionID: systemPlaybackSessionID)
     }
 
-    private func admitMusicCommand(_ command: MusicUserCommand, eligible: Bool) -> MusicUserCommandClaim? {
+    private func admitMusicCommand(_ command: MusicUserCommand, eligible: Bool,
+                                   downloadedOriginals: [MediaID: UUID]? = nil) -> MusicUserCommandClaim? {
         let claim = musicIntentCommands.admit(command, context: musicCommandContext, snapshot: playback.snapshot,
                                               queueRevisionID: playback.queueRevisionID, isShuffled: playback.isShuffled,
-                                              eligible: eligible && !Task.isCancelled)
+                                              eligible: eligible && !Task.isCancelled, downloadedOriginals: downloadedOriginals)
         if claim != nil {
             if let check = personalPlaylists.verification { personalPlaylists.cancelVerification(check.id) }
             switch command {
@@ -1960,10 +2262,17 @@ final class AppModel {
         guard expectedContextID == nil || expectedContextID == epoch,
               let claim = admitMusicCommand(.append(trackIDs: tracks.map(\.id), playNext: playNext),
                 eligible: canUseSelectedLibrary && !tracks.isEmpty &&
-                    tracks.allSatisfy { canStart($0, policy: playbackPolicy) }),
-              isCurrentMusicCommand(claim, unchangedQueue: true) else { return false }
+                    tracks.allSatisfy { canStart($0, policy: playbackPolicy) }) else { return false }
+        return appendAdmitted(tracks, playNext: playNext, claim: claim, playbackPolicy: playbackPolicy)
+    }
+    private func appendAdmitted(_ tracks: [Track], playNext: Bool, claim: MusicUserCommandClaim,
+                                playbackPolicy: QueueEntryPlaybackPolicy) -> Bool {
+        guard !isPersonalQueue, !tracks.isEmpty, isCurrentMusicCommand(claim, unchangedQueue: true),
+              claim.command == .append(trackIDs: tracks.map(\.id), playNext: playNext),
+              tracks.allSatisfy({ canStart($0, policy: playbackPolicy) }) else { return false }
         let entries = tracks.map { QueueEntry(track: $0, playbackPolicy: playbackPolicy) }
-        return playback.append(entries: entries, playNext: playNext)
+        guard let originals = selectedOriginals(for: entries) else { return false }
+        return playback.append(entries: entries, playNext: playNext, selectedOriginals: originals)
     }
     @discardableResult
     func moveQueueEntry(_ id: UUID, before destination: UUID?, expectedContextID: UUID? = nil) -> Bool {
@@ -2283,7 +2592,7 @@ final class AppModel {
 
     private func beginDownload(context: DownloadsContext, collectionID: String? = nil,
                                permitsRetiredCollection: Bool = false, title: String) -> DownloadClaim? {
-        guard context == downloadsContext, canUseSelectedLibrary, activeDownloadID == nil,
+        guard context == downloadsContext, canUseSelectedLibrary, !musicNeedsReopen, activeDownloadID == nil,
               transferSummary == nil, !Task.isCancelled,
               permitsRetiredCollection || collectionID.map({
                   !retiredPlaylists.contains(.init(account: context.accountID, collectionID: $0))
@@ -2651,6 +2960,18 @@ final class AppModel {
             message: cancelled ? "Cancelled. Any originals already saved remain available." : safeMessage(error))
     }
 
+    func retrySavedPlaylistRead(_ read: DownloadedPlaylistsPresentation) async {
+        func eligible() -> Bool {
+            guard !Task.isCancelled, !musicNeedsReopen, read.context == downloadsContext,
+                  let current = downloadedPlaylists, current.readID == read.readID else { return false }
+            return current.error != nil && !current.isRefreshing
+        }
+        guard eligible() else { return }
+        await refreshDownloads(context: read.context)
+        guard eligible() else { return }
+        await refreshDownloadedPlaylists(context: read.context)
+    }
+
     func refreshDownloadedPlaylists(context: DownloadsContext) async {
         guard context == downloadsContext, let store, !Task.isCancelled else { return }
         let retirement = downloadRetirementTask, generation = downloadGeneration
@@ -2660,24 +2981,43 @@ final class AppModel {
     }
 
     private func readDownloadedPlaylists(context: DownloadsContext, store suppliedStore: LibraryStore? = nil) async {
-        guard context == downloadsContext, let store = suppliedStore ?? store, !Task.isCancelled else { return }
+        guard context == downloadsContext, let store = suppliedStore ?? store,
+              !Task.isCancelled, !musicNeedsReopen else { return }
         let readID = UUID()
         downloadedPlaylistsReadID = readID
-        let previous = downloadedPlaylists?.snapshots ?? []
-        storedDownloadedPlaylists = .init(context: context, readID: readID, snapshots: previous, isRefreshing: true, error: nil)
+        let previous = downloadedPlaylists
+        let snapshots = previous?.snapshots ?? []
+        let confirmed = previous?.hasConfirmedListing == true
+        storedDownloadedPlaylists = .init(context: context, readID: readID, snapshots: snapshots, isRefreshing: true,
+            error: previous?.error, playbackNotice: previous?.playbackNotice, hasConfirmedListing: confirmed)
+        defer {
+            // A cancelled view task can leave the current read suspended at
+            // the Store. Settle only this read and keep the last known facts.
+            if context == downloadsContext, self.store === store, downloadedPlaylistsReadID == readID,
+               storedDownloadedPlaylists?.readID == readID, storedDownloadedPlaylists?.isRefreshing == true {
+                storedDownloadedPlaylists = .init(context: context, readID: readID, snapshots: snapshots, isRefreshing: false,
+                    error: previous?.error ?? (confirmed ? nil : "Saved playlists didn’t finish loading."),
+                    playbackNotice: previous?.playbackNotice, hasConfirmedListing: confirmed)
+            }
+        }
         do {
             let saved = try await store.downloadedPlaylistSnapshots(account: context.accountID)
-            guard context == downloadsContext, downloadedPlaylistsReadID == readID, !Task.isCancelled else { return }
+            guard context == downloadsContext, self.store === store, downloadedPlaylistsReadID == readID,
+                  !Task.isCancelled else { return }
             storedDownloadedPlaylists = .init(context: context, readID: readID, snapshots: saved, isRefreshing: false, error: nil)
         } catch {
-            guard context == downloadsContext, downloadedPlaylistsReadID == readID, !Task.isCancelled else { return }
-            storedDownloadedPlaylists = .init(context: context, readID: readID, snapshots: previous,
-                isRefreshing: false, error: safeMessage(error))
+            guard context == downloadsContext, self.store === store, downloadedPlaylistsReadID == readID,
+                  !Task.isCancelled else { return }
+            guard !(await requiresCatalogReopen(store, epoch: context.presentationID)),
+                  context == downloadsContext, self.store === store, downloadedPlaylistsReadID == readID,
+                  !Task.isCancelled else { return }
+            storedDownloadedPlaylists = .init(context: context, readID: readID, snapshots: snapshots,
+                isRefreshing: false, error: safeMessage(error), hasConfirmedListing: confirmed)
         }
     }
 
     func removeDownloadedPlaylist(collectionID: String, context: DownloadsContext) async {
-        guard context == downloadsContext, let store, collectionID.hasPrefix(Self.downloadedPlaylistPrefix), !Task.isCancelled else { return }
+        guard context == downloadsContext, !musicNeedsReopen, let store, collectionID.hasPrefix(Self.downloadedPlaylistPrefix), !Task.isCancelled else { return }
         // Permanent for this process; cold retry also requires a surviving Store collection.
         retiredPlaylists.insert(.init(account: context.accountID, collectionID: collectionID))
         pendingPlaylistDrafts = pendingPlaylistDrafts.filter { $0.value.id != collectionID }
@@ -3005,7 +3345,8 @@ final class AppModel {
     }
 
     private func readDownloads(context: DownloadsContext, store suppliedStore: LibraryStore? = nil) async {
-        guard context == downloadsContext, let store = suppliedStore ?? store, !Task.isCancelled else { return }
+        guard context == downloadsContext, let store = suppliedStore ?? store,
+              !Task.isCancelled, !musicNeedsReopen else { return }
         let readID = UUID()
         downloadsReadID = readID
         do {
@@ -3034,8 +3375,10 @@ final class AppModel {
             downloadedBytes = snapshot.retainedBytes
             IntegrationBridge.shared.notifyLibraryChanged()
         } catch {
-            guard isCurrentDownloadsRead(readID, context: context),
-                  !(error is CancellationError), error as? MusicError != .cancelled else { return }
+            guard isCurrentDownloadsRead(readID, context: context), self.store === store,
+                  !(error is CancellationError), error as? MusicError != .cancelled,
+                  !(await requiresCatalogReopen(store, epoch: context.presentationID)),
+                  isCurrentDownloadsRead(readID, context: context), self.store === store else { return }
             self.error = safeMessage(error)
         }
     }
@@ -3228,10 +3571,30 @@ final class AppModel {
             playDownloadedTrack: { [weak self] id in
                 guard let self, !self.isUsingDeviceLibrary, self.canUseSelectedLibrary,
                       let track = MusicIntentCatalog.selected(id, account: self.accountID, in: self.offlineTracks),
-                      let claim = self.admitPlay([track]) else {
+                      let row = self.carPlayOfflineTrack(track),
+                      let claim = self.admitPlay([track], playbackPolicy: .downloadedOnly) else {
                     throw IntegrationError.contentUnavailable
                 }
-                try await self.performLegacyIntentTracks([track], claim: claim, playbackPolicy: .downloadedOnly)
+                if !self.isDesignStudy {
+                    guard let context = self.downloadsContext, let store = self.store else {
+                        throw IntegrationError.contentUnavailable
+                    }
+                    do {
+                        try await row.verifyOriginal(in: store, account: context.accountID, matching: track)
+                    } catch {
+                        try Task.checkCancellation()
+                        await self.refreshRejectedSelection(in: context, store: store, claim: claim)
+                        throw IntegrationError.contentUnavailable
+                    }
+                    try Task.checkCancellation()
+                    guard self.store === store, context == self.downloadsContext,
+                          self.isCurrentMusicCommand(claim, unchangedQueue: true) else {
+                        throw IntegrationError.contentUnavailable
+                    }
+                }
+                try await self.performLegacyIntentTracks([track], claim: claim, playbackPolicy: .downloadedOnly) { [weak self] in
+                    self?.carPlayOfflineTrack(track) == row
+                }
             },
             presentationID: { [weak self] in self?.epoch },
             devicePlaylistSessionID: { [weak self] in self?.deviceCollection.librarySessionID },
@@ -3240,7 +3603,8 @@ final class AppModel {
             playSavedPlaylist: { [weak self] row in
                 guard let self else { throw IntegrationError.notReady }
                 try await self.playCarPlayPlaylist(row)
-            }
+            },
+            commandRevision: { [weak self] in self?.musicIntentCommands.revision }
         ))
         libraryObservationID = UUID()
         observeCarPlayCatalogue(libraryObservationID)
@@ -3329,10 +3693,8 @@ final class AppModel {
 
     private func carPlayPlaylistRow(_ snapshot: DownloadedPlaylistSnapshot,
                                     in view: DownloadedPlaylistsPresentation) -> IntegrationSavedPlaylist? {
-        guard view.context == downloadsContext, !view.isRefreshing, view.error == nil,
+        guard acceptsSavedPlaylistActions(snapshot.id, context: view.context),
               snapshot.collection.account == view.context.accountID else { return nil }
-        if let work = downloadedPlaylistOperation, work.collectionID == snapshot.id,
-           work.phase == .removing || work.phase == .removed { return nil }
         return .init(snapshot: snapshot, readID: view.readID)
     }
 
@@ -3346,6 +3708,8 @@ final class AppModel {
     private func playCarPlayPlaylist(_ row: IntegrationSavedPlaylist) async throws {
         guard row.isValid, row.availableCount > 0, let store, let context = downloadsContext,
               let expected = carPlayCurrentPlaylist(row),
+              matchesSavedOriginals(expected.occurrences.filter { expected.availableOccurrenceIDs.contains($0.id) }.map(\.track),
+                                    in: expected),
               let claim = admitMusicCommand(.namedPlaylist(row.id), eligible: true) else {
             throw IntegrationError.contentUnavailable
         }
@@ -3354,9 +3718,8 @@ final class AppModel {
             tracks = try await row.verifiedTracks(in: store, account: context.accountID, expected: expected)
         } catch {
             try Task.checkCancellation()
-            if context == downloadsContext, carPlayCurrentPlaylist(row) != nil {
-                await refreshDownloads(context: context)
-                await refreshDownloadedPlaylists(context: context)
+            if carPlayCurrentPlaylist(row) != nil {
+                await refreshRejectedSelection(in: context, store: store, claim: claim, playlistID: row.id)
             }
             throw IntegrationError.contentUnavailable
         }
@@ -3365,7 +3728,8 @@ final class AppModel {
               tracks.allSatisfy(canPlay) else { throw IntegrationError.contentUnavailable }
         try await performLegacyIntentTracks(tracks, claim: claim, playbackPolicy: .downloadedOnly) { [weak self] in
             guard let self else { return false }
-            return context == self.downloadsContext && self.carPlayCurrentPlaylist(row) != nil
+            return self.store === store && context == self.downloadsContext && self.carPlayCurrentPlaylist(row) != nil
+                && self.matchesSavedOriginals(tracks, in: expected)
         }
     }
 
@@ -3387,7 +3751,7 @@ final class AppModel {
             if let view = downloadedPlaylists {
                 rows.saved = view.snapshots.prefix(limit).compactMap { carPlayPlaylistRow($0, in: view) }
             }
-            rows.offline = offlineTracks.prefix(limit).filter { $0.id.account == accountID }.map(Self.integrationTrack)
+            rows.offline = offlineTracks.prefix(limit).compactMap { carPlayOfflineTrack($0) }
             rows.playlists = playlists.prefix(limit).compactMap { playlist in
                 guard playlist.id.account == accountID else { return nil }
                 return .init(id: Self.stableID(playlist.id), title: playlist.title,
@@ -3395,6 +3759,18 @@ final class AppModel {
             }
         }
         return rows
+    }
+
+    private func carPlayOfflineTrack(_ track: Track) -> IntegrationTrack? {
+        guard track.id.account == accountID else { return nil }
+        #if DEBUG
+        if isDesignStudy { return Self.integrationTrack(track) }
+        #endif
+        guard let artifactID = MusicIntentCatalog.selectedOriginalID(
+            track, in: downloadsSnapshot?.byRecording[track.id]) else { return nil }
+        var row = Self.integrationTrack(track)
+        row.offlineArtifactID = artifactID
+        return row
     }
 
     private static func integrationTrack(_ track: Track) -> IntegrationTrack {

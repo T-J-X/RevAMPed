@@ -25,11 +25,24 @@ python3 -B scripts/bootstrap_skills.py --check-project
 python3 -B scripts/verify-cloud.py --mode full --work-root "$(mktemp -d)" --jobs 2
 ```
 
-A run creates an isolated private directory with aggregate `receipt.json` and `codecs.json` files. Use modes `static`, `swift` or `codecs` for focused repeats. The private recovery archive is optional. Supply `--archive` only to check the four original handover documents as well as the source manifest. The source scan includes every host, shared code and fixture runner. The aggregate does not launch Android or Windows. Run their independent checks and match the three input inventories. Do not upload raw device logs, listening records, paths, account details or media.
+A run creates an isolated private directory with aggregate `receipt.json` and `codecs.json` files. Use modes `static`, `swift` or `codecs` for focused repeats. The private recovery ZIP is optional. Supply `--archive "$recovery_zip"` to verify the four original audio handoffs, locked guidance and historical document references. See [offline verification](../../skills.md#offline-verification-with-the-recovery-archive) for the exact scope. The source scan includes every host, shared code and fixture runner. The aggregate does not launch Android or Windows. Run their independent checks and match the three input inventories. Do not upload raw device logs, listening records, paths, account details or media.
 
-Exit 0 means the chosen checks passed. Exit 1 requires investigation. Exit 2 reports partial evidence. The unmodified historical pack checks report 26 omitted third-party skill trees and 98 total references or inputs missing from the curated import. The runner retains the failure exits and accepts only the exact original diagnostic set as partial. Reference codec gates can separately report partial results. Neither diagnostic is a native readiness claim.
+Exit 0 means the chosen checks passed. Exit 1 requires investigation. Exit 2 reports partial evidence. Without that archive the skill check reports 26 omitted third-party trees. The full pack check reports those 26, 51 missing vendor links and 20 missing handoff links. The original 98th finding was an unavailable September artwork log. The [audit](../evidence/IOS_POLISH_HANDOVER_AUDIT_2026-09-30.md) records its status. The runner keeps the failed exits and treats only the exact remaining set as partial. An invalid archive or unexpected omission fails the check. Reference codec gates can separately report partial results. Neither diagnostic is a native readiness claim.
 
-The Apple adapter pass replays the iOS activation, command and queue paths with inert session, player and UI doubles. A separate build enables the controller’s Mac route guards and injects acceptance or suspension. They validate command order and ownership only. Diagnostic output stays outside the checkout. Keep one evidence directory per run.
+The Apple adapter pass replays the iOS activation, command and queue paths with inert session, player and UI doubles. A separate build enables the controller’s Mac route guards and injects acceptance or suspension. Both builds deliver end and seek callbacks around [stop, scrub, Undo and restore](LIBRARY.md#reopening-a-finished-song). They validate command order, stored state and ownership. The output spy cannot qualify audible playback or native notification timing. Diagnostic output stays outside the checkout. Keep one evidence directory per run.
+
+### Preparing the iOS model fixtures
+
+The [launcher](../../apps/ios/Composition/Tests/run-app-model-checks.sh) stages one entry point at a time. From the root of a frozen checkout, check the standard model or select one Home profile case.
+
+```sh
+driver=apps/ios/Composition/Tests/run-app-model-checks.sh
+"$driver" --dependency-snapshot packages --native-snapshot apps/ios --prepare-only
+"$driver" --dependency-snapshot packages --native-snapshot apps/ios --prepare-only --home-case pageRetry
+python3 -B tests/verify-ios-model-driver.py
+```
+
+Preparation records eleven Swift inputs and six local package dependencies per entry. It does not compile or run the app. The Linux verifier parses both sets and rejects missing checks, mismatched Home cases and unintended execution flags. On a qualified Apple cloud host, omitting `--prepare-only` defaults to a compile. Execution requires `--run --simulator "$simulator_uuid"` with the assigned simulator already running. Only an explicit `--pause-media-fixture` with the standard model enables the two temporary silent-item checks. Keep its private build and execution logs outside Git.
 
 ## Native gates
 

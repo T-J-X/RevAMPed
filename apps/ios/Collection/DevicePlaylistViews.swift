@@ -169,23 +169,32 @@ struct DevicePlaylistDetailView: View {
                                 .buttonStyle(.glass).disabled(!context.isCurrent(in: model) || !model.deviceCollection.canEdit || mutationID != nil)
                         }
                         Section {
-                            ForEach(snapshot.entries) { entry in
+                            ForEach(snapshot.entries.enumerated(), id: \.element.id) { offset, entry in
+                                let track = entry.record.track
+                                let credit = SongCredit(track, untitled: String(localized: "Untitled song"))
+                                let playable = model.canPlay(track)
                                 HStack(spacing: 12) {
-                                    CoverArt(model: model, track: entry.record.track, pixels: 160).frame(width: 48, height: 48)
+                                    CoverArt(model: model, track: track, pixels: 160)
+                                        .frame(width: 48, height: 48).accessibilityHidden(true)
                                     VStack(alignment: .leading, spacing: 4) {
-                                        Text(entry.record.track.title).font(.body.weight(.medium))
-                                        Text(entry.record.track.artist).font(.subheadline)
-                                        if model.canPlay(entry.record.track) {
-                                            labels.line(for: entry.record.track, inspected: entry.record.sourceFormat)
+                                        DevicePlaylistCaption(credit: credit)
+                                        if playable {
+                                            labels.line(for: track, inspected: entry.record.sourceFormat)
                                         } else {
                                             Text(entry.record.availability == .removed ? "Original removed" : "Original unavailable")
                                                 .font(.caption)
                                         }
                                     }.frame(maxWidth: .infinity, alignment: .leading)
-                                    if !editMode.isEditing && model.canPlay(entry.record.track) {
-                                        Button("Play", systemImage: "play.fill") { play(entry.id, context: context) }
-                                            .labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44)
-                                            .accessibilityLabel("Play \(entry.record.track.title)")
+                                    .accessibilityElement(children: .combine)
+                                    if !editMode.isEditing && playable {
+                                        Button { play(entry.id, context: context) } label: {
+                                            Label("Play", systemImage: "play.fill")
+                                                .labelStyle(.iconOnly)
+                                                .frame(minWidth: 44, minHeight: 44)
+                                                .contentShape(.rect)
+                                        }
+                                        .buttonStyle(.borderless)
+                                        .accessibilityLabel("Play track \(offset + 1), \(credit.spokenName)")
                                     }
                                 }
                                 .tag(entry.id)
@@ -431,7 +440,11 @@ struct AddTracksToDevicePlaylistView: View {
                     Section {
                         Text(request.tracks.count == 1 ? "Add this track" : "Add these tracks").font(.title2.bold())
                         DisclosureGroup("Review \(request.tracks.count) tracks in order") {
-                            ForEach(request.preview) { entry in Text(entry.track.title).padding(.vertical, 4) }
+                            ForEach(request.preview.enumerated(), id: \.element.id) { offset, entry in
+                                DevicePlaylistOrderedSong(track: entry.track, position: offset + 1,
+                                                          total: request.preview.count, playable: model.canPlay(entry.track))
+                                    .accessibilityIdentifier("device.playlist.review.song")
+                            }
                         }
                         Text("On this device · Not synced to Plex. Repeated tracks stay separate.").font(.footnote)
                     }
@@ -675,6 +688,55 @@ private struct DevicePlaylistSelectionBar: View {
     }
 }
 
+/// Display text never participates in occurrence matching or edit admission.
+private struct DevicePlaylistCaption: View {
+    let credit: SongCredit
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(verbatim: credit.title).font(.body.weight(.medium)).foregroundStyle(.primary)
+            if let detail = credit.detail {
+                Text(verbatim: detail).font(.subheadline).foregroundStyle(.secondary)
+            }
+        }
+        .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// Draft and final review share the same order and artist treatment.
+private struct DevicePlaylistOrderedSong: View {
+    let track: Track
+    let position: Int
+    let total: Int
+    let playable: Bool
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        let credit = SongCredit(track, untitled: String(localized: "Untitled song"))
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 12))
+        layout {
+            Text(position.formatted()).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 4) {
+                DevicePlaylistCaption(credit: credit)
+                if !playable {
+                    Text("Original unavailable · Keep as a playlist reference")
+                        .font(.caption)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        .padding(.vertical, 4)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Track \(position) of \(total), \(credit.spokenName)")
+        .accessibilityValue(playable ? Text("") : Text("Original unavailable · Keep as a playlist reference"))
+    }
+}
+
 private struct DevicePlaylistTrackPicker: View {
     let model: AppModel
     let context: DevicePlaylistViewContext
@@ -690,9 +752,13 @@ private struct DevicePlaylistTrackPicker: View {
                 if context.hasSameLifetime(in: model) {
                 if !draft.isEmpty {
                     Section {
-                        ForEach(draft) { entry in Text(entry.track.title) }
-                            .onDelete { draft.remove(atOffsets: $0) }
-                            .onMove { draft.move(fromOffsets: $0, toOffset: $1) }
+                        ForEach(draft.enumerated(), id: \.element.id) { offset, entry in
+                            DevicePlaylistOrderedSong(track: entry.track, position: offset + 1,
+                                                      total: draft.count, playable: model.canPlay(entry.track))
+                                .accessibilityIdentifier("device.playlist.draft.song")
+                        }
+                        .onDelete { draft.remove(atOffsets: $0) }
+                        .onMove { draft.move(fromOffsets: $0, toOffset: $1) }
                     } header: { Text("Your ordered draft · \(draft.count) occurrences") }
                     footer: { Text("Each tap adds another occurrence. Reorder or remove draft rows before reviewing the addition.") }
                 }
@@ -700,6 +766,9 @@ private struct DevicePlaylistTrackPicker: View {
                 Section {
                     ForEach(model.localMusicRecords.filter { $0.id.libraryID == context.libraryID && $0.availability != .removed
                         && (query.isEmpty || $0.track.title.localizedStandardContains(query) || $0.track.artist.localizedStandardContains(query) || $0.track.album.localizedStandardContains(query)) }) { record in
+                        let track = record.track
+                        let playable = model.canPlay(track)
+                        let credit = SongCredit(track, untitled: String(localized: "Untitled song"))
                         Button {
                             guard context.isCurrent(in: model), draft.count < DevicePlaylist.maximumEntries,
                                   let current = model.localRecord(for: record.track), current.id == record.id,
@@ -707,17 +776,18 @@ private struct DevicePlaylistTrackPicker: View {
                             draft.append(.init(track: current.track))
                         } label: {
                             HStack(spacing: 12) {
-                                CoverArt(model: model, track: record.track, pixels: 160).frame(width: 44, height: 44)
+                                CoverArt(model: model, track: track, pixels: 160)
+                                    .frame(width: 44, height: 44).accessibilityHidden(true)
                                 VStack(alignment: .leading, spacing: 4) {
-                                    Text(record.track.title).font(.headline)
-                                    Text(record.track.artist).font(.subheadline)
-                                    if !model.canPlay(record.track) { Text("Original unavailable · Keep as a playlist reference").font(.caption) }
+                                    DevicePlaylistCaption(credit: credit)
+                                    if !playable { Text("Original unavailable · Keep as a playlist reference").font(.caption) }
                                 }.frame(maxWidth: .infinity, alignment: .leading)
                                 Image(systemName: "plus.circle").foregroundStyle(Prism.orchid)
                             }
                         }
                         .disabled(!context.isCurrent(in: model) || draft.count >= DevicePlaylist.maximumEntries)
-                        .accessibilityLabel("Add another occurrence of \(record.track.title)")
+                        .accessibilityLabel("Add another occurrence of \(credit.spokenName)")
+                        .accessibilityValue(playable ? Text("") : Text("Original unavailable · Keep as a playlist reference"))
                     }
                     if model.localMusicRecords.isEmpty {
                         ContentUnavailableView("Add your originals first", systemImage: "music.note",
@@ -825,8 +895,7 @@ private struct DevicePlaylistBackupImportView: View {
                             VStack(alignment: .leading, spacing: 4) {
                                 if let id = row.matchedRecordingID,
                                    let record = model.localMusicRecords.first(where: { $0.id == id }) {
-                                    Text(record.track.title).font(.headline)
-                                    Text(record.track.artist).font(.subheadline)
+                                    DevicePlaylistCaption(credit: SongCredit(record.track, untitled: String(localized: "Untitled song")))
                                 } else { Text("Unresolved recording").font(.headline) }
                                 if let reason = row.unresolvedReason { DevicePlaylistUnresolvedReason(reason: reason) }
                                 else { Text("Recording matched").font(.caption) }

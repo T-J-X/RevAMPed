@@ -206,6 +206,12 @@ final class PCMPlaybackTransport {
         return pair
     }
 
+    /// Called again after transferring claims. A pull which ends B already
+    /// disposed the C pair and must still validate the original control ticket.
+    func permitsPublication(_ controls: PCMManualControls) -> Bool {
+        controls.permits(admission)
+    }
+
     /// Newly sealed pairs start paused. Resume never prepares or resets EQ.
     func setPaused(_ paused: Bool, controls: PCMManualControls, queue: PlaybackQueue) -> Bool {
         guard let pair = active(controls, queue: queue) else { return false }

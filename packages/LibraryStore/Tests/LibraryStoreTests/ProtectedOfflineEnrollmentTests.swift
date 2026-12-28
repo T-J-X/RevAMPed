@@ -803,8 +803,11 @@ extension ProtectedOfflineAggregateTests {
             }
             await #expect(throws: MusicError.self) { try await store.saveQueue(pair.queue, account: "71") }
             #expect(await store.downloads(account: "71").isEmpty)
+            await #expect(throws: MusicError.self) { _ = try await store.downloadsSnapshot(account: "71") }
+            await #expect(throws: MusicError.self) { _ = try await store.downloadedPlaylistSnapshots(account: "71") }
             let reopened = try LibraryStore(root: f.root)
             #expect(await reopened.downloads(account: "71").isEmpty)
+            #expect(try await reopened.downloadsSnapshot(account: "71").offlineTracks.isEmpty)
             await #expect(throws: (any Error).self) {
                 _ = try await reopened.unlockProtectedOfflineLibraryAccess(locator: pair.source, client: client)
             }
@@ -812,6 +815,7 @@ extension ProtectedOfflineAggregateTests {
             #expect(try entry.projection.withCurrentAccess { $0.members.count } == 2)
             try await store.saveQueue(pair.queue, account: "71")
             #expect(await store.downloads(account: "71").count == 2)
+            #expect(try await store.downloadsSnapshot(account: "71").offlineTracks.count == 2)
         }
         #expect(await f.transport.paths == previous)
         #expect(credentials.state.withLock { $0.reads } == 0)

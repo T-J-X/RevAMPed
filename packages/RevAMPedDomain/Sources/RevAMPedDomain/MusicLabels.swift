@@ -57,6 +57,87 @@ public struct MusicLabels: Equatable, Sendable {
     }
 }
 
+/// A bounded caption for one recording. It never supplies a media identity
+/// or replaces the metadata used to verify availability and playback.
+public struct SongCredit: Equatable, Sendable {
+    public let title: String
+    public let artist: String?
+    public let album: String?
+
+    /// Supply the localized title to use for a blank or unusable tag.
+    public init(_ track: Track, untitled: String) {
+        title = Self.caption(track.title, id: track.id) ?? untitled
+        artist = Self.caption(track.artist, id: track.id, placeholder: "unknown artist")
+        album = Self.caption(track.album, id: track.id, placeholder: "unknown album")
+    }
+
+    public var detail: String? {
+        switch (artist, album) {
+        case let (artist?, album?): return artist + " · " + album
+        case let (artist?, nil): return artist
+        case let (nil, album?): return album
+        case (nil, nil): return nil
+        }
+    }
+
+    /// Use on an action whose accessible name would otherwise hide the artist.
+    /// Omit absent fields instead of guessing from a path, server or filename.
+    public var spokenName: String {
+        [title, artist, album].compactMap { $0 }.joined(separator: ", ")
+    }
+
+    private static let recordingExtensions: Set<String> = [
+        "aac", "aif", "aiff", "alac", "ape", "caf", "flac", "m4a", "mp3", "mp4", "ogg", "opus", "wav", "wv",
+    ]
+
+    private static func caption(_ value: String, id: MediaID, placeholder: String? = nil) -> String? {
+        guard value.utf8.count <= 1_024,
+              !value.unicodeScalars.contains(where: { scalar in
+                  switch scalar.properties.generalCategory {
+                  case .control, .lineSeparator, .paragraphSeparator: return true
+                  // Keep legitimate script and emoji joiners, reject direction overrides.
+                  case .format: return scalar.value != 0x200C && scalar.value != 0x200D
+                  default: return false
+                  }
+              }) else { return nil }
+        let text = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard text.unicodeScalars.contains(where: {
+            !CharacterSet.whitespaces.contains($0) && $0.properties.generalCategory != .format
+        }) else { return nil }
+        let key = text.lowercased()
+        if let placeholder, key == placeholder || key == "unknown" || key == "(unknown)" { return nil }
+        // Metadata imported from a file manager can contain a link,
+        // projected device identifier or path. Preserve ordinary slashes
+        // in artist names, dates and subtitles.
+        if id.server == "device-original" {
+            for part in [id.key, id.account, id.library, id.server] where !part.isEmpty {
+                let token = part.lowercased()
+                if key == token || (UUID(uuidString: token) != nil && key.contains(token)) { return nil }
+            }
+        }
+        guard !key.contains("://"), !key.contains("\\"), !key.contains(":/") else { return nil }
+        for word in key.split(whereSeparator: { character in
+            if character.isWhitespace || character == "\"" || character == "'" { return true }
+            switch character.unicodeScalars.first?.properties.generalCategory {
+            case .openPunctuation, .initialPunctuation: return true
+            default: return false
+            }
+        }) {
+            if word.count > 1 && word.hasPrefix("/") { return nil }
+            if word.hasPrefix("~/") || word.hasPrefix("./") || word.hasPrefix("../") ||
+                word.hasPrefix("file:") || word.hasPrefix("http:") || word.hasPrefix("https:") ||
+                word.hasPrefix("www.") { return nil }
+        }
+        if key.contains("/"), key.contains(".") {
+            for suffix in key.split(separator: ".", omittingEmptySubsequences: false).dropFirst() {
+                let ext = suffix.prefix { $0.isLetter || $0.isNumber }
+                if recordingExtensions.contains(String(ext)) { return nil }
+            }
+        }
+        return text
+    }
+}
+
 private extension AudioQuality {
     var compactCodec: String? {
         guard let codec, codec.utf8.count <= 32 else { return nil }

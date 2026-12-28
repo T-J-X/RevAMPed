@@ -33,6 +33,26 @@ C06b through C06i continue the original [RevAMPedMacApp](../../apps/macos/Source
 
 Track identity checks use the shared original-matching API before queue admission and at the library’s playback lease. A refreshed title or rating can refer to the same original. A known change of part, path or byte count cannot silently substitute another recording.
 
+## Navigation while a song is loading
+
+With Repeat All off, press Next while the last occurrence is still loading. The [Mac commands](../../apps/macos/Sources/App/MacAppModel.swift) pause it without cancelling the pending source. Press Play and verify one load. With Repeat All on, Next advances to the first occurrence. For Previous, restore a saved position with Undo. A position above three seconds restarts the same song. At three seconds or less, Previous selects the preceding occurrence when one exists.
+
+The [host checks](../../apps/macos/Tests/PersonalIntegration/HostScenarios.swift.fixture) exercise delayed loads and repeated songs in cloud. Verify the visible controls, keyboard and system media commands separately in the native app.
+
+## Keeping Up Next after a failed save
+
+When the Mac cannot write changes to On This Mac, it keeps the latest ordinary queue in memory. Returning to the same device library restores it paused and retries the write. Closing the app before a successful write can lose the changes. A different store, an invalid library or a changed recording cannot inherit this recovery.
+
+[Six host tests](../../apps/macos/Tests/PersonalIntegration/DeviceQueue.swift.fixture) cover nine cases, including a delayed storage failure, a newer edit and removing the last song. With the same tests, four failed on the earlier model. All 26 host tests passed after the change. The Linux harness executes selected methods from the app with controlled storage and playback.
+
+On a Mac with a disposable library, use a queue with the same song twice. Select the second occurrence, change position and switch profiles while the write is pending. Simulate a failed write. Check the selected occurrence, saved-only policy and position on return. Repeat after clearing the queue. Reopen the app after the retry succeeds and confirm that the change persisted.
+
+## Selecting downloaded songs
+
+From a song row, album, Search or Song Mix, try Play, Play Next and Add to Queue. The app retains the selected copy for each occurrence. A replacement under the same title and media part requires a fresh selection. A stale command must leave the current playback alone. Check both a change before Play and a replacement after a successful addition but before that occurrence opens.
+
+The [portable controls](../../apps/macos/Tests/PersonalIntegration/DownloadedSongs.swift.fixture) exercise those twelve combinations with local synthetic originals. On a Mac, use the original controls, a slow file, a second window and VoiceOver. Check a newer Play, pause, cancellation and an interrupted local save. A save that may already have changed the library requires reopening it before selecting another saved copy. Repeat after Play, a list refresh, a queue save and a file open. A failed check must remove the old options for Play Next and Add to Queue. A delayed response from the old library must leave the reopened library alone.
+
 ## Personal playlists and queue ownership
 
 The [personal playlist screen](../../apps/macos/Sources/Views/MacPersonalPlaylistsView.swift) uses the [shared playlist model](../../apps/shared/PersonalPlaylists.swift) and [Mac playback adapter](../../apps/macos/Sources/App/MacPersonalListening.swift). Playlists remain on this Mac. The verified person, selected library and current visit determine which originals the screen can show. Switching profiles or sources retires the view, pending confirmations and commands while allowing an accepted save to finish.

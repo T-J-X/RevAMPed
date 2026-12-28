@@ -159,6 +159,30 @@ struct LocalMusicImportTests {
         #expect(await store.savedDeviceLibraryID() == id)
         #expect(await store.validateDeviceLibrary(.init(rawValue: UUID())) == false)
     }
+    @Test func devicePlaybackPinsRecordedBytesAcrossRemovalAndFailedReacquire() async throws {
+        let root = try LocalMusicFixtures.directory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = try LocalMusicFixtures.wave(root)
+        let data = try Data(contentsOf: source)
+        let store = try LibraryStore(root: root)
+        let library = try await store.deviceLibrary()
+        _ = try await store.importLocalMusic([source], into: library, batchID: UUID(), policy: LocalMusicFixtures.policy)
+        let record = try #require(await store.localMusic(in: library).first)
+        let lease = try #require(await store.acquireLocalOriginalPlaybackLease(for: record.id, in: library))
+        let pin = try #require(await store.acquireLocalMusicPlaybackLease(for: record.id, in: library))
+        #expect(lease.id == record.artifactID && lease.id == pin.id && lease.url == pin.url)
+        #expect(lease.content.sha256 == LocalMusicFixtures.hash(data) && lease.content.bytes == Int64(data.count))
+        #expect(await store.leases[lease.id] == 2)
+        try await store.removeLocalMusic(record.id, in: library)
+        #expect(try await store.acquireLocalOriginalPlaybackLease(for: record.id, in: library) == nil)
+        try await store.releasePlaybackLease(pin.id)
+        #expect(await store.leases[lease.id] == 1)
+        #expect(try Data(contentsOf: lease.url) == data)
+        try await store.releasePlaybackLease(lease.id)
+        #expect(await store.leases.isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: lease.url.path))
+    }
+
     @Test func generatedPCMUsesPlatformProbeAndProtectedByteIdenticalOriginal() async throws {
         let root = try LocalMusicFixtures.directory(); defer { try? FileManager.default.removeItem(at: root) }
         let source = try LocalMusicFixtures.wave(root); let original = try Data(contentsOf: source)
@@ -239,20 +263,32 @@ struct LocalMusicImportTests {
         await store.configureLocalMusicFixture(inspector: LocalMusicFixtureInspector())
         _ = try await store.importLocalMusic([source], into: library, batchID: UUID(), policy: LocalMusicFixtures.policy)
         let record = try #require(await store.localMusic(in: library).first)
-        let queue = QueueSnapshot(entries: [.init(track: record.track)])
+        let other = try LocalMusicFixtures.bytes(root, name: "other.fixture", marker: 2)
+        _ = try await store.importLocalMusic([other], into: library, batchID: UUID(), policy: LocalMusicFixtures.policy)
+        let neighbour = try #require(await store.localMusic(in: library).first { $0.id != record.id })
+        let rows = [QueueEntry(track: record.track, playbackPolicy: .automatic),
+                    QueueEntry(track: neighbour.track, playbackPolicy: .downloadedOnly),
+                    QueueEntry(track: record.track, playbackPolicy: .downloadedOnly)]
+        let queue = QueueSnapshot(entries: rows, currentID: rows[2].id, position: 0.017)
         try await store.saveLocalMusicQueue(queue, in: library)
         let lease = try #require(await store.acquireLocalMusicPlaybackLease(for: record.id, in: library))
         try await store.removeLocalMusic(record.id, in: library)
-        #expect(await store.localMusic(in: library).isEmpty)
+        #expect(await store.localMusic(in: library).map(\.id) == [neighbour.id])
         #expect(await store.localMusicQueue(in: library) == queue)
         #expect(FileManager.default.fileExists(atPath: lease.url.path))
         let replacement = try await store.importLocalMusic([source], into: library, batchID: UUID(), policy: LocalMusicFixtures.policy)
         #expect(replacement.outcomes[0].recordingID == record.id)
-        let restored = try #require(await store.localMusic(in: library).first)
+        let restored = try #require(await store.localMusic(in: library).first { $0.id == record.id })
         #expect(restored.artifactID != record.artifactID && restored.id == record.id)
         try await store.releasePlaybackLease(lease.id)
         #expect(!FileManager.default.fileExists(atPath: lease.url.path))
-        #expect(await store.localMusicQueue(in: library).entries[0].id == queue.entries[0].id)
+        let after = await store.localMusicQueue(in: library)
+        #expect(after.entries.map(\.playbackPolicy) == rows.map(\.playbackPolicy))
+        #expect(after.entries.map(\.id) == rows.map(\.id))
+        #expect(after.currentID == rows[2].id && after.position == 0.017)
+        let reopened = try LibraryStore(root: root)
+        let cold = await reopened.localMusicQueue(in: library)
+        #expect(cold == queue)
     }
     @Test func boundedEmbeddedMaterialReopensFromOneOriginalAndExactEdition() async throws {
         let root = try LocalMusicFixtures.directory(); defer { try? FileManager.default.removeItem(at: root) }

@@ -262,6 +262,7 @@ public partial class MainWindow
     private void RetireView()
     {
         EndSearch(release: true);
+        playbackSelection.Cancel();
         player.Stop();
         meter.Reset();
         if (openMenu != null) { openMenu.IsOpen = false; openMenu = null; }

@@ -18,14 +18,53 @@
   var onResolve: (@MainActor () async -> Void)?
   var refuseNextResolution = false
   var stateObservers: [UUID: @MainActor () -> Void] = [:]
-  enum ListeningEvent { case interrupted }
-  var listeningObserver: ((ListeningEvent) -> Void)?
+  var listeningObserver: ((ListeningObservation) -> Void)?
+  struct NoTap { var status: Int }
+  private var equalizerTap: NoTap?
+  private var equalizerStatus: Int?
+  private var lastPublishedElapsed = 0.0
+
+  func publishItemTime() {
+    if let item = player.currentItem { tick(elapsed: item.currentTime().seconds) }
+  }
+
+  func settleSeek() async throws {
+    let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+    while pendingSeekCycle != nil && ContinuousClock.now < deadline { await Task.yield() }
+    if pendingSeekCycle != nil { throw QueueLifetime.FixtureError.unavailable }
+  }
   let player = OutputSpy()
+  var history = [QueueEntry]()
+  var sleepTimer = PlaybackSleepTimer()
+  var sleepTimerDescription: String?
+  var sleepTask: Task<Void, Never>?
+  #if REPLAY_MAC_OUTPUT
+  let macOutputContext: UUID? = UUID()
+  #endif
+
+  // Only the non-promoted path runs here. The finite transport fixture
+  // separately exercises both managed source claims and their transfer.
+  private func currentLookaheadCapture() -> PlaybackLookaheadCapture? { nil }
+  func publishQueue(keeping promotion: Neighbours.Promotion?) -> Bool {
+    precondition(promotion == nil)
+    reconcileSleepTimer()
+    return publishQueue()
+  }
+  func loadCurrent(autoplay: Bool, promotion: Neighbours.Promotion?, promotedRevision: UUID) async {
+    precondition(promotion == nil && promotedRevision == model.revisionID)
+    await loadCurrent(autoplay: autoplay)
+  }
 
   struct Neighbours {
     let blocksLocalPlayback = false
     func retireIncoming() {}
     func permitNewAttempt() {}
+    struct Promotion {}
+    func takeForPromotion(capture: PlaybackLookaheadCapture,
+                          currentCapture: () -> PlaybackLookaheadCapture?) -> Promotion? {
+      preconditionFailure("Synthetic output has no prepared promotion")
+    }
+    func discard(_ promotion: Promotion) { preconditionFailure("Unexpected promotion") }
   }
   let receiverProducer = Neighbours()
   let transitionCoordinator = Neighbours()
@@ -37,9 +76,7 @@
     // INSERT resetSeek
   }
   private func installEndObserver(item: OutputSpy.Item) {}
-  private func didEnd(_ ticket: CompletionTicket) async {
-    preconditionFailure("A simulated seek fixture never emits a native end event")
-  }
+  // INSERT endDecisions
   func deliverStatusFailure() {
     // INSERT statusFailure
   }
@@ -61,6 +98,7 @@
   func clear() {
     _ = stopTransport()
     model.clear()
+    history.removeAll()
     resolver = nil
     playhead = Head()
     phase = .idle

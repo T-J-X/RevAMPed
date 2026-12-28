@@ -88,28 +88,30 @@ internal sealed class MediaBackend(Dispatcher dispatcher, Vault vault) : IDispos
     private FileStream? lease;
     private PlexReadStream? network;
     private Windows.Storage.Streams.IRandomAccessStream? remoteSource;
-    private bool seeking;
+    private readonly PlaybackPosition position = new();
+    private CancellationTokenSource? positionTimeout;
     public event Action? Discontinuity;
-    public bool Advancing => State == Transport.Playing && !seeking && playWhenOpen &&
+    public bool Advancing => State == Transport.Playing && position.CanPlay &&
         player?.PlaybackSession.PlaybackState == MediaPlaybackState.Playing && player.Volume > 0 && !player.IsMuted;
     private MediaPlayer? player;
     private MediaSource? source;
     private SystemMediaTransportControls? controls;
-    private bool playWhenOpen;
     private long resumeAt;
     private double volume = .35;
     public Transport State { get; private set; }
     public Guid? EntryID { get; private set; }
     public string? ResumeFingerprint => network?.Entity.Fingerprint;
-    public bool CanSeek => player?.PlaybackSession.CanSeek == true && DurationMs > 0;
-    public long PositionMs => State == Transport.Opening ? resumeAt : (long)(player?.PlaybackSession.Position.TotalMilliseconds ?? 0);
+    public bool CanSeek => State != Transport.Opening && player?.PlaybackSession.CanSeek == true && DurationMs > 0;
+    private long ActualMs => (long)(player?.PlaybackSession.Position.TotalMilliseconds ?? 0);
+    public long PositionMs => State == Transport.Opening ? resumeAt : position.Target ?? ActualMs;
     public long DurationMs => (long)(player?.PlaybackSession.NaturalDuration.TotalMilliseconds ?? 0);
-    public bool WantsPlay => State == Transport.Opening ? playWhenOpen : State is Transport.Playing or Transport.Buffering;
+    public bool WantsPlay => position.WantsPlay;
+    public bool Positioning => position.Pending != null;
+    public bool NeedsPositionRetry => position.NeedsRetry;
     public event Action? Changed;
     public event Action? Ended;
     public event Action<string>? Problem;
     public event Action<Occurrence, Track, bool, SystemMediaTransportControlsButton>? Command;
-    public event Action<Track>? OriginalUnavailable;
 
     public void Volume(double value)
     {
@@ -120,10 +122,15 @@ internal sealed class MediaBackend(Dispatcher dispatcher, Vault vault) : IDispos
     public void SetPlaying(bool play)
     {
         if (!play) Discontinuity?.Invoke();
-        playWhenOpen = play;
+        position.SetPlaying(play);
         if (State != Transport.Opening && player != null)
         {
-            try { if (play) player.Play(); else player.Pause(); }
+            try
+            {
+                if (!play) player.Pause();
+                else if (position.NeedsRetry && position.Target is long target) BeginSeek(target, true);
+                else if (position.TryStart()) player.Play();
+            }
             catch (Exception) { Fail("Windows couldn’t change playback. Try playing the track again."); }
         }
         Changed?.Invoke();
@@ -132,10 +139,71 @@ internal sealed class MediaBackend(Dispatcher dispatcher, Vault vault) : IDispos
     public void Seek(long milliseconds)
     {
         if (player == null || !CanSeek) return;
+        var target = Math.Clamp(milliseconds, 0, DurationMs);
+        if (position.Target == null && target == ActualMs) return;
+        BeginSeek(target, WantsPlay);
+        Changed?.Invoke();
+    }
+
+    private void BeginSeek(long target, bool play)
+    {
         Discontinuity?.Invoke();
-        seeking = true;
-        try { player.PlaybackSession.Position = TimeSpan.FromMilliseconds(Math.Clamp(milliseconds, 0, DurationMs)); }
-        catch (Exception) { seeking = false; Problem?.Invoke("Seeking is unavailable for this recording."); }
+        if (position.Begin(target, ActualMs, play) is { } ticket) IssueSeek(ticket);
+    }
+
+    private void IssueSeek(PlaybackPosition.Request ticket)
+    {
+        if (player == null || opening == null) return;
+        try { player.Pause(); }
+        catch (Exception) { Fail("Windows couldn’t pause this recording. Try playing it again."); return; }
+        State = Transport.Paused;
+        if (!CanSeek || ticket.Target > DurationMs) { RejectSeek(ticket); return; }
+        try
+        {
+            positionTimeout = CancellationTokenSource.CreateLinkedTokenSource(opening.Token);
+            _ = WatchSeek(ticket, positionTimeout.Token);
+            player.PlaybackSession.Position = TimeSpan.FromMilliseconds(ticket.Target);
+        }
+        catch (Exception) { RejectSeek(ticket); }
+    }
+
+    private async Task WatchSeek(PlaybackPosition.Request ticket, CancellationToken cancellation)
+    {
+        try { await Task.Delay(TimeSpan.FromSeconds(12), cancellation); }
+        catch (OperationCanceledException) { return; }
+        // Called on the same WPF dispatcher as the seek. A retired timer
+        // cannot reject a newer request even if its delay just elapsed.
+        RejectSeek(ticket);
+    }
+
+    private void StopWatchingSeek()
+    {
+        positionTimeout?.Cancel();
+        positionTimeout?.Dispose();
+        positionTimeout = null;
+    }
+
+    private void RejectSeek(PlaybackPosition.Request ticket)
+    {
+        if (!position.Reject(ticket)) return;
+        StopWatchingSeek();
+        Problem?.Invoke("Windows couldn’t confirm this position. Press Play to retry or choose the song again from your library.");
+        Changed?.Invoke();
+    }
+
+    private void SeekCompleted(PlaybackPosition.Request ticket)
+    {
+        if (ticket != position.Pending || player == null) return;
+        try
+        {
+            if (!position.Confirm(ticket, ActualMs, out var next)) return;
+            StopWatchingSeek();
+            Discontinuity?.Invoke();
+            if (next != null) IssueSeek(next);
+            else if (position.TryStart()) player.Play();
+            Changed?.Invoke();
+        }
+        catch (Exception) { Fail("Windows couldn’t resume playback. Check your audio output."); }
     }
 
     public void UpdateCommands(bool previous, bool next)
@@ -149,9 +217,14 @@ internal sealed class MediaBackend(Dispatcher dispatcher, Vault vault) : IDispos
         catch (Exception) { controls = null; }
     }
 
-    public async Task Start(Occurrence entry, Track track, long position, string? previousFingerprint, PlexSession? service)
+    public async Task Start(Occurrence entry, Track track, long positionMs, string? previousFingerprint,
+        Stream input, CancellationTokenSource operation)
     {
         Stop();
+        opening = operation;
+        var token = operation.Token;
+        network = input as PlexReadStream;
+        lease = input as FileStream;
         long ticket = generation.Bind(entry.Id);
         EntryID = entry.Id;
         bool Current() => generation.Accept(ticket, entry.Id);
@@ -161,34 +234,19 @@ internal sealed class MediaBackend(Dispatcher dispatcher, Vault vault) : IDispos
                 dispatcher.InvokeAsync(() => { if (Current()) action(); });
         }
 
-        resumeAt = position;
-        playWhenOpen = true;
+        resumeAt = positionMs;
+        position.SetPlaying(true);
         State = Transport.Opening;
         Changed?.Invoke();
-        opening = new CancellationTokenSource();
-        var token = opening.Token;
         try
         {
-            if (track.Remote)
+            if (network != null)
             {
-                if (service == null || track.Bytes == 0) throw new PlexException(PlexFault.Unsupported);
-                var opened = await service.OpenStream(track.Id, token);
-                if (!Current() || service.Lifetime.IsCancellationRequested) { opened.Dispose(); return; }
-                network = opened;
                 remoteSource = network.AsRandomAccessStream();
                 source = MediaSource.CreateFromStream(remoteSource, network.Mime);
             }
             else
             {
-                FileStream stream;
-                try { stream = await vault.OpenVerified(track, token); }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
-                {
-                    if (Current()) OriginalUnavailable?.Invoke(track);
-                    throw;
-                }
-                if (!Current()) { await stream.DisposeAsync(); return; }
-                lease = stream;
                 var file = await StorageFile.GetFileFromPathAsync(vault.PathFor(track)).AsTask(token);
                 if (!Current()) return;
                 source = MediaSource.CreateFromStorageFile(file);
@@ -199,14 +257,23 @@ internal sealed class MediaBackend(Dispatcher dispatcher, Vault vault) : IDispos
             next.MediaFailed += (_, _) => Post(() => Fail(network?.Failure?.Message ??
                 (track.Remote ? "Windows couldn’t open this direct stream. Check format support and the server connection."
                     : "Windows couldn’t decode this audio. Try a different original.")));
-            next.PlaybackSession.SeekCompleted += (_, _) => Post(() =>
+            next.PlaybackSession.SeekCompleted += (_, _) =>
             {
-                Discontinuity?.Invoke();
-                seeking = false;
-            });
-            next.MediaEnded += (_, _) => Post(() => { Stop(); Ended?.Invoke(); });
+                if (position.Pending is { } request) Post(() => SeekCompleted(request));
+            };
+            next.MediaEnded += (_, _) =>
+            {
+                var cycle = position.Cycle;
+                Post(() =>
+                {
+                    if (!position.CanFinish(cycle)) return;
+                    Stop();
+                    Ended?.Invoke();
+                });
+            };
             next.MediaOpened += (_, _) => Post(() =>
             {
+                if (State != Transport.Opening) return;
                 try
                 {
                     var session = next.PlaybackSession;
@@ -221,8 +288,8 @@ internal sealed class MediaBackend(Dispatcher dispatcher, Vault vault) : IDispos
                         resumeAt = network?.Entity.Resume(resumeAt, previousFingerprint) ?? 0;
                         if (resumeAt == 0) Problem?.Invoke("The previous recording version couldn’t be confirmed. Starting from the beginning.");
                     }
-                    if (resumeAt > 0 && resumeAt < DurationMs) Seek(resumeAt);
-                    if (playWhenOpen) next.Play();
+                    if (resumeAt > 0) BeginSeek(resumeAt, position.WantsPlay);
+                    else if (position.TryStart()) next.Play();
                     Changed?.Invoke();
                 }
                 catch (Exception) { Fail("Windows couldn’t start playback. Check your audio output."); }
@@ -231,12 +298,13 @@ internal sealed class MediaBackend(Dispatcher dispatcher, Vault vault) : IDispos
             {
                 if (State == Transport.Opening) return;
                 Discontinuity?.Invoke();
-                State = next.PlaybackSession.PlaybackState switch
+                State = position.Target != null ? Transport.Paused : next.PlaybackSession.PlaybackState switch
                 {
                     MediaPlaybackState.Playing => Transport.Playing,
                     MediaPlaybackState.Buffering => Transport.Buffering,
                     _ => Transport.Paused
                 };
+                position.ObservePlayback(State is Transport.Playing or Transport.Buffering);
                 if (controls != null)
                 {
                     try
@@ -279,7 +347,7 @@ internal sealed class MediaBackend(Dispatcher dispatcher, Vault vault) : IDispos
             await Task.Delay(TimeSpan.FromSeconds(30), token);
             if (Current() && State == Transport.Opening) Fail("Opening took too long. Try the recording again.");
         }
-        catch (OperationCanceledException) when (!Current()) { }
+        catch (OperationCanceledException) when (!Current() || token.IsCancellationRequested) { }
         catch (PlexException ex) { if (Current()) Fail(ex.Message); }
         catch (Exception)
         {
@@ -300,7 +368,8 @@ internal sealed class MediaBackend(Dispatcher dispatcher, Vault vault) : IDispos
     {
         generation.Bind(null);
         Discontinuity?.Invoke();
-        seeking = false;
+        position.Reset();
+        StopWatchingSeek();
         EntryID = null;
         opening?.Cancel();
         opening?.Dispose();

@@ -625,6 +625,165 @@ struct PlexClientTests {
         #expect(page.nextOffset == nil)
     }
 
+    @Test func aShortTrackPageWithNoMarkersNeedsAContinuation() async throws {
+        let store = try MemoryCredentials(fixtureCredentials())
+        let path = "/library/sections/7/all"
+        let transport = ScriptedTransport([
+            .init("/api/v2/resources", resourcesJSON), .init("/identity", identityJSON),
+            .init(path, #"{"MediaContainer":{"size":1,"Metadata":[{"ratingKey":"1","title":"First"}]}}"#),
+            .init(path, #"{"MediaContainer":{"librarySectionID":7,"offset":1,"size":1,"Metadata":[{"ratingKey":"2","title":"Second"}]}}"#),
+            .init(path, #"{"MediaContainer":{"size":0}}"#)
+        ])
+        let client = fixtureClient(transport, store: store)
+        let server = PlexServer(id: "fixture-server", name: "Fixture", connections: [])
+        let library = MusicLibrary(id: "7", title: "Fixture")
+        let first = try await client.tracks(server: server, library: library, count: 200)
+        let next = try #require(first.nextOffset)
+        let second = try await client.tracks(server: server, library: library, start: next, count: 200)
+        let end = try #require(second.nextOffset)
+        let last = try await client.tracks(server: server, library: library, start: end, count: 200)
+        #expect(first.items.map(\.title) + second.items.map(\.title) == ["First", "Second"])
+        #expect(last.items.isEmpty && last.nextOffset == nil)
+        let starts = await transport.requests.compactMap { $0.value(forHTTPHeaderField: "X-Plex-Container-Start") }
+        #expect(starts == ["0", "1", "2"])
+    }
+
+    @Test(arguments: [
+        #"{"size":0,"totalSize":0,"librarySectionID":"8"}"#,
+        #"{"size":0,"machineIdentifier":"other-server"}"#,
+        #"{"size":1,"Metadata":[{"ratingKey":"1","machineIdentifier":"other-server"}]}"#,
+        #"{"size":1,"Metadata":[{"ratingKey":"1","Media":[{"machineIdentifier":"foreign","Part":[{"id":"p","key":"/p"}]}]}]}"#,
+        #"{"size":1,"Metadata":[{"ratingKey":"1","Media":[{"librarySectionID":8,"Part":[{"id":"p","key":"/p"}]}]}]}"#,
+        #"{"size":1,"Metadata":[{"ratingKey":"1","Media":[{"Part":[{"id":"p","key":"/p","machineIdentifier":null}]}]}]}"#,
+        #"{"size":1,"Metadata":[{"ratingKey":"1","Media":[{"Part":[{"id":"p","key":"/p","librarySectionID":"8"}]}]}]}"#,
+        #"{"size":0,"librarySectionID":null}"#,
+        #"{"size":1,"librarySectionID":8,"Metadata":[{"ratingKey":"1","librarySectionID":"7"}]}"#,
+        #"{"size":1,"librarySectionID":7,"Metadata":[{"ratingKey":"1","librarySectionID":null}]}"#
+    ])
+    func aWrongOrMalformedSectionCannotReplaceSavedRows(_ body: String) async throws {
+        let store = try MemoryCredentials(fixtureCredentials())
+        let transport = ScriptedTransport([
+            .init("/api/v2/resources", resourcesJSON), .init("/identity", identityJSON),
+            .init("/library/sections/7/all", "{\"MediaContainer\":\(body)}")
+        ])
+        let client = fixtureClient(transport, store: store)
+        let server = PlexServer(id: "fixture-server", name: "Fixture", connections: [])
+        let library = MusicLibrary(id: "7", title: "Fixture")
+        await #expect(throws: PlexError.incompatibleResponse) {
+            try await client.tracks(server: server, library: library)
+        }
+    }
+
+    @Test(arguments: [
+        #"{"size":0,"machineIdentifier":"foreign"}"#,
+        #"{"size":1,"Directory":[{"key":"7","type":"artist","machineIdentifier":null}]}"#,
+        #"{"size":1,"Directory":[{"key":"7","type":"artist","machineIdentifier":"foreign"}]}"#,
+        #"{"size":1,"Directory":[{"key":"7","type":"artist","librarySectionID":"8"}]}"#
+    ])
+    func aDirectoryCannotDeclareAnotherSource(_ body: String) async throws {
+        let store = try MemoryCredentials(fixtureCredentials())
+        let transport = ScriptedTransport([
+            .init("/api/v2/resources", resourcesJSON), .init("/identity", identityJSON),
+            .init("/library/sections", "{\"MediaContainer\":\(body)}")
+        ])
+        let client = fixtureClient(transport, store: store)
+        let server = PlexServer(id: "fixture-server", name: "Fixture", connections: [])
+        await #expect(throws: PlexError.incompatibleResponse) { try await client.libraries(server: server) }
+    }
+
+    @Test func aMatchingCatalogSourceKeepsThePrimaryPartAndSkipsForeignAlternatives() async throws {
+        let store = try MemoryCredentials(fixtureCredentials())
+        let transport = ScriptedTransport([
+            .init("/api/v2/resources", resourcesJSON), .init("/identity", identityJSON),
+            .init("/library/sections", #"{"MediaContainer":{"size":1,"machineIdentifier":"fixture-server","Directory":[{"key":"7","type":"artist","machineIdentifier":"fixture-server","librarySectionID":7}]}}"#),
+            .init("/library/sections/7/all", #"""
+            {"MediaContainer":{"size":1,"totalSize":1,"machineIdentifier":"fixture-server","Metadata":[
+              {"ratingKey":"1","librarySectionID":"7","Media":[
+                {"id":"1","machineIdentifier":"fixture-server","Part":[{"id":"p","librarySectionID":7,"key":"/p"}]},
+                {"id":"2","machineIdentifier":"foreign","Part":[{"id":"s","key":"/s"}]},
+                {"id":"3","Part":[{"id":"t","librarySectionID":8,"key":"/t"}]}
+              ]}
+            ]}}
+            """#)
+        ])
+        let client = fixtureClient(transport, store: store)
+        let server = PlexServer(id: "fixture-server", name: "Fixture", connections: [])
+        let libraries = try await client.libraries(server: server)
+        let library = try #require(libraries.first)
+        let page = try await client.tracks(server: server, library: library)
+        #expect(page.items.first?.parts.map(\.id) == ["p"])
+        #expect(page.nextOffset == nil)
+    }
+
+    @Test func aNonemptyTrackContinuationMustProveItsOffset() async throws {
+        let store = try MemoryCredentials(fixtureCredentials())
+        let transport = ScriptedTransport([
+            .init("/api/v2/resources", resourcesJSON), .init("/identity", identityJSON),
+            .init("/library/sections/7/all", #"{"MediaContainer":{"size":1,"Metadata":[{"ratingKey":"2"}]}}"#)
+        ])
+        let client = fixtureClient(transport, store: store)
+        let server = PlexServer(id: "fixture-server", name: "Fixture", connections: [])
+        let library = MusicLibrary(id: "7", title: "Fixture")
+        await #expect(throws: PlexError.paginationChanged) {
+            try await client.tracks(server: server, library: library, start: 1)
+        }
+    }
+
+    @Test func aRepeatedTrackRowInvalidatesThePage() async throws {
+        let store = try MemoryCredentials(fixtureCredentials())
+        let transport = ScriptedTransport([
+            .init("/api/v2/resources", resourcesJSON), .init("/identity", identityJSON),
+            .init("/library/sections/7/all", #"{"MediaContainer":{"size":2,"totalSize":2,"Metadata":[{"ratingKey":1},{"ratingKey":1}]}}"#)
+        ])
+        let client = fixtureClient(transport, store: store)
+        let server = PlexServer(id: "fixture-server", name: "Fixture", connections: [])
+        await #expect(throws: PlexError.paginationChanged) {
+            try await client.tracks(server: server, library: MusicLibrary(id: "7", title: "Fixture"))
+        }
+    }
+
+    @Test func trackPagesCannotSpanServerReauthorization() async throws {
+        let store = try MemoryCredentials(fixtureCredentials())
+        let path = "/library/sections/7/all"
+        let transport = ScriptedTransport([
+            .init("/api/v2/resources", resourcesJSON), .init("/identity", identityJSON),
+            .init(path, #"{"MediaContainer":{"offset":0,"size":1,"totalSize":2,"Metadata":[{"ratingKey":"1"}]}}"#),
+            .init(path, "{}", status: 401), .init("/api/v2/resources", resourcesJSON),
+            .init(path, #"{"MediaContainer":{"offset":1,"size":1,"totalSize":2,"Metadata":[{"ratingKey":"2"}]}}"#),
+            .init(path, #"{"MediaContainer":{"offset":0,"size":1,"totalSize":1,"Metadata":[{"ratingKey":"3"}]}}"#)
+        ])
+        let client = fixtureClient(transport, store: store)
+        let server = PlexServer(id: "fixture-server", name: "Fixture", connections: [])
+        let library = MusicLibrary(id: "7", title: "Fixture")
+        let first = try await client.tracks(server: server, library: library)
+        let account = try #require(first.items.first?.id.account)
+        var scan = TrackCatalogRefresh(account: account, server: server.id, library: library.id)
+        try scan.append(first, at: 0)
+        let second = try await client.tracks(server: server, library: library, start: 1)
+        #expect(throws: PlexError.paginationChanged) { try scan.append(second, at: 1) }
+        #expect(scan.tracks == first.items && scan.nextOffset == 1)
+        var retry = TrackCatalogRefresh(account: account, server: server.id, library: library.id)
+        #expect(throws: PlexError.paginationChanged) { try retry.append(first, at: 0) }
+        try retry.append(try await client.tracks(server: server, library: library), at: 0)
+        #expect(retry.tracks.map(\.id.key) == ["3"] && retry.nextOffset == nil)
+    }
+
+    @Test func directoryPagesCannotSpanServerReauthorization() async throws {
+        let store = try MemoryCredentials(fixtureCredentials())
+        let path = "/library/sections"
+        let transport = ScriptedTransport([
+            .init("/api/v2/resources", resourcesJSON), .init("/identity", identityJSON),
+            .init(path, #"{"MediaContainer":{"offset":0,"size":1,"totalSize":2,"Directory":[{"key":"1","type":"artist"}]}}"#),
+            .init(path, "{}", status: 401), .init("/api/v2/resources", resourcesJSON),
+            .init(path, #"{"MediaContainer":{"offset":1,"size":1,"totalSize":2,"Directory":[{"key":"2","type":"artist"}]}}"#),
+            .init(path, #"{"MediaContainer":{"offset":0,"size":1,"totalSize":1,"Directory":[{"key":"3","type":"artist","title":"Updated"}]}}"#)
+        ])
+        let client = fixtureClient(transport, store: store)
+        let server = PlexServer(id: "fixture-server", name: "Fixture", connections: [])
+        await #expect(throws: PlexError.paginationChanged) { try await client.libraries(server: server) }
+        #expect(try await client.libraries(server: server).map(\.id) == ["3"])
+    }
+
     @Test func `Music sections from every short page survive filtering`() async throws {
         let store = try MemoryCredentials(fixtureCredentials())
         let transport = ScriptedTransport([

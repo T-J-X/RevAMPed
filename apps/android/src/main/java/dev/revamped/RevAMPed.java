@@ -190,6 +190,7 @@ public final class RevAMPed extends Application {
                     if (!library.tracks.containsKey(t.id)) count++;
                     library.tracks.put(t.id, t);
                     library.unavailable.remove(t.id);
+                    player.verifiedLocalCopy(t.id);
                 }
                 String result = (cancel.get() ? "Stopped. " : "") + count + " added · " +
                         (imported.size() - count) + " already here · " + errors + " unavailable";
@@ -245,6 +246,7 @@ public final class RevAMPed extends Application {
                     library.digests.putAll(verified);
                     library.digests.keySet().retainAll(library.retained());
                     library.damaged.removeAll(verified.keySet());
+                    verified.keySet().forEach(player::verifiedLocalCopy);
                     end("Saved for offline playback.");
                     changed();
                 }

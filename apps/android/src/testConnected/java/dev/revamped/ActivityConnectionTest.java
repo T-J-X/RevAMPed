@@ -4,6 +4,7 @@ import android.app.AlertDialog;
 import android.content.Intent;
 import android.graphics.Bitmap;
 import android.media.MediaDataSource;
+import android.media.MediaPlayer;
 import android.os.Looper;
 import android.view.WindowManager;
 import android.widget.EditText;
@@ -20,6 +21,7 @@ import java.io.ByteArrayOutputStream;
 import java.util.concurrent.*;
 import static org.junit.Assert.*;
 import static org.robolectric.Shadows.shadowOf;
+import static org.robolectric.util.ReflectionHelpers.getField;
 import static dev.revamped.ActivityJourneyTest.*;
 import static dev.revamped.PlexWire.*;
 
@@ -312,6 +314,74 @@ public class ActivityConnectionTest {
             assertFalse(fixture.stages.contains(Stage.REFRESH));
         }
     }
+    @Test public void catalogRenewalPublishesOnlyFreshRowsAndLeavesTheDeviceLibraryIntact() throws Exception {
+        try (ActivityController<MainActivity> controller = Robolectric.buildActivity(MainActivity.class,
+                new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)).setup()) {
+            inject(controller, true);
+            Library local = ui.app.library;
+            fixture.pageCap = 1;
+            fixture.returning = (request, gate, reply) -> {
+                if (request.stage != Stage.CATALOG ||
+                        !"1".equals(request.headers.get("X-Plex-Container-Start"))) return reply;
+                fixture.returning = null;
+                fixture.catalogueTags = "\"userRating\":10,";
+                return SyntheticPlex.refusal(401);
+            };
+            Track refreshed = openLibrary(false);
+            assertEquals(10, refreshed.rating);
+            assertEquals(2, ui.app.library.tracks.size());
+            assertEquals(4, java.util.Collections.frequency(fixture.stages, Stage.CATALOG));
+            ui.tap("Settings"); ui.tap("Connected Services"); ui.tap("Return to device library"); settle();
+            assertSame(local, ui.app.library);
+            assertNull(local.queue.current());
+        }
+    }
+
+    @Test public void catalogFailureRetainsDeviceAccessAndAllowsExplicitReconnect() throws Exception {
+        try (ActivityController<MainActivity> controller = Robolectric.buildActivity(MainActivity.class,
+                new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)).setup()) {
+            inject(controller, true);
+            Library local = ui.app.library;
+            fixture.pageCap = 1;
+            fixture.returning = (request, gate, reply) -> request.stage == Stage.CATALOG &&
+                    "1".equals(request.headers.get("X-Plex-Container-Start")) ? SyntheticPlex.refusal(401) : reply;
+            connect(); unlock();
+            ui.tap("Listening room"); settle();
+            ui.tap("Test collection"); settle();
+            assertSame(local, ui.app.library);
+            assertFalse(ui.app.player.wanted);
+            assertNotNull(find(ui.root(), "Reconnect"));
+            assertEquals(2, java.util.Collections.frequency(fixture.stages, Stage.RESOURCES));
+            assertFalse(fixture.stages.contains(Stage.ITEM));
+            fixture.returning = null;
+            openLibrary(true);
+            assertEquals(2, ui.app.library.tracks.size());
+        }
+    }
+
+    @Test public void catalogScopeKeepsTheDeviceLibraryUntilFreshAdmission() throws Exception {
+        try (ActivityController<MainActivity> controller = Robolectric.buildActivity(MainActivity.class,
+                new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)).setup()) {
+            inject(controller, true);
+            Library local = ui.app.library;
+            fixture.catalogueTags = "\"machineIdentifier\":\"OTHER\",";
+            connect(); unlock();
+            ui.tap("Listening room"); settle();
+            ui.tap("Test collection"); settle();
+            assertSame(local, ui.app.library);
+            assertFalse(ui.app.player.wanted);
+            assertNull(find(ui.root(), "Harbour study"));
+            assertNotNull(find(ui.root(), "Reconnect"));
+            assertEquals(1, java.util.Collections.frequency(fixture.stages, Stage.RESOURCES));
+            assertFalse(fixture.stages.contains(Stage.ARTWORK));
+            assertFalse(fixture.stages.contains(Stage.ITEM));
+            fixture.catalogueTags = "\"machineIdentifier\":\"SYNTHETIC\",";
+            openLibrary(true);
+            assertEquals(2, ui.app.library.tracks.size());
+            assertEquals(2, java.util.Collections.frequency(fixture.stages, Stage.IDENTITY));
+        }
+    }
+
     @Test public void pagedCatalogMixCannotReplaceDeviceContentAfterClosingProfile() throws Exception {
         try (ActivityController<MainActivity> controller = Robolectric.buildActivity(MainActivity.class).setup()) {
             inject(controller, true);
@@ -418,6 +488,114 @@ public class ActivityConnectionTest {
             }
         }
     }
+    @Test public void revokedStreamRejectsSeekReplyAfterWorkerDenialBeforeUiDispatch() throws Exception {
+        ShadowMediaPlayer.setMediaInfoProvider(ds -> new ShadowMediaPlayer.MediaInfo(12000, 15));
+        try (ActivityController<MainActivity> controller = Robolectric.buildActivity(MainActivity.class,
+                new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)).setup()) {
+            inject(controller, true);
+            Library device = ui.app.library;
+            openLibrary(false);
+            Library online = ui.app.library;
+            fixture.stages.clear();
+            ui.tap("Play album"); ui.ready();
+            Player player = ui.app.player;
+            MediaPlayer decoder = getField(player, "media");
+            MediaDataSource stream = getField(player, "remote");
+            shadowOf(decoder).setSeekDelay(-1);
+            player.seek(900);
+            shadowOf(decoder).invokeSeekCompleteListener();
+            assertTrue(player.playing);
+            player.seek(2100);
+            MediaPlayer.OnSeekCompleteListener late = getField(shadowOf(decoder), "seekCompleteListener");
+            fixture.returning = (req, gate, reply) ->
+                    req.stage == Stage.PLAYBACK ? SyntheticPlex.refusal(403) : reply;
+            byte[] out = new byte[16];
+            ExecutorService reader = Executors.newSingleThreadExecutor();
+            try {
+                Future<Problem> denial = reader.submit(() ->
+                        assertThrows(Problem.class, () -> stream.readAt(0, out, 0, out.length)));
+                assertEquals(Kind.FORBIDDEN, denial.get(15, TimeUnit.SECONDS).kind);
+            } finally { reader.shutdownNow(); }
+            assertArrayEquals(new byte[16], out);
+            assertSame(online, ui.app.library);
+            assertThrows(java.io.IOException.class, stream::getSize);
+            late.onSeekComplete(decoder);
+            assertFalse("Decoder restarted after grant retirement", player.playing);
+            assertFalse(player.wanted);
+            assertEquals(ShadowMediaPlayer.State.END, shadowOf(decoder).getState());
+            assertEquals(2100, online.queue.positionMs);
+            settle();
+            assertSame(device, ui.app.library);
+            assertNull(device.queue.current());
+            assertFalse(player.wanted);
+            assertEquals(1, java.util.Collections.frequency(fixture.stages, Stage.DECISION));
+        }
+    }
+
+    @Test public void revokedStreamCannotStartWhileTheProfileStaysOpen() throws Exception {
+        ShadowMediaPlayer.setMediaInfoProvider(ds -> new ShadowMediaPlayer.MediaInfo(12000, 6000));
+        try (ActivityController<MainActivity> controller = Robolectric.buildActivity(MainActivity.class,
+                new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)).setup()) {
+            inject(controller, true);
+            openLibrary(false);
+            Library online = ui.app.library;
+            ui.tap("Play album");
+            ui.app.preparing.submit(() -> {}).get(15, TimeUnit.SECONDS);
+            ui.settle();
+            Player player = ui.app.player;
+            MediaPlayer decoder = getField(player, "media");
+            assertEquals(ShadowMediaPlayer.State.PREPARING, shadowOf(decoder).getState());
+            connection.retirePlayback();
+            shadowOf(Looper.getMainLooper()).idleFor(7, TimeUnit.SECONDS);
+            ui.settle();
+            assertSame(online, ui.app.library);
+            assertFalse("A closed stream was started", player.playing);
+            assertFalse(player.wanted);
+            assertNotNull(player.failure);
+            assertEquals(ShadowMediaPlayer.State.END, shadowOf(decoder).getState());
+            ShadowMediaPlayer.setMediaInfoProvider(ds -> new ShadowMediaPlayer.MediaInfo(12000, 15));
+            ui.tap("Play"); ui.ready();
+            assertNotSame(decoder, getField(player, "media"));
+            ui.tap("Pause"); ui.settle();
+        }
+    }
+
+    @Test public void liveSeekCannotOutliveTheConnectedLibrary() throws Exception {
+        ShadowMediaPlayer.setMediaInfoProvider(ds -> new ShadowMediaPlayer.MediaInfo(12000, 15));
+        try (ActivityController<MainActivity> controller = Robolectric.buildActivity(MainActivity.class,
+                new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)).setup()) {
+            inject(controller, true);
+            Library device = ui.app.library;
+            openLibrary(false);
+            Library online = ui.app.library;
+            fixture.stages.clear();
+            ui.tap("Play album"); ui.ready();
+            Player player = ui.app.player;
+            MediaPlayer decoder = getField(player, "media");
+            Library.Entry selected = online.queue.current();
+            shadowOf(decoder).setSeekDelay(-1);
+            player.seek(2100);
+            MediaPlayer.OnSeekCompleteListener late = getField(shadowOf(decoder), "seekCompleteListener");
+            MediaPlayer.OnCompletionListener end = shadowOf(decoder).getOnCompletionListener();
+            end.onCompletion(decoder);
+            assertSame(selected, online.queue.current());
+            assertFalse(player.playing);
+            assertTrue(player.wanted);
+            assertEquals(2100, player.position());
+            assertFalse(player.linkedNext());
+            ui.tap("Settings"); ui.tap("Connected Services"); ui.tap("Return to device library");
+            settle();
+            late.onSeekComplete(decoder);
+            end.onCompletion(decoder);
+            assertSame(device, ui.app.library);
+            assertNull(device.queue.current());
+            assertFalse(player.wanted);
+            assertFalse(player.playing);
+            assertEquals(ShadowMediaPlayer.State.END, shadowOf(decoder).getState());
+            assertEquals(1, java.util.Collections.frequency(fixture.stages, Stage.DECISION));
+        }
+    }
+
     @Test public void conversionRefusalKeepsTheSelectionUntilAnExplicitApprovedRetry() throws Exception {
         try (ActivityController<MainActivity> controller = Robolectric.buildActivity(MainActivity.class,
                 new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)).setup()) {

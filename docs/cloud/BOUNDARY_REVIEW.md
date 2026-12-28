@@ -68,7 +68,29 @@ The [manual session](../../packages/PlaybackKit/Sources/PlaybackKit/PCMManualSes
 - **C33c.** A cancelled close leaked one claim. An observer could admit a third source during adoption or discard the incoming reference after the clock advanced. The session now closes its exact claims before awaiting both independent joins. A failed drain keeps its capacity occupied.
 - **C33d and C33e.** A rejected split once exposed a speculative frame. An older release error also survived a later successful run, and a duplicate attachment could discard the active one. After correction, 25 independent cases passed three times. The private C33e receipt has SHA-256 `8df426afb4749a0a5e643dd2bf06fde6c3de073b06203cb1430b9d361aa95d17`.
 
-Use the same adapter command above to replay three [complete source journeys](../../packages/PlaybackKit/Tests/PlaybackKitTests/PCMNativePairTests.swift) and eight cancellation or observer cases. Expect two resolutions and two releases per case. A user skip at 4,092 must leave their selection intact with no completion on the old clock. A single pull that finishes both tracks must select B once. Inspect `manualPCM` and `manualSessionChecks` in the Linux receipt.
+Use the same adapter command above to replay three [complete source journeys](../../packages/PlaybackKit/Tests/PlaybackKitTests/PCMNativePairTests.swift) and thirteen cancellation or observer cases. Expect two resolutions and two releases per case. A user skip at 4,092 must leave their selection intact with no completion on the old clock. A single pull that finishes both tracks must select B once. Inspect `manualPCM` and `manualSessionChecks` in the Linux receipt.
+
+## Interrupting a claim transfer · C71
+
+An observer paused the player as the outgoing source began retiring at frame 4,092. Earlier builds refused the pause but selected the second occurrence and published 126 frames from it. Changing the playback generation inside the same callback had the same effect.
+
+- The [manual pull](../../packages/PlaybackKit/Sources/PlaybackKit/PCMManualSession.swift) now checks live controls again after ownership changes. A pause inside that transfer retires the pair. The caller keeps the original queue, clock position and output buffer. Normal pauses between pulls still resume on the same clock.
+- A repeated retirement could change the old resolver context and block all later preparation despite both sources releasing. The [source owner](../../packages/PlaybackKit/Sources/PlaybackKit/PlaybackSourceAcquisition.swift) now joins the detached claim by its receipt. Resolver admission still requires a current context. An unconfirmed byte drain holds its slot and never releases the storage reference.
+- The three new interruption cases preserved frame 4,092 without publishing a sample. Both duplicate-retirement cases advanced once at 4,093, consumed 126 frames of the second source, released each source once and permitted a fresh preparation. Independent synthetic tests repeated the pause, generation change and both repeated stops five times. They also distinguished a failed drain from a completed close.
+
+The `finiteReceiptControls` stage mutates each field and removes individual rows. It also checks duplicate entries and reordered journeys. To replay it privately, run `python3 -B tests/verify-finite-receipt.py /path/to/wave/receipt.json` after a successful adapters stage. The focused run rejected 233 inconsistencies. Retain the earlier receipts under their original versions.
+
+## Checking the opened original · C74
+
+A correct library selection could still play the wrong file. The Store checked the original before handing off its path. Ordinary iOS and Mac queues then opened that path without the verified identity. Replacing one byte of a disposable WAV in that interval left the size unchanged. The old resolvers served the different bytes for device imports and saved Plex originals under both automatic and downloaded-only playback. Typed personal playlists already carried their proof.
+
+Both Apple apps now pass the measured size and SHA-256 from the [Store lease](../../packages/LibraryStore/Sources/LibraryStore/LibraryStore.swift) into the [existing acquisition](../../packages/PlaybackKit/Sources/PlaybackKit/PlaybackSourceAcquisition.swift). The original loader verifies the descriptor it will read. A caller cannot replace the admitted identity with another digest. Keep the reference private and separate from profile access, retention rights and queue occurrence IDs.
+
+- [iOS queue replay](../../tests/LinuxAdapters/QueueLifetime/Scenarios.swift) exercises two sources, two policies and intact or changed input. A sentinel pin measures one reference added and one released. All 314 queue checks passed after 16 pre-change failures.
+- [Mac replay](../../apps/macos/Tests/PersonalIntegration/OriginalOpen.swift.fixture) includes typed device and saved originals as controls. The native asset endpoint is inert. Twelve cases exercise the real resolver and loader.
+- [Incoming pair](../../packages/PlaybackKit/Tests/PlaybackKitTests/PCMNativePairTests.swift) changes one sign bit in the second original before opening. The first source keeps its 4,093 verified frames. The second has no window and cannot be promoted. Both drain and release once. The intact pair still produces 8,202 frames. The new receipt check rejects 248 inconsistent results including an invented split.
+
+On Apple, repeat with a temporary fixture library and a controlled pause between grant and open. Confirm the failed occurrence delivers no audio, recovery preserves selection, and closing one window cannot retire another window’s current source. Also measure the time spent revalidating large files. This work does not enable the manual renderer for live output.
 
 ## Native release limits
 

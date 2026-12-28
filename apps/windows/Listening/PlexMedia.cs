@@ -57,14 +57,20 @@ internal sealed partial class PlexSession
             (direct.ValueKind == JsonValueKind.Undefined || Approved(direct));
     }
 
-    private void CheckSource(JsonElement row, string section, string ratingKey)
+    private void CheckSectionSource(JsonElement row, string section)
     {
         string? uuid = sections.GetValueOrDefault(section)?.Uuid;
         if (!Matches(row, "librarySectionID", section) ||
             (row.Field("librarySectionUUID").ValueKind != JsonValueKind.Undefined &&
                 row.Text("librarySectionUUID") != uuid && uuid != null) ||
-            !Matches(row, "machineIdentifier", machine) || !Matches(row, "ratingKey", ratingKey))
+            !Matches(row, "machineIdentifier", machine))
             throw new PlexException(PlexFault.Denied);
+    }
+
+    private void CheckSource(JsonElement row, string section, string ratingKey)
+    {
+        CheckSectionSource(row, section);
+        if (!Matches(row, "ratingKey", ratingKey)) throw new PlexException(PlexFault.Denied);
         if (!Matches(row, "mediaIndex", "0") || !Matches(row, "partIndex", "0"))
             throw new PlexException(PlexFault.Unsupported);
     }

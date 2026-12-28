@@ -18,7 +18,7 @@ Read root/platform `AGENTS.md` and skill routing, the production handover, activ
 | Current iOS `Provisional27` build | **PASS**, exit 0 | Compile/link/local-sign app and embedded widgets for arm64 iOS 27.0 Simulator. No tests or installation. |
 | Current Mac `Provisional27` build | **PASS**, exit 0 | Compile/link/local-sign native app for arm64 macOS 27.0. No launch or tests. |
 | Selected source/build-input fingerprint before versus after builds | **PASS** | 116 selected files; identical aggregate SHA-256 stated below. |
-| ArtworkKit fixture suite | Retained **PASS**; **NOT RERUN** | Existing [log](../../../artifacts/handover-artwork-tests.log) reports 27 tests in two suites. Fixture evidence only. |
+| ArtworkKit fixture suite | Retained **PASS**; **NOT RERUN** | The [September audit](../IOS_POLISH_HANDOVER_AUDIT_2026-09-30.md) reports 27 tests in two suites. The original `artifacts/handover-artwork-tests.log` was absent from the December recovery. Fixture evidence only. |
 | iOS/Mac `Release27_2` builds | **NOT RUN** | Outside this provisional startup packet. Available SDKs are 27.0. |
 | iOS 27.2 simulator qualification | **BLOCKED** | No installed iOS 27.2 runtime was listed. Physical device availability was not inspected. |
 | App/runtime/physical qualification | **NOT RUN** | No visual, accessibility, audio, live authentication, playlist, offline, system-surface, CarPlay or distribution proof. |

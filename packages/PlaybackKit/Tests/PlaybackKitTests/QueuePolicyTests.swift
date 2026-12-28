@@ -80,6 +80,153 @@ private func track(_ key: String, album: String = "album", number: Int? = nil, d
     #expect(queue.following(repeatMode: .all) == initial[0].id)
 }
 
+@Suite struct SelectedOriginalQueueTests {
+    private func saved(_ key: String) -> QueueEntry {
+        QueueEntry(track: track(key), playbackPolicy: .downloadedOnly)
+    }
+
+    @Test func bindingRequiresTheExactLiveEntryEvenWhenAnOccurrenceIDIsReused() throws {
+        var queue = PlaybackQueue()
+        let a = saved("A"), original = UUID()
+        let installed = queue.replace(entries: [a], selectedOriginals: [a.id: original])
+        try #require(installed)
+        #expect(queue.selectedOriginalID(for: a) == original)
+        let other = QueueEntry(id: a.id, track: track("B"), playbackPolicy: .downloadedOnly)
+        #expect(queue.selectedOriginalID(for: other) == nil)
+        #expect(queue.selectedOriginalID(for: QueueEntry(id: a.id, track: a.track)) == nil)
+        #expect(queue.selectedOriginalID(for: a.repeatedOccurrence()) == nil)
+    }
+
+    @Test func partialForeignAutomaticAndCollidingBindingsRejectTheWholeEdit() throws {
+        var queue = PlaybackQueue()
+        let a = saved("A"), b = saved("B"), c = saved("C"), original = UUID()
+        let installed = queue.replace(entries: [a], selectedOriginals: [a.id: original])
+        try #require(installed)
+        queue.setPosition(7)
+        let snapshot = queue.snapshot, revision = queue.revisionID
+        let automatic = QueueEntry(track: track("D"))
+        let invalid: [([QueueEntry], [UUID: UUID])] = [
+            ([b, c], [b.id: UUID()]),
+            ([b, c], [b.id: UUID(), a.id: UUID()]),
+            ([b], [b.id: UUID(), UUID(): UUID()]),
+            ([b, automatic], [b.id: UUID(), automatic.id: UUID()]),
+            ([b, b], [b.id: UUID()])
+        ]
+        for (entries, bindings) in invalid {
+            let replaced = queue.replace(entries: entries, selectedOriginals: bindings)
+            let appended = queue.append(entries: entries, selectedOriginals: bindings)
+            #expect(!replaced && !appended)
+        }
+        let collision = queue.append(entries: [b, a], selectedOriginals: [b.id: UUID(), a.id: UUID()])
+        #expect(!collision)
+        #expect(queue.revisionID == revision && queue.snapshot == snapshot)
+        #expect(queue.selectedOriginalID(for: a) == original)
+        #expect(queue.selectedOriginalID(for: b) == nil)
+        queue.undo()
+        #expect(queue.snapshot.entries.isEmpty && !queue.canUndo)
+    }
+
+    @Test func personalSessionsOwnTheirReferencesExclusively() throws {
+        let id = LocalMusicID(libraryID: .init(rawValue: UUID()), rawValue: UUID())
+        let bytes = try VerifiedOriginalContentID(sha256: String(repeating: "a", count: 64), bytes: 4)
+        let reference = try ListeningRecordingReference(recordingID: .device(id),
+            representation: .deviceOriginal(evidence: .originalContent(bytes)))
+        let personal = try QueueEntry(occurrence: .init(reference: reference),
+            track: .init(id: id.mediaID, title: "Device", artist: "Fixture", album: "Test"))
+        let a = saved("A"), original = UUID()
+        var queue = PlaybackQueue()
+        let installed = queue.replace(entries: [a], selectedOriginals: [a.id: original])
+        try #require(installed)
+        let rejected = queue.replace(entries: [personal], selectedOriginals: [personal.id: UUID()])
+        #expect(!rejected && queue.selectedOriginalID(for: a) == original)
+        let switched = queue.replace(entries: [personal])
+        try #require(switched && queue.isPersonalQueue)
+        let repeated = personal.repeatedOccurrence()
+        let appended = queue.append(entries: [repeated], selectedOriginals: [repeated.id: UUID()])
+        #expect(!appended && !queue.canUndo)
+        #expect(queue.selectedOriginalID(for: a) == nil)
+        #expect(queue.selectedOriginalID(for: personal) == nil)
+        #expect(queue.snapshot.entries == [personal])
+    }
+
+    @Test func shuffledPlayNextAndRemovalUndoKeepEachRepeatedOriginal() throws {
+        let a = saved("A"), b = saved("B"), repeated = a.repeatedOccurrence(), next = saved("C")
+        let first = UUID(), second = UUID(), third = UUID()
+        var queue = PlaybackQueue()
+        let installed = queue.replace(entries: [a, b, repeated], startingAt: b.id,
+            selectedOriginals: [a.id: first, repeated.id: first, b.id: second])
+        try #require(installed)
+        queue.setPosition(11)
+        queue.setShuffled(true)
+        let added = queue.append(entries: [next], next: true, selectedOriginals: [next.id: third])
+        try #require(added)
+        let shuffled = queue.snapshot
+        #expect(Array(shuffled.entries.prefix(2)) == [b, next])
+        let removed = queue.remove([b.id, repeated.id])
+        #expect(removed && queue.current == next)
+        #expect(queue.selectedOriginalID(for: b) == nil && queue.selectedOriginalID(for: repeated) == nil)
+        #expect(queue.selectedOriginalID(for: a) == first && queue.selectedOriginalID(for: next) == third)
+        let retire = queue.undoRequiringSourceRetirement()
+        #expect(retire && queue.snapshot == shuffled && queue.isShuffled)
+        queue.setShuffled(false)
+        #expect(queue.snapshot.entries == [a, b, repeated, next])
+        #expect(queue.selectedOriginalID(for: a) == first && queue.selectedOriginalID(for: repeated) == first)
+        #expect(queue.selectedOriginalID(for: b) == second && queue.selectedOriginalID(for: next) == third)
+    }
+
+    @Test func undoRetiresChangedOriginalButKeepsLivePositionForIdenticalSelection() throws {
+        let a = saved("A"), original = UUID(), replacement = UUID()
+        var queue = PlaybackQueue()
+        let installed = queue.replace(entries: [a], selectedOriginals: [a.id: original])
+        try #require(installed)
+        queue.setPosition(17)
+        let replaced = queue.replace(entries: [a], selectedOriginals: [a.id: replacement])
+        try #require(replaced)
+        queue.setPosition(3)
+        let retire = queue.undoRequiringSourceRetirement()
+        #expect(retire && queue.selectedOriginalID(for: a) == original && queue.snapshot.position == 17)
+        let identical = queue.replace(entries: [a], selectedOriginals: [a.id: original])
+        try #require(identical)
+        queue.setPosition(6)
+        let keep = queue.undoRequiringSourceRetirement()
+        #expect(!keep && queue.snapshot.position == 6 && queue.selectedOriginalID(for: a) == original)
+        queue.replace(entries: [a])
+        #expect(queue.selectedOriginalID(for: a) == nil)
+        let rebound = queue.undoRequiringSourceRetirement()
+        #expect(rebound && queue.selectedOriginalID(for: a) == original)
+    }
+
+    @Test func navigationIntoAReboundOccurrenceExpiresIncompatibleUndo() {
+        let a = saved("A"), b = saved("B"), first = UUID(), second = UUID(), replacement = UUID()
+        var queue = PlaybackQueue()
+        queue.replace(entries: [a, b], selectedOriginals: [a.id: first, b.id: second])
+        queue.replace(entries: [a, b], selectedOriginals: [a.id: first, b.id: replacement])
+        #expect(queue.canUndo)
+        queue.select(b.id)
+        #expect(!queue.canUndo)
+        queue.undo()
+        #expect(queue.current == b && queue.selectedOriginalID(for: b) == replacement)
+    }
+
+    @Test func onlyDurableQueueMetadataSurvivesEncodingRestoreAndClear() throws {
+        let a = saved("A"), original = UUID()
+        var queue = PlaybackQueue()
+        queue.replace(entries: [a], selectedOriginals: [a.id: original])
+        queue.setShuffled(true)
+        let encoded = try JSONEncoder().encode(queue.snapshot)
+        let json = String(decoding: encoded, as: UTF8.self).lowercased()
+        #expect(!json.contains(original.uuidString.lowercased()) && !json.contains("selectedoriginals"))
+        let snapshot = try JSONDecoder().decode(QueueSnapshot.self, from: encoded)
+        #expect(snapshot == queue.snapshot && snapshot.entries == [a])
+        let restored = queue.restore(snapshot)
+        #expect(restored && !queue.canUndo && !queue.isShuffled && queue.selectedOriginalID(for: a) == nil)
+        queue.replace(entries: [a], selectedOriginals: [a.id: original])
+        queue.clear()
+        queue.undo()
+        #expect(queue.snapshot.entries.isEmpty && !queue.canUndo && queue.selectedOriginalID(for: a) == nil)
+    }
+}
+
 /// Pure tests exercise the shared occurrence authority without native audio or a server.
 @Suite struct QueueBatchRemovalTests {
     private func snapshot(_ keys: [String] = ["A", "B", "A", "C"], currentIndex: Int = 0,

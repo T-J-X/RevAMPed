@@ -35,6 +35,12 @@ func selection(_ name: String, _ directory: String, _ sources: [String],
                    exclude: omissions, sources: sources)
 }
 
+#if os(macOS)
+let paletteSources = files("ArtworkPaletteExtractor ArtworkDecoder")
+#else
+let paletteSources = files("ArtworkPaletteExtractor")
+#endif
+
 let package = Package(
     name: "RevAMPedPortableChecks",
     platforms: [.macOS("27.0")],
@@ -78,6 +84,9 @@ let package = Package(
                 path: "packages/LibraryStore/Sources/LibraryStore"),
         .testTarget(name: "LibraryStoreTests", dependencies: [domain, "PlexKit", "LibraryStore", crypto],
                     path: "packages/LibraryStore/Tests/LibraryStoreTests"),
+        selection("ArtworkKit", "packages/ArtworkKit/Sources/ArtworkKit", paletteSources, [domain, crypto]),
+        selection("ArtworkKitTests", "packages/ArtworkKit/Tests/ArtworkKitTests",
+                  files("ArtworkPalettePixelTests"), [domain, "ArtworkKit"], tests: true),
         selection("DesignSystem", "packages/DesignSystem/Sources/DesignSystem", files("""
             PlayerPresentation PrismAppIconChoice PrismPalette PrismPlayerAtmosphere Visualizer/PrismVisualizerColors
             Visualizer/PrismVisualizer Visualizer/PrismMetalRenderer Visualizer/PrismVisualizerShader

@@ -1,4 +1,14 @@
-# Discovery and library review · C17
+# Discovery and library review
+
+## Saved songs as mix sources · C70
+
+A track in Plex can lack a declared file size. After saving the original, the library knows its measured length. Previously that difference alone could remove current-song picks on iOS and macOS and prevent starting a Mac Song Mix. A synthetic 8,864-byte copy reproduced all four failed expectations across the two hosts.
+
+The [shared selector](../../packages/RevAMPedDomain/Sources/RevAMPedDomain/PersonalDiscovery.swift) accepts a missing length when the active library has a matching verified copy. It keeps the selected track on every explicit mix result so the [Mac queue](../../apps/macos/Sources/App/MacDailyListening.swift) can recheck the exact selection. A changed version, mismatched length, new title or different bytes in a visually identical part path cannot bridge two rows. This comparison grants no permission to play a file.
+
+Replay `DailyListeningTests`, `MacListeningTests` and `RetainedOriginalSelectionTests` using the [portable checks](README.md). In the native apps, start from Now Playing and then Downloads. Remove the copy while the mix is open and verify the original library, queue and offline policy before dispatch. Live Plex, native menus and audio are still open.
+
+## Library rotation and explanations · C17
 
 **26 December 2026 · Frozen 54 · Portable selection checks PASS. Large-library responsiveness remains open.** Today's picks now reach more of a large collection. The [iOS adapter](../../apps/ios/Features/DailyListening.swift) also recovers useful matches after weak listening signals. On the Linux host, preparing picks for 250,000 imported records still took 44 seconds. Frequent full refreshes would be costly.
 

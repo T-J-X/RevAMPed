@@ -36,6 +36,58 @@ The launcher regression also reproduced the source conflict on C25d. On C25e, ta
 
 The meaning of optional `totalSize` and `offset` fields on these single-item responses still needs confirmation. The existing row-count check uses `size`. Catalog paging remains separate.
 
+## Player controls · C70
+
+The [launcher checks](../../apps/android/src/test/java/dev/revamped/ActivityPlayerControlsTest.java) start the Android activity with its launcher intent and use the synthetic study. The saved-copy checks exercise a simulated playback service. The following screen numbers refer to private software renders.
+
+- **46 · Last copy removed.** Save one study tone, play it from Downloads and remove its only retained copy through Now Playing. C25e left Play, seek and the song menu enabled while pointing to an empty Downloads screen. The player now identifies the missing copy, disables unavailable controls and offers **Open Library**. The listener can also open Library from the current item in Up Next. Navigation preserves the queue entry. A temporary file cannot replace its verified digest. A deliberate matching save makes Play available again without resuming.
+- **47 · Keyboard focus.** Queue an album and open Now Playing. With Play focused, press the directional pad’s centre button twice. C25e lost focus after the first press. Now the focused control follows Play → Pause → Play through preparation and service updates. A new route or library ends the handoff. A separate check verifies that Search retains its caret during a refresh.
+- **48–50 · Large text.** Use a 320 × 640 dp portrait window, 1.6 font scale, increased contrast and reduced motion. Scroll vertically to the controls. At mdpi, C25e showed 29 of 48 pixels of Song actions, none of the quick equalizer button, 4 of 89 pixels of Genre and 18 of 57 pixels of Air. The new layout wraps actions using the measured pane width. Tests compare each button’s full bounds with its visible rectangle and require 48 dp or more in both dimensions.
+
+The private receipt records control sizes and focus and recovery outcomes in `playerControls`. These checks cover simulated keyboard input and software layout. They cannot establish touch accuracy, TalkBack announcements or audio quality on hardware.
+
+## Recommendation credits · C71
+
+On C70 screen 18, both **Daily mix** previews showed a reason in place of the artist. The same text supplied the Play action’s accessibility description. Two recordings with the same title and reason could have identical Play, Add and song menu labels.
+
+The [launcher checks](../../apps/android/src/test/java/dev/revamped/ActivityPreviewIdentityTest.java) give two in-memory study recordings the same title and genre relationship but different artists. A third pick shares its artist with the source. Screens 51–52 cover **Listen** and 53–54 cover playlist suggestions. Each pair uses a 393 × 852 dp phone at standard text and a 320 × 640 dp phone at 1.6× text with increased contrast and reduced motion.
+
+The tests compare each row with the shared engine’s order and check visible credits, Android accessibility descriptions and the selected recording. A “More from” reason names the artist once. The playlist stacks Add and the menu vertically at enlarged text sizes. Each action must be fully visible after vertical scrolling, with at least 48 dp in both dimensions. The receipt’s `recommendationCredits` field contains aggregate counts and dimensions. TalkBack speech still requires device verification.
+
+## Resuming from a saved position · C76
+
+The [player](../../apps/android/src/main/java/dev/revamped/Player.java) waits for Android’s seek callback before starting a saved song partway through. A second scrub replaces the target, including a return to the beginning. Pause, a loss of audio focus or choosing another song retires the pending start. After 15 seconds without confirmation the player offers a retry.
+
+The [launcher tests](../../apps/android/src/test/java/dev/revamped/ActivityEditionTest.java) can hold and deliver callbacks for a prepared player. Repeat that journey on a device with a large local original and check the first audible sound against the selected offset. Check interruptions from the lock screen, headphones and a new route. Android’s callback has no request ID or sample position. Software callbacks cannot establish audible timing.
+
+## Scrubbing while playing · C77
+
+The [launcher player](../../apps/android/src/main/java/dev/revamped/Player.java) also waits for the latest requested position during playback. A completion from the former position cannot advance the queue while the user is seeking. Pause keeps the latest target, even when an older callback arrives first. The playback slider retains keyboard focus through confirmation.
+
+The same compiled [launcher checks](../../apps/android/src/test/java/dev/revamped/ActivityEditionTest.java) and companion transition and connection tests passed two of eight focused cases on C76 and all eight on C77. The full runs include 293 executions across 179 distinct cases. Use a device to verify delayed callbacks, a held media key, an output change and a user pause within the final second of a song.
+
+## Losing the player service or access to a stream · C78
+
+If the [service](../../apps/android/src/main/java/dev/revamped/PlaybackService.java) disappears while the app is alive, a delayed seek can no longer restart playback from retired controls. The player pauses and retains the selected copy and position. Intentional Stop detaches the old controls before Android finishes shutting down the service. Play starts a new session.
+
+For a connected track, the [player](../../apps/android/src/main/java/dev/revamped/Player.java) checks the active stream before preparing and starting. The [connected launcher tests](../../apps/android/src/testConnected/java/dev/revamped/ActivityConnectionTest.java) include a denied request whose error has yet to reach the UI. Other local and authorized tracks remain usable.
+
+The six launcher cases failed against C77 and passed after the changes. The two runs recorded 303 test executions across 185 distinct cases. All 47 offline and 55 connected synthetic renders matched their C77 counterparts. Repeat with a real service interruption, system transport controls and a slow decoder on each supported Android version. The synthetic tests control callback ordering and cannot qualify native timing.
+
+## Keeping one server and person through a scan · C79
+
+The [server reader](../../apps/android/src/connected/java/dev/revamped/PlexServer.java) discards a partial directory or track list when authorization is renewed. It restarts at the first page once. A second denial leaves the device library available. Reconnect from Settings. If a reply explicitly names another server, even on the empty last page or selected part, discard the scan. Legacy replies may omit the server identifier.
+
+The original paging checks improved from three to seven passes. A second group of seven checks reproduced six server identity failures before the fix. All 14 now pass. Across the two variants, 317 test executions covered 199 distinct cases. All 102 synthetic renders and the offline package matched C78. Confirm recovery against an authorized server on a device. Without a revision, an edit that keeps the same grant, keys and totals may go undetected.
+
+## Checking a queue selection and a repair · C81
+
+From Library and Up Next, try Play, Play next and Add to queue with repeated recordings and a known missing or damaged copy. The current occurrence, position and Undo should survive a refused selection. Reimporting the same recording while an earlier check fails should let a still-pending request check the repaired copy. A pause, a different song or a newer selection takes precedence.
+
+The [eight launcher cases](../../apps/android/src/test/java/dev/revamped/ActivityEditionTest.java) used the same compiled tests on both versions. Six failed before the change. All eight passed afterwards. The offline variant passed 32 host and 94 launcher tests. The connected variant passed 88 host and 119 launcher tests. That is 333 executions across 207 distinct cases. All 102 synthetic render hashes matched the earlier controls.
+
+**Open case.** Hold a successful read while replacing the same saved recording, then release it. The file reopened by the player may have changed since that check. Verify that the player uses the checked recording or stops before decoding. The failed-read repair tests do not establish this property.
+
 ## Reproducing the checks
 
 Follow [Cloud verification](../../apps/android/README.md#cloud-verification) for each variant. The offline build has no internet permission. The connected-service tests inject a synthetic peer. Both assemble unsigned packages with arm64-v8a and x86_64 native libraries. Host tests load a separate Linux JNI library. The launcher checks exercise the Android activity under Robolectric at API 35.
@@ -48,7 +100,7 @@ Seventeen negative command-line checks exercised missing dependencies, a damaged
 
 Two failure checks are easy to repeat from `apps/android`. The command `REVAMPED_ANDROID_TOOLS=. python3 -B tools/verify.py --offline` must refuse the checkout. With a populated external cache, `CLANG=./missing-compiler python3 -B tools/verify.py --offline` must report the missing compiler. Neither should start a build.
 
-## Cloud results · 27 December 2026
+## Cloud results · 27–28 December 2026
 
 Each checkpoint below passed its full suites. Counts are per build. Shared cases run in both variants.
 
@@ -64,6 +116,18 @@ Each checkpoint below passed its full suites. Counts are per build. Shared cases
 | C25d | connected | 74 | 77 | 46 |
 | C25e | offline | 32 | 59 | 38 |
 | C25e | connected | 77 | 78 | 46 |
+| C70 | offline | 32 | 65 | 43 |
+| C70 | connected | 77 | 84 | 51 |
+| C71 | offline | 32 | 69 | 47 |
+| C71 | connected | 77 | 88 | 55 |
+| C76 | offline | 32 | 75 | 47 |
+| C76 | connected | 77 | 94 | 55 |
+| C77 | offline | 32 | 82 | 47 |
+| C77 | connected | 77 | 102 | 55 |
+| C78 | offline | 32 | 86 | 47 |
+| C78 | connected | 77 | 108 | 55 |
+| C79 | offline | 32 | 86 | 47 |
+| C79 | connected | 88 | 111 | 55 |
 
 All original cases passed again. Both C25b connected regressions failed against the original player classes and passed with the corrected decision check. In the earlier launcher run, the player still wanted to play after the server allowed only conversion.
 
@@ -72,6 +136,12 @@ C25c added four host cases and one launcher case. Each failed against C25b and p
 C25d tested both tool configurations. The connected run used the Linux user cache and found Clang on the system path, with both project overrides unset. The offline run used both overrides. Both unsigned packages, permissions and all 84 software renders matched C25c byte for byte. No pinned input or previously extracted tool changed.
 
 C25e preserved all prior checks and added three host cases and one launcher case. All 55 offline and 70 connected build inputs matched their receipts. The offline package, both manifests and all 84 renders matched C25d. Only the connected package’s `classes.dex` changed. These comparisons cover software rendering only.
+
+C70 retained all prior cases and added six launcher checks per variant. All six failed in a replay against the C25e connected app and passed on both C70 builds. Both variants displayed all 15 measured controls in full. The source verifier matched all 56 offline and 71 connected inputs. Package permissions stayed the same. Only `classes.dex` changed in each unsigned package.
+
+C71 retained all prior cases. Four new launcher checks reproduced the ambiguous Play description on C70 and passed on both C71 builds. Both suggestions on screen 18 now name the artist. Screens 51–54 matched across variants and each had a minimum action size of 48 dp. The source verifier matched all 57 offline and 72 connected inputs. The study catalogue, shared ranking engine and package permissions stayed unchanged.
+
+With the same compiled tests, the prior player passed six of twelve focused cases. C76 passed all twelve. The two runs include 278 executions across 171 distinct cases. All 102 synthetic renders matched C71. The 57 offline and 72 connected inputs include the revised player and launcher checks.
 
 Each variant checked 24 search vectors and eight discovery vectors. A 365-day synthetic run drew 2,936 distinct recordings from 5,000 candidates. The connected suite loaded 50,000 tracks in 250 pages, rejected an over-limit catalog and exercised 11 injected denials and 15 cancellations during denial. In both variants, reloading storage after two posted Save callbacks showed one new playlist. Cancelling before dispatch added none.
 

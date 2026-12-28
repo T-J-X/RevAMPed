@@ -1,6 +1,6 @@
 # Toolchain baseline
 
-## Current cloud checks · 27 December 2026
+## Current cloud checks · 28 December 2026
 
 Use the [active board](POLISH_WORK_QUEUE.md) and [reproduction guide](cloud/README.md). Verify the selected host on each resume. Preserve the original record below as a dated observation.
 
@@ -10,7 +10,7 @@ Use the [active board](POLISH_WORK_QUEUE.md) and [reproduction guide](cloud/READ
 | Apple native | No xcodebuild, xcrun, simctl, Apple SDK, Xcode MCP, Instruments or attached Apple hardware. Parsing, sanitizers and synthetic replays are available. |
 | Windows | Cached .NET SDK 10.0.405 and x64 Windows reference packs outside the default PATH. [Cross-build](cloud/WINDOWS_REVIEW.md) and headless tests work. No Windows Desktop Runtime, DPAPI or physical player. |
 | Android | JDK 21, cached [pinned inputs](../apps/android/tools/cloud.lock) and JNI toolchain. [Two launch studies](cloud/ANDROID_REVIEW.md) use Robolectric API 35. No installed target device, system Gradle or sdkmanager on PATH. |
-| Connectors | Existing GitHub repository read access, private Drive recovery and Library handoff. Use current public provider documentation for capability review. No authorized live Plex connection. A design helper or browser does not provide a native SDK. |
+| Connectors | The GitHub connector returned the branch and open reviews. The GitHub CLI confirmed the signed commit and tree. Git fetched that exact commit into the existing repository. Private Drive supplied the archive. Library accepts the owner handoff. Use current public provider documentation for capability review. No authorized live Plex connection. A design helper or browser does not provide a native SDK. |
 | Skills and workers | [Five authored skills](../skills.md) checked offline. The curated repository contains no active `.codex` role pack. Use actual host capacity, observed here as the lead plus three concurrent workers, and rotate independent tasks. |
 
 Run `swift --version`, `clang --version`, `gcc --version`, `python3 --version` and `python3 -B scripts/bootstrap_skills.py --check-project` before a portable wave. Keep the full historical failure counts in private evidence. Missing packages or permission to a provider must not trigger an unreviewed install, sign-in or paid fallback.

@@ -22,14 +22,16 @@ struct DownloadedPlaylistLibrary: View {
                 OfflineLibraryHeader(model: model)
                 SavedPlaylistLibraryHeading()
                 if let context {
-                    if let error = presentation?.error { StatusMessage(title: error) }
+                    if let presentation, presentation.error != nil {
+                        SavedPlaylistReadIssue(model: model, read: presentation)
+                    }
                     if let operation = model.downloadedPlaylistOperation {
                         SavedPlaylistActivity(model: model, operation: operation)
                     }
-                    if presentation == nil || result == nil {
+                    if presentation == nil || result == nil || (key.isRefreshing && presentation?.snapshots.isEmpty == true) {
                         ProgressView("Opening saved playlists…")
                             .frame(maxWidth: .infinity, minHeight: 120)
-                    } else if let result, result.rows.isEmpty {
+                    } else if let result, result.rows.isEmpty, presentation?.canShowEmptyState == true {
                         if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                             SavedPlaylistLibraryEmpty(isDeviceLibrary: false, canDownload: model.canRequestOfflineOriginals,
                                                       openServices: model.isDesignStudy ? nil : openServices, openPlaylists: {
@@ -39,7 +41,7 @@ struct DownloadedPlaylistLibrary: View {
                         } else {
                             ContentUnavailableView.search(text: query)
                         }
-                    } else if let result {
+                    } else if let result, !result.rows.isEmpty {
                         LazyVGrid(columns: [GridItem(.adaptive(minimum: dynamicTypeSize.isAccessibilitySize ? 280 : 156), spacing: 20)], spacing: 28) {
                             ForEach(result.rows) { row in
                                 NavigationLink {
@@ -87,6 +89,7 @@ struct DownloadedPlaylistLibrary: View {
         }
         .refreshable {
             guard let context, context == model.downloadsContext else { return }
+            await model.refreshDownloads(context: context)
             await model.refreshDownloadedPlaylists(context: context)
         }
         .accessibilityIdentifier("offline.playlists.library")
@@ -135,6 +138,28 @@ private struct SavedPlaylistLibraryEmpty: View {
             }
         }
         .accessibilityIdentifier("offline.playlists.empty")
+    }
+}
+
+private struct SavedPlaylistReadIssue: View {
+    let model: AppModel
+    let read: AppModel.DownloadedPlaylistsPresentation
+
+    var body: some View {
+        if let message = read.error {
+            VStack(alignment: .leading, spacing: 8) {
+                StatusMessage(title: message)
+                if !model.musicNeedsReopen, !read.isRefreshing {
+                    Button("Try again", systemImage: "arrow.clockwise") {
+                        Task { await model.retrySavedPlaylistRead(read) }
+                    }
+                    .buttonStyle(.glass)
+                    .frame(minHeight: 44)
+                    .accessibilityHint("Checks the songs and playlists saved on this device.")
+                    .accessibilityIdentifier("offline.playlists.retry")
+                }
+            }
+        }
     }
 }
 
@@ -303,25 +328,38 @@ private struct DownloadedPlaylistDetail: View {
                 if context != model.downloadsContext {
                     ContentUnavailableView("Music source changed", systemImage: "person.crop.circle",
                         description: Text("Return to Downloads for the selected person’s saved music."))
+                } else if model.musicNeedsReopen {
+                    SavedMusicReopenNotice()
                 } else if let snapshot {
                     SavedPlaylistDetailHeading(model: model, snapshot: snapshot, context: context, readID: key.readID, isRefreshing: key.isRefreshing)
                     SavedPlaylistDetailActions(model: model, snapshot: snapshot, context: context,
                         remove: { confirmsRemoval = true })
-                    if let error = presentation?.error { StatusMessage(title: error) }
+                    if let presentation, presentation.error != nil {
+                        SavedPlaylistReadIssue(model: model, read: presentation)
+                    } else if let notice = presentation?.playbackNotice, notice.collectionID == collectionID {
+                        StatusMessage(title: notice.text)
+                    }
                     if let operation = model.downloadedPlaylistOperation, operation.collectionID == collectionID {
                         SavedPlaylistActivity(model: model, operation: operation)
                     }
                     if let index {
                         ForEach(index.rows) { row in
-                            SavedPlaylistOccurrenceRow(model: model, row: row) { play(row.id) }
+                            SavedPlaylistOccurrenceRow(model: model, row: row) {
+                                model.requestSavedPlaylist(snapshot, context: context, action: .play(startingAt: row.id))
+                            }
+                            .disabled(!model.acceptsSavedPlaylistActions(snapshot.id, context: context))
                         }
-                        if index.rows.isEmpty {
+                        if index.rows.isEmpty, presentation?.canShowEmptyState == true {
                             if snapshot.occurrences.isEmpty {
                                 ContentUnavailableView("An empty saved copy", systemImage: "music.note.list",
                                     description: Text("This playlist was empty when you saved it. Its capture is kept here."))
                             } else { ContentUnavailableView.search(text: query) }
                         }
                     } else { ProgressView("Preparing saved songs…") }
+                } else if let presentation, presentation.error != nil {
+                    SavedPlaylistReadIssue(model: model, read: presentation)
+                } else if key.isRefreshing {
+                    ProgressView("Opening saved playlist…")
                 } else {
                     ContentUnavailableView("Saved copy unavailable", systemImage: "music.note.list",
                         description: Text("The saved copy may have been removed. Return to Downloads or refresh."))
@@ -340,7 +378,10 @@ private struct DownloadedPlaylistDetail: View {
                   key.isRefreshing == (model.downloadedPlaylists?.isRefreshing ?? false), key.query == query else { return }
             prepared = value
         }
-        .refreshable { await model.refreshDownloadedPlaylists(context: context) }
+        .refreshable {
+            await model.refreshDownloads(context: context)
+            await model.refreshDownloadedPlaylists(context: context)
+        }
         .confirmationDialog("Remove this saved copy?", isPresented: $confirmsRemoval, titleVisibility: .visible) {
             Button("Remove saved copy", role: .destructive) {
                 Task { await model.removeDownloadedPlaylist(collectionID: collectionID, context: context) }
@@ -349,16 +390,10 @@ private struct DownloadedPlaylistDetail: View {
             Text("This removes the local playlist capture. Originals used by another saved collection or manual download stay protected. Your Plex playlist is unchanged.")
         }
         .onChange(of: model.downloadsContext) { _, _ in confirmsRemoval = false; prepared = nil }
+        .onChange(of: model.musicNeedsReopen) { _, needsReopen in
+            if needsReopen { confirmsRemoval = false; prepared = nil }
+        }
         .accessibilityIdentifier("offline.playlist.detail")
-    }
-
-    private func play(_ occurrenceID: UUID) {
-        guard context == model.downloadsContext,
-              let snapshot = model.downloadedPlaylists?.snapshots.first(where: { $0.id == collectionID }) else { return }
-        let occurrences = snapshot.occurrences.filter { snapshot.availableOccurrenceIDs.contains($0.id) }
-        guard let index = occurrences.firstIndex(where: { $0.id == occurrenceID }) else { return }
-        model.requestPlayback(occurrences.map(\.track), startingAtIndex: index,
-                              expectedContextID: context.presentationID, playbackPolicy: .downloadedOnly)
     }
 }
 
@@ -409,10 +444,14 @@ private struct SavedPlaylistDetailActions: View {
     private var menu: some View {
         Menu("Saved copy", systemImage: "ellipsis") {
             if !model.isPersonalQueue {
-                Button("Play next", systemImage: "text.line.first.and.arrowtriangle.forward") { append(playNext: true) }
-                    .disabled(snapshot.availableOccurrenceIDs.isEmpty)
-                Button("Add to queue", systemImage: "text.badge.plus") { append(playNext: false) }
-                    .disabled(snapshot.availableOccurrenceIDs.isEmpty)
+                Button("Play next", systemImage: "text.line.first.and.arrowtriangle.forward") {
+                    model.requestSavedPlaylist(snapshot, context: context, action: .append(playNext: true))
+                }
+                    .disabled(snapshot.availableOccurrenceIDs.isEmpty || !model.acceptsSavedPlaylistActions(snapshot.id, context: context))
+                Button("Add to queue", systemImage: "text.badge.plus") {
+                    model.requestSavedPlaylist(snapshot, context: context, action: .append(playNext: false))
+                }
+                    .disabled(snapshot.availableOccurrenceIDs.isEmpty || !model.acceptsSavedPlaylistActions(snapshot.id, context: context))
             } else {
                 Text("Play downloads to start a new queue.")
             }
@@ -428,13 +467,6 @@ private struct SavedPlaylistDetailActions: View {
         }
         .buttonStyle(.glass).frame(minHeight: 44)
     }
-
-    private func append(playNext: Bool) {
-        guard context == model.downloadsContext,
-              let current = model.downloadedPlaylists?.snapshots.first(where: { $0.id == snapshot.id }) else { return }
-        let tracks = current.makeAvailableQueueEntries().map(\.track)
-        _ = model.appendToQueue(tracks, playNext: playNext, expectedContextID: context.presentationID, playbackPolicy: .downloadedOnly)
-    }
 }
 
 private struct SavedPlaylistPlayButton: View {
@@ -443,13 +475,10 @@ private struct SavedPlaylistPlayButton: View {
     let context: AppModel.DownloadsContext
     var body: some View {
         Button("Play downloads", systemImage: "play.fill") {
-            guard context == model.downloadsContext,
-                  let current = model.downloadedPlaylists?.snapshots.first(where: { $0.id == snapshot.id }) else { return }
-            model.requestPlayback(current.makeAvailableQueueEntries().map(\.track),
-                                  expectedContextID: context.presentationID, playbackPolicy: .downloadedOnly)
+            model.requestSavedPlaylist(snapshot, context: context, action: .play(startingAt: nil))
         }
         .buttonStyle(.glassProminent).frame(minHeight: 44)
-        .disabled(snapshot.availableOccurrenceIDs.isEmpty)
+        .disabled(snapshot.availableOccurrenceIDs.isEmpty || !model.acceptsSavedPlaylistActions(snapshot.id, context: context))
         .accessibilityHint("Uses available downloads in saved order, including repeated songs.")
     }
 }

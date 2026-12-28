@@ -11,6 +11,7 @@ final class Discovery {
     enum Basis { PERSONAL, CURRENT, LISTS, PLAYLIST, SONG }
 
     static final class Hit {
+        static final int SAME_ARTIST = 1;
         final Track track, anchor;
         final int relation;
         final String reason;
@@ -146,7 +147,7 @@ final class Discovery {
                 if (seeded && (code < 1 || code > 3 || !seeds.contains(anchor.id))) continue;
                 String reason;
                 switch (code) {
-                    case 1: reason = "More from " + track.artist; break;
+                    case Hit.SAME_ARTIST: reason = "More from " + track.artist; break;
                     case 2: reason = "Also on " + track.album; break;
                     case 3: reason = track.genre + " like “" + anchor.title() + "”"; break;
                     case 4: reason = favourites.contains(track.id) ?

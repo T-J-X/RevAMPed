@@ -50,7 +50,13 @@ final class PCMManualSession {
     }
 
     func setPaused(_ paused: Bool, controls: PCMManualControls, queue: PlaybackQueue) -> Bool {
-        guard !retired, !pulling else { return false }
+        guard !retired else { return false }
+        // At a split the outgoing claim may already be retiring. A nested
+        // pause must prevent publication even though rewinding is unsafe.
+        guard !pulling else {
+            if paused { retire() }
+            return false
+        }
         guard ownsSources, transport.setPaused(paused, controls: controls, queue: queue) else {
             retire()
             return false
@@ -61,8 +67,11 @@ final class PCMManualSession {
     /// Keep samples and the candidate queue private across a split. Synchronous
     /// observers can retire the session during a claim transfer. In that case
     /// neither an unowned selection nor its samples can escape this operation.
+    /// Supply a synchronous read of the live controls, independent of the
+    /// exclusively borrowed queue. The final read follows all claim callbacks.
     func render(into samples: UnsafeMutableBufferPointer<Float>, frames: UInt32,
-                controls: PCMManualControls, queue: inout PlaybackQueue) -> PCMPlaybackTransport.Receipt? {
+                controls: @MainActor () -> PCMManualControls,
+                queue: inout PlaybackQueue) -> PCMPlaybackTransport.Receipt? {
         guard !retired, !pulling else { return nil }
         guard ownsSources else { retire(); return nil }
         guard frames <= REVPCMMaximumRenderFrames, Int(frames) * channels <= samples.count else { return nil }
@@ -71,10 +80,12 @@ final class PCMManualSession {
             pulling = false
             if retired { startClosing() }
         }
+        let initial = controls()
+        guard !retired, ownsSources else { retire(); return nil }
         var projected = queue
         var block = [Float](repeating: 0, count: Int(frames) * channels)
         guard let result = block.withUnsafeMutableBufferPointer({
-            transport.render(into: $0, frames: frames, controls: controls, queue: &projected)
+            transport.render(into: $0, frames: frames, controls: initial, queue: &projected)
         }) else {
             if transport.retired { retire() }
             return nil
@@ -89,7 +100,12 @@ final class PCMManualSession {
             current = next.claim
             pending = nil
         }
-        guard !retired, !Task.isCancelled, ownsSources else { retire(); return nil }
+        guard !retired else { return nil }
+        let latest = controls()
+        guard !retired, transport.permitsPublication(latest), !Task.isCancelled, ownsSources else {
+            retire()
+            return nil
+        }
         if !block.isEmpty {
             block.withUnsafeBufferPointer { samples.baseAddress!.update(from: $0.baseAddress!, count: block.count) }
         }
@@ -128,10 +144,8 @@ final class PCMManualSession {
 
     private static func join(_ lifetime: PlaybackSourceLifecycle,
                              _ claim: PlaybackSourceClaim) -> Task<Void, any Error> {
-        let context = lifetime.contextID
-        return Task { @MainActor in
-            do { try await lifetime.waitUntilAvailable(context: context) }
-            catch { throw claim.acquisition.releaseFailure ?? error }
+        Task { @MainActor in
+            try await lifetime.waitForRetirement(of: claim)
             if let failure = claim.acquisition.releaseFailure { throw failure }
         }
     }

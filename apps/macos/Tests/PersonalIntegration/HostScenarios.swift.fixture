@@ -4,32 +4,68 @@
 
 @MainActor final class ReviewHost {
     let personal: MacPersonalListening
-    let store: LibraryStore?
+    var store: LibraryStore?
     var accountID: String?
     var deviceLibraryID: DeviceLibraryID?
+    var deviceMusicProjection: DeviceMusicProjection?
+    let deviceCollection: MacDeviceCollectionModel
+    var playbackLeaseIDs = Set<UUID>()
+    let sourceGeneration = UUID(), profileOperationID = UUID()
+    let deviceReceiverSourceOperation = UUID()
+    var localCatalogGeneration = UUID()
     var contextID = UUID()
+    var playbackTask: Task<Void, Never>?
+    var savedPlayCheck: Task<Void, Never>?
+    var musicIntentCommands = MacMusicIntentCommandFence()
+    var retainedMusic = MacRetainedMusic.empty {
+        didSet { catalogRevision = UUID() }
+    }
+    var catalogRevision = UUID()
+    var downloadedPlaylistEpoch = UUID()
+    var downloadedPlaylistPlaybackRequest = UUID()
+    var downloadsRequireReopen = false
+    var downloadedPlaylistReadOwner: UUID?
+    var downloadedPlaylistPresentationContext: MacDownloadedPlaylistContext?
+    var downloadedPlaylistRevision = UUID()
+    var downloadedPlaylistSnapshots: [DownloadedPlaylistSnapshot] = []
+    var downloadedPlaylistError: String?
+    var isLoadingDownloadedPlaylists = false
+    var transferOwner: UUID?
+    var downloadedPlaylistOperation: MacDownloadedPlaylistOperationState?
+    var removedDownloadedPlaylists: Set<String> = []
     var message: String?
     var queueSaveTask: Task<Void, Never>?
     var lastSavedQueue: QueueSnapshot?
+    var isLoadingDeviceLibrary = false
+    private var deviceQueueVisit: (context: UUID, library: DeviceLibraryID)?
+    private var pendingDeviceQueue: DeviceQueueWrite?
+    // INSERT private struct DeviceQueueWrite
+    // INSERT private static var unsavedDeviceQueueMessage:
     var isDemo = false, restoringQueue = false
     var personalPlaylistContext: PersonalPlaylistContext?
-    struct TestPlayer {
+    @MainActor final class TestPlayer {
         var model = PlaybackQueue()
         var queue: [QueueEntry] { model.snapshot.entries }
         var snapshot: QueueSnapshot { model.snapshot }
         var isPersonalQueue: Bool { model.isPersonalQueue }
         var queueRevisionID: UUID { model.revisionID }
-        mutating func restore(entries: QueueSnapshot, acquisitionResolver: Bool) { _ = model.restore(entries) }
+        var currentEntryID: UUID? { model.snapshot.currentID }
+        var pauses = 0
+        func pause() { pauses += 1 }
+        func selectedOriginalID(for entry: QueueEntry) -> UUID? { model.selectedOriginalID(for: entry) }
+        func restore(entries: QueueSnapshot, acquisitionResolver: PlaybackQueueEntryAcquisitionResolver) {
+            _ = model.restore(entries)
+        }
         func listeningSession(owner: ListeningCollectionOwner) throws -> ListeningSession {
             try model.listeningSession(owner: owner, position: 0.02, repeatMode: .all)
         }
     }
     var playback = TestPlayer()
-    func sourceResolver() -> Bool { true }
     func apply(_ prior: QueueSnapshot) -> Bool { restoreOrdinaryQueue(prior, in: contextID) }
     init(_ host: MacPersonalListening, _ store: LibraryStore) {
         personal = host
         self.store = store
+        deviceCollection = MacDeviceCollectionModel(store: store)
     }
     static func safeMessage(for error: any Error) -> String { "Save failed" }
     func notify() { saveQueue() }
@@ -53,31 +89,34 @@
     }
 }
 extension ReviewHost.TestPlayer {
-    mutating func append(entries: [QueueEntry], playNext: Bool) -> Bool {
-        model.append(entries: entries, next: playNext)
+    func append(entries: [QueueEntry], playNext: Bool, selectedOriginals: [UUID: UUID] = [:]) -> Bool {
+        model.append(entries: entries, next: playNext, selectedOriginals: selectedOriginals)
+    }
+    func play(entries: [QueueEntry], selectedOriginals: [UUID: UUID] = [:],
+              acquisitionResolver: PlaybackQueueEntryAcquisitionResolver) async {
+        guard model.replace(entries: entries, selectedOriginals: selectedOriginals) else {
+            Issue.record("Invalid Mac playback plan")
+            return
+        }
     }
 }
 extension ReviewHost {
     var signedIn: Bool { true }
     var isRestoringAccount: Bool { false }
-    var isLoadingDeviceLibrary: Bool { false }
     var isHomeProfileLocked: Bool { false }
     var currentProfileID: String? { accountID }
     var authorizationAccountID: String? { "parent" }
-    var deviceMusicProjection: DeviceMusicProjection? { nil }
     var localPlaylists: [LocalPlaylist] { [] }
-    var libraryPresentationID: UUID { contextID }
-    var downloadedIDs: Set<MediaID> { [] }
-    var retainedOriginals: [MediaID: Track] { [:] }
+    var libraryPresentationID: UUID { get { contextID } set { contextID = newValue } }
+    var downloadedIDs: Set<MediaID> { retainedMusic.ids }
+    var retainedOriginals: [MediaID: Track] { retainedMusic.editions }
     var musicSearchScope: MacMusicSearchScope {
         .init(
-            presentation: contextID, revision: contextID,
-            access: .server(person: "person", server: "fixture", library: "music", savedSession: contextID))
+            presentation: contextID, revision: catalogRevision,
+            access: .server(person: "person", server: "fixture", library: "music", savedSession: downloadedPlaylistEpoch))
     }
     var transport: ReviewHost { self }
-    var musicIntentCommands: ReviewHost { self }
     func report(_ text: String?) { message = text }
-    func admit() {}
     func reportUnavailableAudio(for tracks: [Track]) {}
     // INSERT var isUsingDeviceLibrary:
     // INSERT var canUseSelectedLibrary:
@@ -397,6 +436,11 @@ extension MacPersonalJourney {
         if acquisitionResolver, model.restore(entries) { registrations += 1 }
     }
     var deliveries = 0
+    var pauses = 0
+    var repeatMode: RepeatMode = .off
+    struct Head { var elapsed = 0.0 }
+    var playhead = Head()
+    var seeks: [Double] = []
     var playedSelections = 0
     var currentTrack: Track? { model.current?.track }
     var isPersonalQueue: Bool { model.isPersonalQueue }
@@ -410,6 +454,8 @@ extension MacPersonalJourney {
         }
     }
     func previous() async { deliveries += 1 }
+    func seek(to position: Double) { seeks.append(position); playhead.elapsed = position }
+    func pause() { pauses += 1 }
     func next() async { deliveries += 1 }
     func select(_ id: UUID) async { deliveries += 1 }
     func remove(_ ids: Set<UUID>) async { deliveries += 1 }
@@ -512,6 +558,7 @@ extension MacPersonalJourney {
     // INSERT private func playbackStateChanged()
     // INSERT func previous()
     // INSERT func next()
+    // INSERT func seek(to position:
     // INSERT func selectQueueEntry(
     // INSERT func removeQueueEntries(
     // INSERT func undoQueueEdit()
@@ -616,6 +663,65 @@ extension MacPersonalJourney {
         app.previous()
         await app.playbackTask?.value
         #expect(player.deliveries == 2)
+    }
+
+    @Test func terminalNextPausesWithoutCancellingPreparation() async {
+        for mode in [RepeatMode.off, .one] {
+            let app = ChoiceHost(), entries = [QueueEntry(track: local.track), QueueEntry(track: local.track)]
+            let player = app.playback
+            player.model.replace(entries: entries, startingAt: entries[1].id)
+            player.repeatMode = mode
+            let stamp = app.personalQueueStamp
+            // The pending load cannot finish on this actor until the test yields.
+            let pending = Task.immediate { @MainActor in await Task.yield() }
+            app.playbackTask = pending
+            app.next()
+            app.next()
+            #expect(player.pauses == 2 && !pending.isCancelled && app.playbackTask == pending)
+            #expect(app.personalQueueStamp.command != stamp.command)
+            #expect(player.queueRevisionID == stamp.revision && player.currentEntryID == entries[1].id)
+            await pending.value
+            #expect(player.deliveries == 0)
+        }
+    }
+
+    @Test func nextStillReplacesPreparationForAnotherOccurrenceOrRepeatAll() async {
+        for mode in [RepeatMode.off, .one, .all] {
+            let app = ChoiceHost(), entries = [QueueEntry(track: local.track), QueueEntry(track: local.track)]
+            let player = app.playback
+            player.model.replace(entries: entries, startingAt: entries[mode == .all ? 1 : 0].id)
+            player.repeatMode = mode
+            let pending = Task.immediate { @MainActor in await Task.yield() }
+            app.playbackTask = pending
+            app.next()
+            #expect(pending.isCancelled && app.playbackTask != pending)
+            await pending.value
+            await app.playbackTask?.value
+            #expect(player.pauses == 0 && player.deliveries == 1)
+        }
+    }
+
+    @Test func previousRestartsThePendingOccurrenceOnlyBeyondThreeSeconds() async {
+        for position in [3.0, 3.001] {
+            let app = ChoiceHost(), entries = [QueueEntry(track: local.track), QueueEntry(track: local.track)]
+            let player = app.playback
+            player.model.replace(entries: entries, startingAt: entries[1].id)
+            player.playhead.elapsed = position
+            let stamp = app.personalQueueStamp
+            let pending = Task.immediate { @MainActor in await Task.yield() }
+            app.playbackTask = pending
+            app.previous()
+            #expect(app.personalQueueStamp.command != stamp.command)
+            if position > 3 {
+                #expect(player.seeks == [0] && app.playbackTask == pending && !pending.isCancelled)
+                #expect(player.currentEntryID == entries[1].id && player.queueRevisionID == stamp.revision)
+            } else {
+                #expect(player.seeks.isEmpty && app.playbackTask != pending && pending.isCancelled)
+            }
+            await pending.value
+            await app.playbackTask?.value
+            #expect(player.deliveries == (position > 3 ? 0 : 1))
+        }
     }
 }
 
