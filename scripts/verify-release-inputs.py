@@ -425,6 +425,7 @@ LANDMARKS = {
         scripts/verify-native-core.sh scripts/verify-codecs.py scripts/validate_pack.py
         tests/NativeCodecs/PCMWindowProbe.swift tests/NativeCodecs/seek_recovery.py
         tests/NativeCodecs/transport_parity.py tests/NativeCodecs/transport_controls.py
+        tests/NativeCodecs/transport_routes.py tests/verify-codec-routes.py
         tests/ListeningBridgeTests/CarPlayLibraryTests.swift tests/NativeCodecs/BoundaryProbe.c""",
 }
 

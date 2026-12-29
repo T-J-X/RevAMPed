@@ -92,6 +92,14 @@ Both Apple apps now pass the measured size and SHA-256 from the [Store lease](..
 
 On Apple, repeat with a temporary fixture library and a controlled pause between grant and open. Confirm the failed occurrence delivers no audio, recovery preserves selection, and closing one window cannot retire another window’s current source. Also measure the time spent revalidating large files. This work does not enable the manual renderer for live output.
 
+## Rapid scrubbing on a local original
+
+A cancelled seek used to leave its waiting read counted until a blocked file queue caught up. With one real read held and three obsolete ranges queued, the next scrub failed with `tooManyRequests`. The [shared loader](../../packages/PlaybackKit/Sources/PlaybackKit/ManagedLocalMediaLoader.swift) now removes a waiting read under the admission lock. One serial worker owns the active read. It keeps that read counted until file access finishes, even after cancellation. Closing the descriptor stays behind the worker. The limit remains four live reads.
+
+The [acquisition tests](../../packages/PlaybackKit/Tests/PlaybackKitTests/PlaybackSourceAcquisitionTests.swift) cover cancellation before entry, replacement while a genuine read is held and 16 more replacements with an active cancellation. Check the exact returned byte ranges, zero cancelled deliveries, rejection of a fifth live read and descriptor close after drain. These tests use a disposable, unencoded file.
+
+On an authorized Mac, use a verified synthetic original and scrub rapidly across the same boundary while playing and paused. Check the final occurrence, requested frame, progress, audio and pin release. Repeat with a saved Plex original in a fixture library. Remove the selected output while the last request is pending, then restore it and reject obsolete callbacks. Repeat on phone and tablet, then verify CarPlay follows the phone queue. Record the actual device, OS, route, source hash, frame counts and failure state without account data.
+
 ## Native release limits
 
 **NOT RUN.** The Linux adapters replace the AV asset and decoder. The manual clock has no output device. Freeze 59 has no ordinary controller call that selects the finite transport or commits a measured overlap. Its [decoder](../../packages/PlaybackKit/Sources/PlaybackKit/DecodedPCMSource.swift) requires an independently observed end of stream before marking a whole linear PCM window verified. Filling the 12-second head limit alone cannot establish that proof. Compressed timelines, long tracks, remote delivery, live route changes, callback lifetime, lock screen, CarPlay, hardware continuity and qualification of the later typed-source changes remain outside this review.

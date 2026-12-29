@@ -393,6 +393,100 @@ struct PlaybackSourceAcquisitionTests {
         try await loader.retireAndDrain(); #expect(loader.isFileClosed)
     }
 
+    @Test func scrubCancelledBeforeAdmissionNeverReachesTheFile() async throws {
+        let fixture = try AcquisitionFileFixture(); defer { fixture.remove() }
+        let hold = AcquisitionIOHold(), loader = ManagedLocalMediaLoader(readCompletionHook: hold.hold)
+        try await loader.prepare(fileURL: fixture.file)
+        hold.release()
+        let cancelled = Task { @MainActor in
+            try await loader.readRange(offset: 4, count: 4) { _, _ in Issue.record("Cancelled scrub delivered") }
+        }
+        // The new task cannot enter the MainActor until this test suspends.
+        cancelled.cancel()
+        do { try await cancelled.value; Issue.record("Cancelled scrub succeeded") }
+        catch { #expect(error is CancellationError) }
+        #expect(hold.entries == 0 && loader.pendingReadCount == 0 && !loader.hasActiveByteOperations)
+        try await loader.retireAndDrain()
+        #expect(loader.isFileClosed)
+    }
+
+    @Test func cancellingQueuedScrubsAdmitsNewestReadBeforeHeldReadFinishes() async throws {
+        let fixture = try AcquisitionFileFixture(); defer { fixture.remove() }
+        let hold = AcquisitionIOHold(), loader = ManagedLocalMediaLoader(readCompletionHook: hold.hold)
+        try await loader.prepare(fileURL: fixture.file)
+        defer { hold.release(); loader.retire() }
+        var deliveries: [Data] = []
+        func scrub(_ offset: Int64) -> Task<Void, any Error> {
+            Task { @MainActor in
+                try await loader.readRange(offset: offset, count: 4) { bytes, _ in deliveries.append(bytes) }
+            }
+        }
+        let first = scrub(0)
+        try await waitUntil { hold.entered }
+        let obsolete = [scrub(4), scrub(8), scrub(12)]
+        try await waitUntil { loader.pendingReadCount == 4 }
+        obsolete.forEach { $0.cancel() }
+        #expect(loader.pendingReadCount == 1)
+        var finished = false
+        let latest = Task { @MainActor in
+            defer { finished = true }
+            try await loader.readRange(offset: 20, count: 4) { bytes, _ in deliveries.append(bytes) }
+        }
+        try await waitUntil { finished || loader.pendingReadCount == 2 }
+        #expect(!finished && !loader.isFileClosed && deliveries.isEmpty)
+        hold.release()
+        try await first.value
+        try await latest.value
+        for task in obsolete {
+            do { try await task.value; Issue.record("An obsolete scrub succeeded") }
+            catch { #expect(error is CancellationError) }
+        }
+        #expect(deliveries.count == 2 && deliveries.contains(fixture.bytes[0..<4]) && deliveries.contains(fixture.bytes[20..<24]))
+        #expect(hold.entries == 2 && loader.pendingReadCount == 0)
+        try await loader.retireAndDrain()
+        #expect(loader.isFileClosed && !loader.hasActiveByteOperations)
+    }
+
+    @Test func activeScrubRetainsItsSlotAcrossRepeatedQueuedCancellations() async throws {
+        let fixture = try AcquisitionFileFixture(); defer { fixture.remove() }
+        let hold = AcquisitionIOHold(), loader = ManagedLocalMediaLoader(readCompletionHook: hold.hold)
+        try await loader.prepare(fileURL: fixture.file)
+        defer { hold.release(); loader.retire() }
+        var deliveries: [Data] = []
+        func scrub(_ offset: Int64) -> Task<Void, any Error> {
+            Task { @MainActor in
+                try await loader.readRange(offset: offset, count: 4) { bytes, _ in deliveries.append(bytes) }
+            }
+        }
+        let active = scrub(0)
+        try await waitUntil { hold.entered }
+        active.cancel()
+        let kept = [scrub(4), scrub(8)]
+        try await waitUntil { loader.pendingReadCount == 3 }
+        for offset in 12..<28 {
+            let obsolete = scrub(Int64(offset))
+            try await waitUntil { loader.pendingReadCount == 4 }
+            obsolete.cancel()
+            do { try await obsolete.value; Issue.record("Cancelled read succeeded") }
+            catch { #expect(error is CancellationError) }
+            #expect(loader.pendingReadCount == 3 && hold.entries == 1)
+        }
+        let last = scrub(28)
+        try await waitUntil { loader.pendingReadCount == 4 }
+        do { try await scrub(32).value; Issue.record("An active read lost its slot") }
+        catch { #expect(error as? PlaybackSourceAcquisitionError == .tooManyRequests) }
+        #expect(deliveries.isEmpty && !loader.isFileClosed)
+        hold.release()
+        do { try await active.value; Issue.record("Cancelled active read delivered") }
+        catch { #expect(error is CancellationError) }
+        for task in kept + [last] { try await task.value }
+        #expect(hold.entries == 4 && hold.bytes == fixture.bytes[28..<32])
+        #expect(deliveries.count == 3)
+        for offset in [4, 8, 28] { #expect(deliveries.contains(fixture.bytes[offset..<(offset + 4)])) }
+        try await loader.retireAndDrain()
+        #expect(loader.isFileClosed && loader.pendingReadCount == 0)
+    }
+
     @Test func heldGenuineReadRetainsFDAndReferenceWhileQueuedJobsCancel() async throws {
         let fixture = try AcquisitionFileFixture(); defer { fixture.remove() }
         let hold = AcquisitionIOHold(), loader = ManagedLocalMediaLoader(readCompletionHook: hold.hold)

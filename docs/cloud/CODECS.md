@@ -1,6 +1,6 @@
 # Codec and transition evidence
 
-**Linux cloud, 26–29 December 2026 · C14, C24b, C36, C77, C86 and C90**
+**Linux cloud, 26–29 December 2026 · C14, C24b, C36, C77, C86, C90–C92**
 
 The [reference harness](../../scripts/verify-codecs.py) measures locally generated signals with FFmpeg and the app's [shared C renderer](../../packages/PlaybackKit/Sources/AudioDSP/AudioDSP.c). Sequential codec pairs and render checks passed. **Direct seeking and forward-only parity failed** on some reference paths. Native player qualification remains open.
 
@@ -83,6 +83,30 @@ python3 -B tests/NativeCodecs/transport_controls.py "$receipt_dir/revamped-codec
 The FFmpeg manuals explain [timestamp seeking](https://ffmpeg.org/ffmpeg.html), [file and pipe capabilities](https://ffmpeg.org/ffmpeg-protocols.html#file), [sample-count trimming](https://ffmpeg.org/ffmpeg-filters.html#atrim) and [libmp3lame options](https://ffmpeg.org/ffmpeg-codecs.html#libmp3lame). The measurements above apply to the recorded build and generated files.
 
 **Playback decision.** Qualify a direct path against sequential output for the actual codec, container and transport. For precise recovery, require a verified origin, end and occurrence, source identity and bounded reads. Discard incomplete or cancelled work. If only a forward stream with unresolved timing is available, leave precise seeking unavailable and retain the selection for explicit retry. Never infer download authority, guess padding or persist provider-managed streams.
+
+## Reference routes for exact seeking and delivery
+
+C92 adds a separate [route check](../../tests/verify-codec-routes.py). Start with the normal receipt from [Reproduce](#reproduce). Use Linux FFmpeg with the [fd protocol](https://ffmpeg.org/ffmpeg-protocols.html#fd), [input byte skipping](https://ffmpeg.org/ffmpeg-formats.html#Format-Options) and [sample trimming](https://ffmpeg.org/ffmpeg-filters.html#atrim). The second run compares the entire report byte for byte.
+
+```sh
+python3 -B tests/verify-codec-routes.py "$receipt_dir/revamped-codecs.json" > "$receipt_dir/routes.json"
+python3 -B tests/verify-codec-routes.py "$receipt_dir/revamped-codecs.json" --compare "$receipt_dir/routes.json" > "$receipt_dir/replay.json"
+```
+
+The [reference code](../../tests/NativeCodecs/transport_routes.py) regenerates the 18 affected pairs, verifies both original hashes and replays the unmodified FFmpeg calls. Each seek must match every signed 32-bit sample from its requested frame through the complete sequential decoder tail. The presentation interval has a separate comparison. The route is chosen before comparing PCM. An unexpected failure outside the tested routes fails the check.
+
+| Input | Measured approach on FFmpeg 7.1.5 |
+| --- | --- |
+| Native FLAC | Verify contiguous packet offsets, timestamps, lengths and final extent. Start the demuxer at the packet containing the target and discard only preceding samples within that packet. The 40 ms targets sit in the first packet. Later-packet and boundary checks exercise the index. |
+| MP3 seek | Use up to four 1,152-sample packets of decoder history. Start at the original beginning for earlier positions, including 40 ms. One packet left incorrect prefixes at frames 1,200, 1,408 and 1,600 on both rates and all three lengths. Recheck other encoders and layouts independently. |
+| AAC | Decode from the uninterrupted beginning and count frames. Even input `-ss 0` changed samples in the short fixtures. |
+| Ogg Vorbis | Apply the measured origin only if every frame timestamp agrees with cumulative sample counts. The short inputs used a 128-frame offset. Both longer controls had discontinuities and needed counting from the beginning. |
+| MP3 pipe | Use timing from a separately probed, size- and hash-matched original. Check the packet count, delay and end padding together. FFmpeg receives a pipe and an explicit end sample. It already applies the initial skip. |
+| ALAC in CAF | The direct pipe is unsupported here. After complete verification, give FFmpeg a private seekable temporary descriptor for this one decode. Close it on every exit. |
+
+The receiver reads the incoming bytes once, checks a hard 96 KiB encoded limit, exact EOF and identity, then decodes. A cancelled operation cannot publish the result, including when cancellation is observed after the synchronous child returns. These probes require complete authorized synthetic inputs. They make no claim about immediate streaming, decoder interruption, memory use on arbitrary media or playback on Apple hardware. The app continues to use its original native decoder.
+
+The two short lengths passed **297 seeks** on 34 parts and **six deliveries** on the two sides of three pairs. Six longer 90,017-frame controls passed **54 seeks** and two more MP3 deliveries. The check also rejected 177 invalid operations. The [original strict check](#exact-transport-comparison) remains failed for 17 seek and three forward-only pairs. Keep both verdicts in the handoff.
 
 ## Sample-indexed seek on a verified original
 
