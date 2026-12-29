@@ -53,7 +53,7 @@ Use the handover and work queue as the current restart point. Older evidence rem
 
 Read [skills.md](skills.md) and the applicable `SKILL.md` files under `.agents/skills/`. Run `python3 -B scripts/bootstrap_skills.py --check-project` offline. This checkout includes five authored trees for Plex, playlist sync, audio fidelity, native player experience and typography. The full historical check also expects 26 external trees. Preserve the original lock and report those omissions. With an authorized archive, follow [offline verification](skills.md#offline-verification-with-the-recovery-archive). Checking the historical bundle confers no tool access. Use installed SDK declarations and current official documentation for missing guidance. Do not fetch or substitute missing skills automatically.
 
-For a playback change, follow [audio fidelity](.agents/skills/revamped-audio-fidelity/SKILL.md) and the [transport checks](docs/cloud/CODECS.md#exact-transport-comparison). Compare both fixture lengths with their own sequential decode. Report signal quality, sample equality and recovery separately. A Linux replay cannot qualify an Apple route.
+For a playback change, follow [audio fidelity](.agents/skills/revamped-audio-fidelity/SKILL.md) and the [transport checks](docs/cloud/CODECS.md#exact-transport-comparison). Compare both fixture lengths with their own sequential decode. Report signal quality, sample equality and [reference route recovery](docs/cloud/CODECS.md#reference-routes-for-exact-seeking-and-delivery) separately. Keep the strict raw result visible. A Linux replay cannot qualify an Apple route.
 
 ## Collaboration and ownership
 

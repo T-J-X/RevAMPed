@@ -1,6 +1,6 @@
 # Toolchain baseline
 
-## Current cloud checks · 28 December 2026
+## Current cloud checks · 28–29 December 2026
 
 Use the [active board](POLISH_WORK_QUEUE.md) and [reproduction guide](cloud/README.md). Verify the selected host on each resume. Preserve the original record below as a dated observation.
 
@@ -13,7 +13,7 @@ Use the [active board](POLISH_WORK_QUEUE.md) and [reproduction guide](cloud/READ
 | Connectors | The GitHub connector returned the branch and open reviews. The GitHub CLI confirmed the signed commit and tree. Git fetched that exact commit into the existing repository. Private Drive supplied the archive. Library accepts the owner handoff. Use current public provider documentation for capability review. No authorized live Plex connection. A design helper or browser does not provide a native SDK. |
 | Skills and workers | [Five authored skills](../skills.md) checked offline. The curated repository contains no active `.codex` role pack. Use actual host capacity, observed here as the lead plus three concurrent workers, and rotate independent tasks. |
 
-On 29 December the GitHub and Library connectors were available. No Xcode or FFmpeg MCP was exposed. Use the [project audio skill](../.agents/skills/revamped-audio-fidelity/SKILL.md), installed CLI help and [official FFmpeg references](cloud/CODECS.md#exact-transport-comparison) for the portable matrix. SwiftUI, AVFoundation and physical routes still need an authorized Apple host.
+On 29 December the GitHub and Library connectors were available. The Linux FFmpeg build exposed the fd protocol and input byte skipping for the [synthetic route checks](cloud/CODECS.md#reference-routes-for-exact-seeking-and-delivery). No Xcode or FFmpeg MCP was exposed. Use the [project audio skill](../.agents/skills/revamped-audio-fidelity/SKILL.md), installed CLI help and [official FFmpeg references](cloud/CODECS.md#exact-transport-comparison) for the portable matrix. SwiftUI, AVFoundation and physical routes still need an authorized Apple host.
 
 The preinstalled Swift toolchain is outside the default Linux `PATH` here. Set `SWIFT_BIN` to its approved executable directory for this shell, then check the commands the runner will inherit.
 

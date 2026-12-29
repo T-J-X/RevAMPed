@@ -237,8 +237,20 @@ private final class ManagedLocalMediaFile: @unchecked Sendable {
     private let queue = DispatchQueue(label: "RevAMPed.managed-original.\(UUID().uuidString)", qos: .userInitiated)
     private let lock = NSLock()
     private var retired = false
-    private var pending = 0
-    private var closeScheduled = false
+    // The file lock owns each ticket, including cancellation before admission.
+    // Only the worker can finish a read it has taken. A waiting read can instead
+    // be removed synchronously, without leaving a work item on the IO queue.
+    private final class ReadTicket: @unchecked Sendable { var cancelled = false }
+    private struct PendingRead: Sendable {
+        let ticket: ReadTicket
+        let offset: Int64
+        let count: Int
+        let reply: CheckedContinuation<Data, any Error>
+    }
+    private var waiting: [PendingRead] = []
+    private var workerScheduled = false
+    private var reading = false
+    private var admittedCount: Int { waiting.count + (reading ? 1 : 0) }
     private var closeAttempted = false
     private var closed = false
     private var closeError: (any Error)?
@@ -302,7 +314,7 @@ private final class ManagedLocalMediaFile: @unchecked Sendable {
     }
 
     var isClosed: Bool { lock.withLock { closed } }
-    var pendingReadCount: Int { lock.withLock { pending } }
+    var pendingReadCount: Int { lock.withLock { admittedCount } }
     func validateOpening() throws {
         guard identity != nil else { throw PlaybackSourceAcquisitionError.invalidLocalFile }
     }
@@ -340,54 +352,90 @@ private final class ManagedLocalMediaFile: @unchecked Sendable {
         try Task.checkCancellation()
         guard offset >= 0, count >= 0, count <= ManagedLocalMediaLoader.chunkBytes,
               offset <= length, count <= length - offset else { throw PlaybackSourceAcquisitionError.invalidRange }
-        let cancellation = ReadCancellation()
+        let ticket = ReadTicket()
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                lock.withLock {
-                    guard !retired, !closeScheduled else { continuation.resume(throwing: CancellationError()); return }
-                    guard pending < 4 else { continuation.resume(throwing: PlaybackSourceAcquisitionError.tooManyRequests); return }
-                    pending += 1
-                    queue.async { [self] in
-                        let result: Result<Data, any Error>
-                        do {
-                            guard !cancellation.isCancelled, !lock.withLock({ retired }) else { throw CancellationError() }
-                            try validateIdentity()
-                            try beforeReadHook?()
-                            var data = Data(count: Int(count))
-                            try data.withUnsafeMutableBytes { bytes in
-                                guard count > 0, let base = bytes.baseAddress else { return }
-                                var filled = 0
-                                var interruptions = 0
-                                while filled < Int(count) {
-                                    guard !cancellation.isCancelled else { throw CancellationError() }
-                                    let received = pread(descriptor, base.advanced(by: filled), Int(count) - filled, off_t(offset + Int64(filled)))
-                                    if received < 0, errno == EINTR, interruptions < 8 {
-                                        interruptions += 1
-                                        continue
-                                    }
-                                    guard received > 0 else { throw PlaybackSourceAcquisitionError.readFailed }
-                                    filled += received
-                                }
-                            }
-                            try readCompletionHook?(data)
-                            try validateIdentity()
-                            result = .success(data)
-                        } catch { result = .failure(error) }
-                        lock.withLock { pending -= 1 }
-                        continuation.resume(with: result)
+                let failure: (any Error)? = lock.withLock {
+                    guard !ticket.cancelled, !retired else { return CancellationError() }
+                    guard admittedCount < 4 else { return PlaybackSourceAcquisitionError.tooManyRequests }
+                    waiting.append(PendingRead(ticket: ticket, offset: offset, count: Int(count), reply: continuation))
+                    if !workerScheduled {
+                        workerScheduled = true
+                        queue.async { [self] in drainReads() }
                     }
+                    return nil
                 }
+                if let failure { continuation.resume(throwing: failure) }
             }
-        } onCancel: { cancellation.cancel() }
+        } onCancel: { [self] in
+            let removed = lock.withLock { () -> PendingRead? in
+                ticket.cancelled = true
+                guard let index = waiting.firstIndex(where: { $0.ticket === ticket }) else { return nil }
+                return waiting.remove(at: index)
+            }
+            removed?.reply.resume(throwing: CancellationError())
+        }
+    }
+
+    private func takeNext() -> PendingRead? {
+        lock.withLock {
+            guard !waiting.isEmpty else {
+                workerScheduled = false
+                return nil
+            }
+            reading = true
+            return waiting.removeFirst()
+        }
+    }
+
+    private func drainReads() {
+        while let job = takeNext() {
+            let result = Result { try performRead(job) }
+            let cancelled = lock.withLock {
+                reading = false
+                return job.ticket.cancelled || retired
+            }
+            if cancelled { job.reply.resume(throwing: CancellationError()) }
+            else { job.reply.resume(with: result) }
+        }
+    }
+
+    private func performRead(_ job: PendingRead) throws -> Data {
+        func checkCurrent() throws {
+            guard lock.withLock({ !job.ticket.cancelled && !retired }) else { throw CancellationError() }
+        }
+        try checkCurrent()
+        try validateIdentity()
+        try beforeReadHook?()
+        var data = Data(count: job.count)
+        try data.withUnsafeMutableBytes { bytes in
+            guard job.count > 0, let base = bytes.baseAddress else { return }
+            var filled = 0
+            var interruptions = 0
+            while filled < job.count {
+                try checkCurrent()
+                let received = pread(descriptor, base.advanced(by: filled), job.count - filled, off_t(job.offset + Int64(filled)))
+                if received < 0, errno == EINTR, interruptions < 8 {
+                    interruptions += 1
+                    continue
+                }
+                guard received > 0 else { throw PlaybackSourceAcquisitionError.readFailed }
+                filled += received
+            }
+        }
+        try checkCurrent()
+        try readCompletionHook?(data)
+        try validateIdentity()
+        return data
     }
 
     func retire() {
-        lock.withLock {
+        let removed = lock.withLock { () -> [PendingRead] in
+            guard !retired else { return [] }
             retired = true
-            guard !closeScheduled else { return }
-            closeScheduled = true
-            // All admitted jobs were enqueued while holding this same lock, so
-            // close is ordered after each actual read and cancelled queued job.
+            defer { waiting.removeAll() }
+            // The serial worker was scheduled under this lock. Closing behind
+            // it keeps an in-flight pread counted and its FD alive until return.
             queue.async { [self] in
                 let result = close(descriptor)
                 let completion: CheckedContinuation<Void, any Error>? = lock.withLock {
@@ -401,7 +449,9 @@ private final class ManagedLocalMediaFile: @unchecked Sendable {
                 if result == 0 { completion?.resume() }
                 else { completion?.resume(throwing: PlaybackSourceAcquisitionError.readFailed) }
             }
+            return waiting
         }
+        for job in removed { job.reply.resume(throwing: CancellationError()) }
     }
     func retireAndDrain() async throws {
         retire()
@@ -422,11 +472,4 @@ private final class ManagedLocalMediaFile: @unchecked Sendable {
         }
         try await task.value
     }
-}
-
-private final class ReadCancellation: @unchecked Sendable {
-    private let lock = NSLock()
-    private var cancelled = false
-    var isCancelled: Bool { lock.withLock { cancelled } }
-    func cancel() { lock.withLock { cancelled = true } }
 }
