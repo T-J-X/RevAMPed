@@ -2,14 +2,65 @@ import PlaybackKit
 import RevAMPedDomain
 import SwiftUI
 
+/// Each window captures the check it displays. The active song's transport
+/// and keyboard shortcuts stay available while the Store verifies a new one.
+@MainActor
+struct MacSavedPlayProgress: View {
+    let model: MacAppModel
+    let request: UUID
+    @State private var visibleRequest: UUID?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if visibleRequest == request {
+                HStack(spacing: 10) {
+                    if reduceMotion {
+                        Image(systemName: "hourglass").accessibilityHidden(true)
+                    } else {
+                        ProgressView().controlSize(.small).accessibilityHidden(true)
+                    }
+                    Text("Checking saved music…")
+                        .font(.callout.weight(.medium))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("saved-play-status")
+                    Spacer(minLength: 4)
+                    Button("Cancel") { model.cancelSavedPlayCheck(request) }
+                        .fixedSize()
+                        .help("Cancel saved music check (⌥⌘.)")
+                        .accessibilityLabel("Cancel saved music check")
+                        .accessibilityHint("Keeps your queue and current playback unchanged.")
+                        .accessibilityIdentifier("cancel-saved-play-check")
+                }
+                .frame(maxWidth: 460)
+                .padding(.bottom, 8)
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("saved-play-check")
+            }
+        }
+        .task(id: request) {
+            // Fast checks should not move the controls under the pointer.
+            do { try await Task.sleep(for: .milliseconds(180)) }
+            catch { return }
+            guard !Task.isCancelled, model.pendingSavedPlayID == request else { return }
+            visibleRequest = request
+        }
+    }
+}
+
 @MainActor
 struct MacPlayerBar: View {
     let model: MacAppModel
 
     var body: some View {
-        ViewThatFits(in: .horizontal) {
-            MacWidePlayerBarContent(model: model)
-            MacCompactPlayerBarContent(model: model)
+        VStack(spacing: 0) {
+            if let request = model.pendingSavedPlayID {
+                MacSavedPlayProgress(model: model, request: request)
+            }
+            ViewThatFits(in: .horizontal) {
+                MacWidePlayerBarContent(model: model)
+                MacCompactPlayerBarContent(model: model)
+            }
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 10)
@@ -82,7 +133,12 @@ struct MacMiniPlayer: View {
                         .menuIndicator(.hidden)
                     MacAudioDetailsButton(model: model)
                 }
-                MacPlaybackTimeline(model: model)
+                VStack(spacing: 0) {
+                    if let request = model.pendingSavedPlayID {
+                        MacSavedPlayProgress(model: model, request: request)
+                    }
+                    MacPlaybackTimeline(model: model)
+                }
                 MacSleepTimerStatus(model: model)
             }
             .padding(.horizontal, 12)
@@ -275,6 +331,7 @@ private struct MacMiniTrackSummary: View {
     var body: some View {
         let transport = model.transport
         let displayedTrack = transport.currentTrack
+        let pending = displayedTrack == nil && model.pendingSavedPlayID != nil
         let displayedEntry = transport.queueEntries.first { $0.id == transport.currentEntryID && $0.track.id == displayedTrack?.id }
         let playlistAction = displayedEntry.map { MacPlayerPlaylistAction(context: playlistContext, entries: [$0]) }
         HStack(alignment: .top, spacing: 15) {
@@ -283,7 +340,7 @@ private struct MacMiniTrackSummary: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
-                    Text(transport.currentTrack == nil ? "READY TO LISTEN" : "NOW PLAYING")
+                    Text(pending ? "SAVED MUSIC" : (displayedTrack == nil ? "READY TO LISTEN" : "NOW PLAYING"))
                         .font(.system(size: 9, weight: .semibold))
                         .tracking(1.3)
                         .foregroundStyle(.secondary)
@@ -309,14 +366,16 @@ private struct MacMiniTrackSummary: View {
                     .accessibilityLabel("Mini player actions")
                     .accessibilityIdentifier("mini-player-actions")
                 }
-                Text(transport.currentTrack?.title ?? "Your music, close by.")
+                Text(displayedTrack?.title ?? (pending ? model.pendingSavedPlayTitle : "Your music, close by."))
                     .font(.system(size: 17, weight: .bold, design: .rounded))
                     .lineLimit(2)
-                    .help(transport.currentTrack?.title ?? "Choose music in your library")
-                Text(transport.currentTrack?.artist ?? (model.isDemo ? "Sample collection · browsing only" : "Choose a song in your library"))
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                    .help(displayedTrack?.title ?? (pending ? "Checking saved music…" : "Choose music in your library"))
+                if !pending {
+                    Text(displayedTrack?.artist ?? (model.isDemo ? "Sample collection · browsing only" : "Choose a song in your library"))
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
                 if let error = transport.error {
                     Label(error, systemImage: "exclamationmark.circle")
                         .font(.system(size: 10))
@@ -519,21 +578,24 @@ private struct MacCurrentTrack: View {
 
     var body: some View {
         let transport = model.transport
+        let pending = transport.currentTrack == nil && model.pendingSavedPlayID != nil
         HStack(spacing: 11) {
             MacTrackArtwork(model: model, track: transport.currentTrack, size: artworkSize)
                 .environment(\.macPlaybackPolicy, model.transport.currentPlaybackPolicy)
                 .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 3) {
-                Text(transport.currentTrack?.title ?? "Ready when you are")
+                Text(transport.currentTrack?.title ?? (pending ? model.pendingSavedPlayTitle : "Ready when you are"))
                     .font(.system(size: 13, weight: .semibold))
                     .lineLimit(1)
-                    .help(transport.currentTrack?.title ?? "Choose music from your library")
+                    .help(transport.currentTrack?.title ?? (pending ? "Checking saved music…" : "Choose music from your library"))
 
-                Text(transport.currentTrack?.artist ?? (model.isDemo ? "Sample collection · browsing only" : "Choose music from your library"))
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                if !pending {
+                    Text(transport.currentTrack?.artist ?? (model.isDemo ? "Sample collection · browsing only" : "Choose music from your library"))
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
 
                 if let error = transport.error {
                     Label(error, systemImage: "exclamationmark.circle")

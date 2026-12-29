@@ -41,7 +41,19 @@ The [Plex Media Server decision examples](https://developer.plex.tv/pms/) distin
 
 A fresh lookup selects the first media version and its single part. A known catalogue `Media.id` must still match. A versionless legacy row can learn an ID from a fresh lookup. When supplied, server, section, recording, selected indexes and byte counts must agree through the response. Container size counts recordings. An album track or disc number does not select a media version. The first segment after `/library/parts/` must identify the actual part. Reject a contradictory lookup before requesting a streaming decision or issuing an original request.
 
+On the Apple stream path, the selected part’s known size travels with the in-memory request. The [range reader](../../packages/PlaybackKit/Sources/PlaybackKit/AuthorizedMediaLoader.swift) checks the complete length in each [HTTP range](https://www.rfc-editor.org/rfc/rfc9110.html#section-14.4) before accepting bytes or retaining a validator. A strong entity tag alone cannot establish that this is the selected original. With no declared size, the first accepted range establishes it. Downloads keep their separate authorization and whole-file checks.
+
+The library and playlist readers accept a missing size on older servers. If the selected part declares a size, it has to be a positive, whole byte count. A malformed primary cannot be replaced by a different version. Malformed alternate versions are skipped.
+
+The [client and loader test](../../tests/ServerAccessTests/PlaybackAccessTests.swift) uses eight synthetic bytes. Send a shorter or longer total, including a bad tail while the first request is waiting. Expect no delivery from the bad response. A retry with the right size and a new validator must still work. Repeat with the size omitted from each source in turn and with the profile retired.
+
 The Apple, Android and Windows adapters use separate implementations. Test both permitted omissions and refusals. Check initial opening, repeated user actions, permission renewal where supported and a changed server response. These checks use synthetic metadata and do not grant access to a live library.
+
+### A Home lock during playback
+
+A skipped song can return a Plex Home lock after its playback task has been cancelled. The [Mac resolver](../../apps/macos/Sources/App/MacAppModel.swift) and [phone resolver](../../apps/ios/Composition/AppModel.swift) first check whether the lock still belongs to this listener. The Mac checks the client's current lock and verifies the identity again after that read. A newer sign-in, a different listener and the device library keep their own access. Ordinary playback errors and unsupported formats cannot start profile recovery.
+
+On an authorized Mac, start an online selection, interrupt it during authorization and return a Home selection requirement for that listener. Check that playback and private rows retire, the queue does not start again and the existing originals remain on disk. Repeat after changing the listener and with an ordinary transport failure. Then check iPhone and iPad, including the phone's CarPlay listing. Unlock only through Settings → Connected Services. Keep credentials, library names, artwork and playback history out of evidence. The Linux tests simulate errors and use an in-memory client fixture. They cannot establish live account or native surface behavior.
 
 ### Original and offline access
 

@@ -85,6 +85,10 @@ def archived_guidance(label, output):
 
 
 def extract(label, output, base):
+    if label == "nativeLauncherControls":
+        if output.strip() != "PASS native launchers 7 checks":
+            raise ValueError("Incomplete native launcher command checks")
+        return {"checks": 7, "execution": "command spies only"}
     if label == "guidanceControls":
         count = re.search(r"Ran (\d+) tests in [\d.]+s\s+OK\s*$", output)
         if not count or int(count[1]) < 9:
@@ -102,7 +106,7 @@ def extract(label, output, base):
     if label == "codecReceiptControls":
         controls = re.fullmatch(r"PASS codec receipt, (\d+) inconsistent results rejected, "
                                 r"(\d+) exit checks passed", output.strip())
-        if not controls or int(controls[1]) < 98 or int(controls[2]) < 15:
+        if not controls or int(controls[1]) < 210 or int(controls[2]) < 24:
             raise ValueError("Incomplete codec receipt controls")
         return {"inconsistentRejected": int(controls[1]), "exitChecks": int(controls[2])}
     if label == "swiftVersion":
@@ -156,25 +160,32 @@ def extract(label, output, base):
         if not personal or json.loads(personal[1]) != {"rows": 3, "distinctRecordings": 2, "releases": 3,
                 "restore": True, "staleRejected": True, "preservedQueue": True}:
             raise ValueError("Missing personal playlist journey")
-        mobile = re.search(r"^QueueLifetime passed (\d+) assertions, 4 reads, 4 releases, 0 provider calls$", output, re.M)
+        mobile = re.search(r"^QueueLifetime passed (\d+) assertions, 4 reads, 4 releases, 11 simulated playback replies, 0 provider calls$", output, re.M)
         transport = re.search(r"^TransportOrdering passed (\d+) assertions, 0 provider calls$", output, re.M)
         route = re.search(r"^MacRouteOrdering passed (\d+) assertions, 0 provider calls$", output, re.M)
-        if not route or int(route[1]) < 403:
+        if not route or int(route[1]) < 694:
             raise ValueError("Missing Mac route ordering replay")
-        if not transport or int(transport[1]) < 560:
+        if not transport or int(transport[1]) < 725:
             raise ValueError("Missing iOS transport ordering replay")
         desktop = re.search(r"^MacPersonalJourney passed (\d+) tests$", output, re.M)
-        if not mobile or not desktop or int(mobile[1]) < 762 or int(desktop[1]) < 18:
+        if not mobile or not desktop or int(mobile[1]) < 1436 or int(desktop[1]) < 18:
             raise ValueError("Missing Apple host-independent queue replays")
-        controls = re.search(r"^MacHostControls passed (\d+) tests including 12 original-open cases, 6 device queue tests and 27 saved song cases$",
+        controls = re.findall(r"^MacHostControls passed (\d+) tests including 12 original-open cases, 6 device queue tests, 30 device playlist cases, 27 saved song cases, 8 pending Play cases, 40 saved playlist cases and 13 simulated playback replies$",
                              output, re.M)
-        if not controls or int(controls[1]) < 31:
+        if len(controls) != 1 or int(controls[0]) < 40:
             raise ValueError("Missing Mac control decisions")
         return {"fixtureEntryPoints": 14, "iosTransportAssertions": int(transport[1]),
                 "iosDevicePlaylistCases": int(device[1]),
                 "macRouteAssertions": int(route[1]),
-                "macHostTests": int(controls[1]), "macOriginalOpenCases": 12, "macDeviceQueueTests": 6,
+                "endStatusCasesPerHost": 18, "endStatusAssertionsPerHost": 120,
+                "playFailureCasesPerHost": 5, "playFailureAssertionsPerHost": 45,
+                "macHostTests": int(controls[0]), "macOriginalOpenCases": 12, "macDeviceQueueTests": 6,
+                "macDevicePlaylistCases": 30, "macPlaybackReplies": 13, "iosPlaybackReplies": 11,
                 "macSavedPlaylistOriginalCheck": "PASS", "macSavedSongCases": 27,
+                "macSavedCheckCases": 8, "macSavedCheckNaturalEnd": "PASS", "macPlaylistCheckCases": 24, "macPlaylistTapOrderCases": 6,
+                "macPlaylistRejectedTapCases": 10,
+                "iosSavedValidationCases": 28, "iosSavedValidationAssertions": 113,
+                "carPlaySelectionCases": 44, "iosPlaylistDetailCases": 42, "iosPlaylistKeepCases": 30,
                 "iosSavedPlaylistControls": 4, "iosSavedReadRecovery": "PASS",
                 "syntheticBoundaryLifetimes": 6, "personalPlayback": json.loads(personal[1]),
                 "iosQueueAssertions": int(mobile[1]), "macPlaylistTests": int(desktop[1]),
@@ -185,9 +196,9 @@ def extract(label, output, base):
                 "largeSearch": int(search[1]), "searchVectors": int(search[2])}
     if label == "iosModelDriver":
         data = json.loads(output)
-        expected = {"entries": 2, "entryMutations": 21, "filesPerEntry": 11, "homeCases": 21,
-                    "invalidOptions": 12, "mismatchedHomeCases": 420, "nativeExecution": "NOT RUN",
-                    "rejectedResults": 31}
+        expected = {"entries": 3, "entryMutations": 41, "filesPerEntry": 11, "homeCases": 21,
+                    "invalidOptions": 17, "mismatchedHomeCases": 420, "mismatchedPlaylistCases": 90,
+                    "nativeExecution": "NOT RUN", "playlistCases": 10, "rejectedResults": 39}
         if json.dumps(data, sort_keys=True) != json.dumps(expected, sort_keys=True):
             raise ValueError("The isolated iOS model launch controls are incomplete")
         return data
@@ -242,7 +253,7 @@ def extract(label, output, base):
                     or type(data["requireAllPaths"]) is not bool
                     or any(data[k] != "NOT RUN" for k in ("nativeApp", "physicalOutput", "plex"))
                     or not isinstance(missing, list) or not missing
-                    or missing != [tool for tool in ("cc", "ffmpeg", "ffprobe") if tool in missing]):
+                    or missing != [tool for tool in ("cc", "ffmpeg", "ffprobe", "swiftc") if tool in missing]):
                 raise ValueError("Invalid missing-tools receipt")
             return {"sha256": sha256(raw).hexdigest(), "referenceHarness": "BLOCKED", "missing": missing}
         if data.get("status") == "PASS":
@@ -255,9 +266,11 @@ def extract(label, output, base):
                  "directSeek": data["directSeek"], "forwardOnly": data["forwardOnly"],
                  "summary": numeric_summary(data["summary"])}
         # Only a fully validated sample replay may contribute to this evidence.
-        # The direct and pipe results still decide whether the wave is partial.
+        # Either original path or the two-part byte comparison can keep the wave partial.
         if data["status"] == "PASS":
             facts["sampleSeek"] = data["sampleSeek"]
+            facts["recovery"] = data["recovery"]
+            facts["parity"] = data["parity"]
         return facts
     return {}
 
@@ -330,7 +343,8 @@ def run_wave(args, base):
                         raise ValueError("Codec receipt and process exit disagree")
                     result["facts"] = facts
                     status = harness
-                    if harness == "PASS" and (facts["directSeek"] != "PASS" or facts["forwardOnly"] != "PASS"):
+                    if harness == "PASS" and (facts["directSeek"] != "PASS" or facts["forwardOnly"] != "PASS"
+                                              or facts["parity"]["status"] != "PASS"):
                         status = "PARTIAL"
                 elif process.returncode == 0:
                     output = path.read_text(errors="replace")
@@ -360,6 +374,7 @@ def run_wave(args, base):
         stage("promptPack", [py, "scripts/validate_pack.py", *archive])
         stage("lockedSkills", [py, "scripts/bootstrap_skills.py", "--check", *archive])
         stage("guidanceControls", [py, "tests/verify-guidance.py"])
+        stage("nativeLauncherControls", [py, "-B", "tests/verify-native-launchers.py"])
         stage("contracts", [py, "scripts/verify-contracts.py"])
         stage("decodeLineage", [py, "scripts/verify-decode-lineage.py", *archive])
         stage("appleSyntax", [py, "scripts/verify-apple-sources.py"])

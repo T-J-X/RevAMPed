@@ -98,28 +98,18 @@ final class PCMPlaybackTransport {
                   case .verifiedPostTrimFrames(let frames) = window.length,
                   frames > 0, frames == window.windowFrames, frames == window.observedDecodedEndFrame,
                   frames <= UInt64(12 * window.format.sampleRate), (1...2).contains(window.format.channels),
-                  (1...256).contains(window.chunks.count) else { return nil }
-            let stride = UInt64(window.format.bytesPerFrame)
-            var next: UInt64 = 0
-            for chunk in window.chunks {
-                guard chunk.startFrame == next, chunk.frames > 0, chunk.frames <= frames - next,
-                      chunk.bytes.count == Int(chunk.frames * stride) else { return nil }
-                next += chunk.frames
-            }
-            guard next == frames, let pin = window.makeRenderCopyReservation(bytes: Int(frames * stride)) else {
-                return nil
-            }
+                  let size = PCMFrameReader.validatedSize(chunks: window.chunks, frames: frames,
+                                                          bytesPerFrame: window.format.bytesPerFrame),
+                  let pin = window.makeRenderCopyReservation(bytes: size) else { return nil }
             return .init(window: window, claim: claim, pin: pin)
         }
 
         func copy(to pair: OpaquePointer, incoming: Bool) -> Bool {
-            for chunk in window.chunks {
-                guard !Task.isCancelled, chunk.bytes.withUnsafeBytes({ pointer in
-                    REVPCMFiniteAppend(pair, incoming, UInt32(chunk.startFrame), pointer.baseAddress,
-                                       UInt32(pointer.count))
-                }) else { return false }
+            PCMFrameReader.visit(chunks: window.chunks, frames: window.windowFrames,
+                                 bytesPerFrame: window.format.bytesPerFrame,
+                                 start: 0, count: window.windowFrames) { offset, bytes in
+                REVPCMFiniteAppend(pair, incoming, offset, bytes.baseAddress, UInt32(bytes.count))
             }
-            return true
         }
     }
 

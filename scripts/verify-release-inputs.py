@@ -331,7 +331,14 @@ LANDMARKS = {
         apps/ios/Composition/MusicWindow.swift apps/shared/PersonalPlaylists.swift
         apps/ios/Composition/Tests/run-app-model-checks.sh apps/ios/Composition/Tests/model_driver.py
         apps/ios/Composition/Tests/AppModelChecks.swift.fixture apps/ios/Composition/Tests/HomeProfileLockChecks.swift.fixture
-        apps/ios/Features/DownloadedPlaylistViews.swift apps/macos/Sources/Views/MacDownloadedPlaylistViews.swift
+        apps/ios/Composition/Tests/DownloadedPlaylistModelChecks.swift.fixture
+        apps/ios/Composition/Tests/DownloadedPlaylistArtworkHook.swift.fixture
+        apps/ios/Features/DownloadedPlaylistViews.swift apps/ios/Features/PlaylistViews.swift
+        apps/ios/Features/MusicComponents.swift
+        apps/macos/Sources/Views/MacDownloadedPlaylistViews.swift apps/macos/Sources/Views/MacDevicePlaylistViews.swift
+        apps/macos/Sources/App/MacDeviceCollectionModel.swift apps/macos/Sources/App/MacPlaybackPresentation.swift
+        apps/macos/Tests/PersonalIntegration/HostScenarios.swift.fixture
+        apps/macos/Tests/Portable/MacPrivateListeningTests.swift apps/macos/Tests/verify-cloud.py
         apps/ios/Features/ConnectionViews.swift apps/ios/Features/ListeningViews.swift apps/ios/Features/LibraryViews.swift
         apps/ios/Downloads/DownloadController.swift apps/ios/Tests/NavigationTests.swift
         apps/ios/Integrations/CarPlay/CarPlaySceneDelegate.swift apps/ios/Integrations/IntegrationBridge.swift
@@ -340,18 +347,34 @@ LANDMARKS = {
         apps/macos/Tests/PersonalIntegration/OriginalOpen.swift.fixture
         apps/macos/Tests/PersonalIntegration/DeviceQueue.swift.fixture
         apps/macos/Tests/PersonalIntegration/DownloadedSongs.swift.fixture
+        apps/macos/Tests/PersonalIntegration/SavedPlaylistChecks.swift.fixture
         apps/macos/RevAMPed.xcodeproj/xcshareddata/xcschemes/RevAMPedMac.xcscheme""",
     "shared": """Package.swift Package.resolved packages/RevAMPedDomain/Package.swift
         packages/LibraryStore/Package.swift packages/PlaybackKit/Package.swift
         packages/LibraryStore/Sources/LibraryStore/LibraryStore.swift packages/LibraryStore/Sources/LibraryStore/StorageModels.swift
         packages/LibraryStore/Sources/LibraryStore/DownloadsSnapshot.swift
+        packages/LibraryStore/Sources/LibraryStore/ReceiverDeliveryLease.swift
+        packages/LibraryStore/Tests/LibraryStoreTests/ReceiverDeliveryLeaseTests.swift
+        packages/LibraryStore/Tests/LibraryStoreTests/OriginalVerificationCancellationTests.swift
         packages/LibraryStore/Tests/LibraryStoreTests/DownloadedCollectionOccurrenceTests.swift
         packages/LibraryStore/Tests/LibraryStoreTests/ProtectedOfflineEnrollmentTests.swift
         packages/PlaybackKit/Sources/PlaybackKit/QueuePolicy.swift packages/PlaybackKit/Sources/PlaybackKit/PlaybackController.swift
+        packages/PlaybackKit/Sources/PlaybackKit/AuthorizedMediaLoader.swift
+        packages/PlaybackKit/Tests/PlaybackKitTests/AuthorizedMediaLoaderTests.swift
+        packages/PlexKit/Sources/PlexKit/PlexClient.swift packages/PlexKit/Sources/PlexKit/PlexServerGrants.swift
+        packages/PlexKit/Tests/PlexKitTests/MediaRequestSectionAdmissionTests.swift
+        packages/PlexKit/Sources/PlexKit/WireModels.swift
+        packages/RevAMPedDomain/Sources/RevAMPedDomain/Models.swift
+        tests/ServerAccessTests/PlaybackAccessTests.swift
         packages/PlaybackKit/Tests/PlaybackKitTests/QueuePolicyTests.swift
         packages/ArtworkKit/Sources/ArtworkKit/ArtworkPaletteExtractor.swift packages/ArtworkKit/Tests/ArtworkKitTests/ArtworkPalettePixelTests.swift
         packages/LibraryStore/Sources/LibraryStore/LocalMusicImport.swift
         packages/PlaybackKit/Sources/PlaybackKit/PlaybackSourceAcquisition.swift
+        packages/PlaybackKit/Sources/PlaybackKit/PCMFrameReader.swift
+        packages/PlaybackKit/Sources/PlaybackKit/PreparedBoundaryMeasurement.swift
+        packages/PlaybackKit/Sources/PlaybackKit/PreparedPCMWindow.swift
+        packages/PlaybackKit/Sources/PlaybackKit/PCMPlaybackTransport.swift
+        packages/PlaybackKit/Tests/PlaybackKitTests/PCMFrameReaderTests.swift
         packages/PlaybackKit/Tests/PlaybackKitTests/PCMNativePairTests.swift
         tests/LinuxAdapters/FiniteRenderJourney.swift
         packages/DesignSystem/Package.swift packages/ArtworkKit/Package.swift packages/PlexKit/Package.swift
@@ -392,10 +415,16 @@ LANDMARKS = {
         tests/LinuxAdapters/TransportOrdering/Controller.swift.fixture tests/LinuxAdapters/TransportOrdering/Platform.swift.fixture
         tests/LinuxAdapters/TransportOrdering/assemble.py tests/LinuxAdapters/QueueLifetime/Scenarios.swift
         tests/LinuxAdapters/QueueLifetime/Host.swift tests/LinuxAdapters/QueueLifetime/assemble.py
+        tests/LinuxAdapters/QueueLifetime/CarPlay.swift tests/LinuxAdapters/QueueLifetime/PlaylistDetail.swift
+        tests/LinuxAdapters/QueueLifetime/PlaylistKeep.swift
+        tests/LinuxAdapters/QueueLifetime/SavedValidation.swift
         tests/verify-codec-receipt.py tests/verify-finite-receipt.py tests/verify-release-inputs.py tests/verify-guidance.py
-        tests/verify-ios-model-driver.py
+        tests/verify-ios-model-driver.py tests/verify-native-launchers.py
+        scripts/build-ios.sh scripts/build_macos.sh scripts/run_macos.sh
         scripts/verify-apple-sources.py scripts/verify-apple-adapters.py scripts/verify-contracts.py
         scripts/verify-native-core.sh scripts/verify-codecs.py scripts/validate_pack.py
+        tests/NativeCodecs/PCMWindowProbe.swift tests/NativeCodecs/seek_recovery.py
+        tests/NativeCodecs/transport_parity.py tests/NativeCodecs/transport_controls.py
         tests/ListeningBridgeTests/CarPlayLibraryTests.swift tests/NativeCodecs/BoundaryProbe.c""",
 }
 

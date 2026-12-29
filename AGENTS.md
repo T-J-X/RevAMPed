@@ -51,7 +51,9 @@ Use the handover and work queue as the current restart point. Older evidence rem
 
 ## Skills
 
-Read [skills.md](skills.md) and the applicable `SKILL.md` files under `.agents/skills/`. Run `python3 -B scripts/bootstrap_skills.py --check-project` offline. This checkout includes five authored trees for Plex, playlist sync, audio fidelity, native player experience and typography. The full historical check also expects 26 external trees. Preserve the original lock and report those omissions. Use installed SDK declarations and current official documentation for missing guidance. Do not fetch or substitute missing skills automatically.
+Read [skills.md](skills.md) and the applicable `SKILL.md` files under `.agents/skills/`. Run `python3 -B scripts/bootstrap_skills.py --check-project` offline. This checkout includes five authored trees for Plex, playlist sync, audio fidelity, native player experience and typography. The full historical check also expects 26 external trees. Preserve the original lock and report those omissions. With an authorized archive, follow [offline verification](skills.md#offline-verification-with-the-recovery-archive). Checking the historical bundle confers no tool access. Use installed SDK declarations and current official documentation for missing guidance. Do not fetch or substitute missing skills automatically.
+
+For a playback change, follow [audio fidelity](.agents/skills/revamped-audio-fidelity/SKILL.md) and the [transport checks](docs/cloud/CODECS.md#exact-transport-comparison). Compare both fixture lengths with their own sequential decode. Report signal quality, sample equality and recovery separately. A Linux replay cannot qualify an Apple route.
 
 ## Collaboration and ownership
 
@@ -69,7 +71,7 @@ Read [skills.md](skills.md) and the applicable `SKILL.md` files under `.agents/s
 - Use independent platform work and bounded read-only review where supported. One driver per native run. Record the real scope and evidence. Historical chat IDs, role files and ACTIVE rows confer no current assignment. No project `.codex` role files are included here.
 - Terry requests **GPT-6.3 Astra Fast Persistent** on his normal account allowance. Report the actual exposed controls honestly. No paid fallback or invented agent capacity.
 - Cloud only. Use synthetic catalogues, local non-musical fixtures and isolated scratch outputs. No personal device or account access, live sign-in, real media, private key handling, publication, push, merge or deployment.
-- Follow [source verification and signing](docs/cloud/RELEASE_REVIEW.md). Batch reviewed work privately for Dot and owner-local GPG signing. Record the exact base, candidate tree, patch checksum and evidence. Continue independent work while waiting for signing or native hardware. Reconcile moved heads before handing off.
+- Follow [source verification and signing](docs/cloud/RELEASE_REVIEW.md). Export each verified source checkpoint privately for Dot and owner-local GPG signing. Keep the candidate in a separate review worktree while continuing independent changes. Record the exact base, candidate tree, patch checksum and evidence. Continue independent work while waiting for signing or native hardware. Reconcile moved heads before handing off.
 
 ## Implementation defaults
 

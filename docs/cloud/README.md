@@ -18,10 +18,11 @@ Start from the [active board](../POLISH_WORK_QUEUE.md) and [toolchain](../TOOLCH
 
 ## Reproduce in a private Linux workspace
 
-The root manifest is for portable testing only. The original Apple Xcode projects and package manifests remain the native entry points. Use Swift 6.4.4, Python 3, Clang, GCC, Git, plutil, FFmpeg and ffprobe. The Swift dependencies are pinned. Use the existing external SwiftPM cache with `--swift-cache` when available. Only public package sources may be needed on a cold build. All fixtures are synthetic.
+Verify [toolchain selection](../TOOLCHAIN_BASELINE.md#current-cloud-checks--28-december-2026) in the shell used for the run. The approved Swift executables may be outside the default `PATH`. The root manifest is for portable testing only. The original Apple Xcode projects and package manifests remain the native entry points. Use Swift 6.4.4, Python 3, Clang, GCC, Git, plutil, FFmpeg and ffprobe. The Swift dependencies are pinned. Use the existing external SwiftPM cache with `--swift-cache` when available. Only public package sources may be needed on a cold build. All fixtures are synthetic.
 
 ```sh
 python3 -B scripts/bootstrap_skills.py --check-project
+python3 -B tests/verify-native-launchers.py
 python3 -B scripts/verify-cloud.py --mode full --work-root "$(mktemp -d)" --jobs 2
 ```
 
@@ -33,16 +34,17 @@ The Apple adapter pass replays the iOS activation, command and queue paths with 
 
 ### Preparing the iOS model fixtures
 
-The [launcher](../../apps/ios/Composition/Tests/run-app-model-checks.sh) stages one entry point at a time. From the root of a frozen checkout, check the standard model or select one Home profile case.
+The [launcher](../../apps/ios/Composition/Tests/run-app-model-checks.sh) stages one entry point at a time. From a frozen checkout, prepare the standard model, one Home profile case or one [saved playlist case](../../apps/ios/Composition/Tests/DownloadedPlaylistModelChecks.swift.fixture).
 
 ```sh
 driver=apps/ios/Composition/Tests/run-app-model-checks.sh
 "$driver" --dependency-snapshot packages --native-snapshot apps/ios --prepare-only
 "$driver" --dependency-snapshot packages --native-snapshot apps/ios --prepare-only --home-case pageRetry
+"$driver" --dependency-snapshot packages --native-snapshot apps/ios --prepare-only --downloaded-playlist-case publication
 python3 -B tests/verify-ios-model-driver.py
 ```
 
-Preparation records eleven Swift inputs and six local package dependencies per entry. It does not compile or run the app. The Linux verifier parses both sets and rejects missing checks, mismatched Home cases and unintended execution flags. On a qualified Apple cloud host, omitting `--prepare-only` defaults to a compile. Execution requires `--run --simulator "$simulator_uuid"` with the assigned simulator already running. Only an explicit `--pause-media-fixture` with the standard model enables the two temporary silent-item checks. Keep its private build and execution logs outside Git.
+Preparation records eleven Swift inputs and six local package dependencies per entry. It does not compile or run the app. The Linux verifier parses all three sets and checks 21 Home cases and ten saved playlist cases. It rejects missing inputs, case mismatches, false success messages and unintended execution flags. Only the temporary playlist model copy receives the [artwork hook](../../apps/ios/Composition/Tests/DownloadedPlaylistArtworkHook.swift.fixture). Its runtime guard allows `transactionCancellation` only. On a qualified Apple cloud host, omitting `--prepare-only` defaults to a compile. Execution requires `--run --simulator "$simulator_uuid"` with the assigned simulator already running. Only an explicit `--pause-media-fixture` with the standard model enables the two temporary silent-item checks. Keep its private build and execution logs outside Git.
 
 ## Native gates
 

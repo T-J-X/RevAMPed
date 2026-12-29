@@ -264,7 +264,87 @@ internal static class PlaybackSelectionChecks
                         undo.Restore(active)?.Entries.SequenceEqual(original.Queue.Entries) == true);
             });
 
+        // The outgoing recording also appears in the next slot. Only the
+        // occurrence ID can distinguish an ended item from its successor.
+        foreach (string change in new[] { "damaged-later", "stale", "save-failed", "valid", "cancel", "pause",
+            "unpin", "edit", "jump", "retire", "different-listener", "append" })
+            await test("play.selection.natural-end-" + change, async () =>
+            {
+                var contents = bytes.ToArray();
+                if (change == "damaged-later") contents[^1] ^= 1;
+                await File.WriteAllBytesAsync(vault.PathFor(b), contents);
+                var select = new PlaybackSelection();
+                var batch = Capture();
+                using var life = new CancellationTokenSource();
+                var queue = original.Queue;
+                int checks = 0, starts = 0;
+                bool Current()
+                {
+                    if (++checks != 1) return change is not ("stale" or "different-listener");
+                    Require(select.DeferEnd(queue.CurrentID, life.Token) == (change != "append"));
+                    Require(!select.TakeEnd(queue.CurrentID, life.Token));
+                    if (change == "cancel") Require(select.TryCancel(select.PendingRequest));
+                    if (change == "pause") select.Cancel();
+                    if (change == "retire") life.Cancel();
+                    if (change == "unpin") select.SavedChanged(original.Unpin(set.Id), ready);
+                    if (change == "edit") queue = queue.Enqueue([b.Id], Placement.Next);
+                    if (change == "jump") queue = queue.Advance(1)!;
+                    if (change is "edit" or "jump") select.QueueChanged(queue.CurrentID);
+                    return true;
+                }
+                bool Start(Stream input, CancellationTokenSource owner)
+                {
+                    if (change == "save-failed") return false;
+                    ++starts;
+                    input.Dispose();
+                    owner.Dispose();
+                    return true;
+                }
+                var reason = change == "append"
+                    ? await select.TryAppend(batch, vault, life.Token, Current, () => { }).WaitAsync(wait)
+                    : await select.TryStart(a, true, false, vault, null, life.Token, Current, Start, batch).WaitAsync(wait);
+                Require(!select.Pending && checks > 0 && starts == (change == "valid" ? 1 : 0));
+                Require((reason != null) == (change == "damaged-later"));
+                var listener = change == "different-listener" ? default : life.Token;
+                bool advance = select.TakeEnd(queue.CurrentID, listener);
+                Require(advance == (change is "damaged-later" or "stale" or "save-failed" or "unpin" or "edit"));
+                if (advance) Require(queue.Advance(1, completed: true)?.CurrentID == queue.Entries[1].Id);
+                Require(!select.TakeEnd(original.Queue.CurrentID, life.Token));
+            });
+
         await File.WriteAllBytesAsync(vault.PathFor(b), bytes);
+        foreach (string change in new[] { "source-removed", "source-unliked", "unrelated", "cancelled" })
+            await test("play.mix.pending-" + change, async () =>
+            {
+                var day = new DateOnly(2026, 12, 26);
+                var seed = a with { Genre = "Ambient" };
+                var pick = b with { Genre = "Ambient" };
+                var active = (device with { Tracks = [seed, pick] }).Pin("Source", [a.Id])
+                    .Pin("Selection", [b.Id]).Favourite(a.Id);
+                var records = active.Tracks.ToDictionary(t => t.Id);
+                var mix = new MixBatch(active, null, ready, day, new Dictionary<string, ListeningEvidence>(),
+                    new(Song: change == "source-unliked" ? null : seed, SavedOnly: true), default);
+                Require(mix.CanUse(active, null, ready, day, [pick], true));
+                var batch = QueueSelection.Capture(active, records, ready, [pick.Id],
+                    new(MusicArea.Library, SavedOnly: true), mix: mix)!;
+                var select = new PlaybackSelection();
+                int visits = 0, commits = 0;
+                bool Current()
+                {
+                    if (++visits == 2)
+                    {
+                        if (change == "source-removed") active = active.Unpin(active.Saved[1].Id);
+                        if (change == "source-unliked") active = active.Favourite(a.Id);
+                        if (change == "unrelated") active = active.Pin("Extra", [b.Id]);
+                        if (change == "cancelled") select.Cancel();
+                        select.SavedChanged(active, ready);
+                    }
+                    return batch.Current(active, records, ready, null, day);
+                }
+                var refusal = await select.TryAppend(batch, vault, default, Current, () => ++commits).WaitAsync(wait);
+                Require(refusal == null && visits == 2 && !select.Pending && commits == (change == "unrelated" ? 1 : 0));
+            });
+
         await test("play.batch.cancel-first-add-and-ignore-stale-click", async () =>
         {
             var empty = original with { Queue = new ListeningQueue() };

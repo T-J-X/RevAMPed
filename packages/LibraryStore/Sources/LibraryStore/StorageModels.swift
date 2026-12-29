@@ -99,13 +99,21 @@ public enum DownloadPlaylistOrigin: Codable, Hashable, Sendable {
     case plex(MediaID)
     case localPlaylist(account: String, id: UUID)
 
+    func matches(_ other: Self) -> Bool {
+        switch (self, other) {
+        case let (.plex(lhs), .plex(rhs)): lhs.hasSameSource(as: rhs)
+        case let (.localPlaylist(a, x), .localPlaylist(b, y)): a.utf8.elementsEqual(b.utf8) && x == y
+        default: false
+        }
+    }
+
     func validate(account: String, tracks: [Track]) throws {
         switch self {
         case .plex(let id):
-            guard id.account == account, !id.server.isEmpty, !id.library.isEmpty, !id.key.isEmpty,
-                  tracks.allSatisfy({ $0.id.server == id.server }) else { throw LibraryStoreError.invalidScope }
+            guard id.account.utf8.elementsEqual(account.utf8), !id.server.isEmpty, !id.library.isEmpty, !id.key.isEmpty,
+                  tracks.allSatisfy({ $0.id.server.utf8.elementsEqual(id.server.utf8) }) else { throw LibraryStoreError.invalidScope }
         case .localPlaylist(let sourceAccount, _):
-            guard sourceAccount == account else { throw LibraryStoreError.invalidScope }
+            guard sourceAccount.utf8.elementsEqual(account.utf8) else { throw LibraryStoreError.invalidScope }
         }
     }
 }
@@ -165,7 +173,7 @@ public struct DownloadCollection: Codable, Sendable, Identifiable {
             return
         }
         guard !id.isEmpty, !account.isEmpty, tracks.allSatisfy({
-            $0.id.account == account && !$0.id.server.isEmpty && !$0.id.library.isEmpty && !$0.id.key.isEmpty
+            $0.id.account.utf8.elementsEqual(account.utf8) && !$0.id.server.isEmpty && !$0.id.library.isEmpty && !$0.id.key.isEmpty
         }) else {
             throw LibraryStoreError.invalidScope
         }
@@ -178,11 +186,23 @@ public struct DownloadCollection: Codable, Sendable, Identifiable {
         try playlistOrigin?.validate(account: account, tracks: tracks)
     }
 
+    func hasSameTracks(as other: DownloadCollection) -> Bool {
+        tracks.count == other.tracks.count && zip(tracks, other.tracks).allSatisfy { $0.matchesDisplayedTrack($1) }
+    }
+
+    func hasSameOrigin(as other: DownloadCollection) -> Bool {
+        switch (playlistOrigin, other.playlistOrigin) {
+        case (nil, nil): true
+        case let (lhs?, rhs?): lhs.matches(rhs)
+        default: false
+        }
+    }
+
     /// Called only by startup/admission, whose atomic writer persists any newly issued IDs.
     func normalizedPlaylistMetadata(preserving previous: DownloadCollection? = nil) throws -> DownloadCollection {
         try validatePlaylistMetadata()
         guard kind == .playlist, playlistOccurrenceIDs == nil else { return self }
-        let unchanged = previous?.kind == .playlist && previous?.tracks == tracks
+        let unchanged = previous?.kind == .playlist && previous?.hasSameTracks(as: self) == true
         let ids = unchanged ? previous?.playlistOccurrenceIDs : nil
         return DownloadCollection(id: id, account: account, title: title, kind: kind, tracks: tracks,
             savedAt: savedAt, playlistOccurrenceIDs: ids ?? tracks.map { _ in UUID() },
@@ -219,11 +239,12 @@ public struct DownloadedPlaylistSnapshot: Sendable, Identifiable {
     /// Equality for a displayed playback choice. An identical reread stays usable.
     /// Occurrences carry the saved order, exact tracks and stable occurrence IDs.
     public func hasSamePlaybackSelection(as other: DownloadedPlaylistSnapshot) -> Bool {
-        id == other.id && collection.account == other.collection.account &&
+        id.utf8.elementsEqual(other.id.utf8) && collection.account.utf8.elementsEqual(other.collection.account.utf8) &&
             collection.kind == other.collection.kind && collection.title == other.collection.title &&
-            collection.savedAt == other.collection.savedAt && collection.playlistOrigin == other.collection.playlistOrigin &&
-            occurrences == other.occurrences && availableOccurrenceIDs == other.availableOccurrenceIDs &&
-            availableArtifacts == other.availableArtifacts
+            collection.savedAt == other.collection.savedAt && collection.hasSameOrigin(as: other.collection) &&
+            occurrences.count == other.occurrences.count && zip(occurrences, other.occurrences).allSatisfy {
+                $0.id == $1.id && $0.track.matchesDisplayedTrack($1.track)
+            } && availableOccurrenceIDs == other.availableOccurrenceIDs && availableArtifacts == other.availableArtifacts
     }
 
     /// Bind an ordered selection to its displayed originals for this player
@@ -285,13 +306,39 @@ struct CatalogSnapshot: Codable, Sendable {
     let tracks: [Track]
 }
 
+extension DownloadCollection {
+    /// A fixed playlist keeps the same editions it could offer for offline play.
+    /// Album and artist collections still follow the recording across replacements.
+    func protects(_ selected: Track, bytes: Int64?, candidates: [Track]? = nil) -> Bool {
+        guard account == selected.id.account else { return false }
+        return (candidates ?? tracks).contains {
+            $0.id.hasSameSource(as: selected.id) && (kind != .playlist || $0.matchesRetainedOriginal(selected, bytes: bytes))
+        }
+    }
+}
+
+extension MediaPart {
+    /// Provider identifiers are opaque even when two spellings compare equal as Swift text.
+    func matchesOriginalPart(_ other: MediaPart) -> Bool {
+        guard self == other, id.utf8.elementsEqual(other.id.utf8),
+              path.utf8.elementsEqual(other.path.utf8) else { return false }
+        return sameOriginalVersion(as: other)
+    }
+
+    func sameOriginalVersion(as other: MediaPart) -> Bool {
+        switch (mediaVersionID, other.mediaVersionID) {
+        case (nil, nil): true
+        case let (lhs?, rhs?): lhs.utf8.elementsEqual(rhs.utf8)
+        default: false
+        }
+    }
+}
+
 extension Track {
     /// A retained copy must lead with the actual selection even when two
     /// editions use the same part and byte count. Never reorder the catalogue.
     func selectingOriginal(_ part: MediaPart) -> Track? {
-        guard let index = parts.firstIndex(where: {
-            $0 == part && $0.id.utf8.elementsEqual(part.id.utf8) && $0.path.utf8.elementsEqual(part.path.utf8)
-        }) else { return nil }
+        guard let index = parts.firstIndex(where: { $0.matchesOriginalPart(part) }) else { return nil }
         guard index > 0 else { return self }
         var selected = self
         let first = selected.parts.remove(at: index)

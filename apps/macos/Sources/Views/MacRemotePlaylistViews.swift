@@ -178,10 +178,18 @@ struct MacRemotePlaylistDetail: View {
                 }
                 if model.canRequestOfflineOriginals, case .playlist(let key) = scope.target,
                    let downloadedContext = model.captureDownloadedPlaylistContext(),
+                   let publication = presentation?.savePublication, presentation?.commandState == nil,
                    let playlist = model.playlists.first(where: {
                        $0.id.key == key && $0.id.account == scope.account && $0.id.server == scope.server
                    }) {
-                    MacDownloadedPlaylistCaptureButton(model: model, playlist: playlist, context: downloadedContext)
+                    if readOnlyPlaylist != nil, let read = model.playlistReadIDs[playlist.id] {
+                        MacDownloadedPlaylistCaptureButton(model: model, playlist: playlist,
+                            review: .readOnly(read, context: context, publication: publication), context: downloadedContext)
+                    } else if presentation?.readState == .current, let displayedRevision {
+                        MacDownloadedPlaylistCaptureButton(model: model, playlist: playlist,
+                            review: .editor(context, revision: displayedRevision, publication: publication),
+                            context: downloadedContext)
+                    }
                 }
             }
         }

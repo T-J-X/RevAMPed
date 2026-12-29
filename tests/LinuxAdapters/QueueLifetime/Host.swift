@@ -2,6 +2,7 @@
 // these markers. The native controller, view state, and output are *not*
 // simulated audio devices. Any attempt to access Plex fails the run.
 import Foundation
+import Observation
 @testable import PlexKit
 import RevAMPedDomain
 import Synchronization
@@ -54,10 +55,18 @@ final class HarnessController {
   func notify() {}
   func reconcileSleepTimer(replacing: Bool) {}
   func publishQueue() -> Bool { true }
+  var afterLoad: (() -> Void)?
+  var holdLoad: AppModel.LeaseGate?
+  var loadWasCancelled = false
   func loadCurrent(autoplay: Bool, position: Double = 0) async {
     playhead.elapsed = position
     isPlaying = autoplay && currentEntryID != nil
     wantsPlayback = isPlaying
+    afterLoad?()
+    if let holdLoad {
+      await holdLoad.wait()
+      loadWasCancelled = Task.isCancelled
+    }
   }
   func resume() {
     starts += 1
@@ -111,7 +120,7 @@ final class NeverNetwork {
     -> TrackPage
   {
     pageStarts.append(start)
-    noticesAtPage = IntegrationBridge.shared.notices
+    noticesAtPage = LibraryPublications.shared.notices
     let result = TrackPage(items: songs, total: total, nextOffset: next)
     if hold == .songs { await suspend?() }
     if fault == .offline { throw MusicError.serverUnavailable }
@@ -127,20 +136,47 @@ final class NeverNetwork {
     if fault == .playlists { throw PlexError.incompatibleResponse }
     return lists
   }
+  var requestedLists: [MediaID] = []
+  var members: [PlaylistEntry] = []
+  var readMembers: (@MainActor () async throws -> Void)?
+  func playlistEntries(playlist: MusicPlaylist) async throws -> [PlaylistEntry] {
+    requestedLists.append(playlist.id)
+    try await readMembers?()
+    return members
+  }
+  var canRequestOfflineOriginals = false
+  var artworkSelections: [MediaID] = []
+  var prepareArtwork: (@MainActor () async throws -> Void)?
+  func artworkRequest(track: Track) async throws -> AuthorizedRequest? {
+    artworkSelections.append(track.id)
+    try await prepareArtwork?()
+    return nil
+  }
   var attempts = 0
+  // Only an explicitly armed stream fixture may deliver a simulated error.
+  // Keep unexpected media requests in the original zero-tolerance count.
+  var simulatePlayback: (@MainActor () async throws -> AuthorizedRequest)?
+  var simulatedPlaybackRequests = 0
   func mediaRequest(track: Track, download: Bool) async throws -> AuthorizedRequest {
+    if !download, track.id.key == "stream", let simulatePlayback {
+      simulatedPlaybackRequests += 1
+      return try await simulatePlayback()
+    }
     attempts += 1
     throw CancellationError()
   }
 }
 @MainActor
-final class IntegrationBridge {
-  static let shared = IntegrationBridge()
-  var notices = 0
+final class LibraryPublications {
+  static let shared = LibraryPublications()
+  private(set) var notices = 0
   var onChange: (@MainActor () -> Void)?
-  func notifyLibraryChanged() {
-    notices += 1
-    onChange?()
+  private init() {
+    _ = IntegrationBridge.shared.observeLibrary { [weak self] in
+      guard let self else { return }
+      self.notices += 1
+      self.onChange?()
+    }
   }
 }
 
@@ -149,6 +185,8 @@ final class AppModel {
   struct DeviceScope {
     var librarySessionID = UUID()
     var libraryID: DeviceLibraryID?
+    var isLoading = false
+    var playlists: [DevicePlaylist] = []
   }
   @MainActor final class LibraryScope {
     var accountSessionID = UUID()
@@ -175,7 +213,6 @@ final class AppModel {
   var deviceCollection = DeviceScope()
   var collection = LibraryScope()
   var storageWork: Task<Void, Never>?
-  func retireDownloadLifetime(hidePresentation: Bool) {}
   var isDesignStudy = false
   @MainActor final class LeaseGate {
     var pending: CheckedContinuation<Void, Never>?
@@ -286,17 +323,38 @@ final class AppModel {
   var downloadsReadID = UUID()
   var downloadedPlaylistsReadID = UUID()
   var downloadGeneration = UUID()
+  var transferSummary: String?
+  private var activeDownloadID: UUID?
+  private var storedDownloadOperation: DownloadOperationSnapshot?
+  private var cancellationRequestedDownloadID: UUID?
+  private var downloadCancellation: MusicIntentCancellation?
+  private var downloadTask: Task<OfflineTrack, any Error>?
+  private var downloadLifetimeTask: Task<Void, Never>?
+  private var pendingPlaylistDrafts: [MediaID: DownloadedPlaylistDraft] = [:]
+  private var retiredPlaylists: Set<RetiredPlaylist> = []
+  // No external provider or artwork bytes are available in this host.
+  private let originalAcquisition: OriginalAcquisition = { _, _, _, _, _, _ in throw MusicError.unsupportedMedia }
+  struct NoArtwork {
+    func retainArtwork(for track: Track, request: AuthorizedRequest?, pixelSize: Int) async -> Bool { false }
+  }
+  private let artwork: NoArtwork? = nil
   var downloadedBytes: Int64 = 0
   var storedFavouritesContext: FavouritesContext?
   private var pendingQueueWrites:
     [QueueSaveDestination: (operation: UUID, snapshot: QueueSnapshot)] = [:]
   private var personalQueue: PersonalQueue?
   let personalPlaylists = PersonalPlaylists()
+  // Replay the validation part of the state observer on a real queue revision.
+  func observeQueueChange() {
+    // INSERT queueObservation
+  }
   func observePendingPlayback() {}
+  // INSERT phoneTransport
   func prepareAudioSession() -> Bool {
     prepareHook?()
     return allowAudio
   }
+  // INSERT dashboard
   // INSERT homeLock
   var profileTask: Task<Void, Never>?
   var homeRequestID = UUID()
@@ -393,10 +451,70 @@ extension AppModel {
 
   // INSERT controls
 }
+@MainActor final class PlaylistReadFixture {
+  let model: AppModel
+  let playlist: MusicPlaylist
+  var retry = UUID()
+  private var response: (request: Request, read: AppModel.PlaylistRead)?
+  init(_ model: AppModel, _ playlist: MusicPlaylist) { self.model = model; self.playlist = playlist }
+  var entries: [PlaylistEntry]? {
+    guard let response, case .loaded(let page) = response.read else { return nil }
+    return page.entries
+  }
+  // INSERT detailTask
+}
+@MainActor struct PlaylistDetailFixture {
+  let model: AppModel
+  let page: AppModel.PlaylistPage
+  var entries: [PlaylistEntry] { page.entries }
+  static func read(_ model: AppModel, _ playlist: MusicPlaylist) async -> (state: String, controls: Self?) {
+    switch await model.loadPlaylist(playlist) {
+    case .loaded(let page): ("loaded", Self(model: model, page: page))
+    case .changed: ("changed", nil)
+    case .failed: ("failed", nil)
+    }
+  }
+  // INSERT detailControls
+}
 @MainActor struct SavedPlaylistRetryFixture {
   let model: AppModel
   let read: AppModel.DownloadedPlaylistsPresentation
   // INSERT savedRetry
+}
+@MainActor struct SavedSongFixture {
+  let model: AppModel
+  let track: Track
+  let context: UUID
+  let playbackPolicy: QueueEntryPlaybackPolicy = .downloadedOnly
+  // INSERT songControl
+}
+
+// An opt-in hold at the Store boundary, inherited by the tapped action only.
+// Releasing it never throws or cancels. The real Store must see cancellation
+// on the caller's task and report it itself.
+@MainActor final class SavedReadHold {
+  enum Route { case song, playlist }
+  @TaskLocal static var current: SavedReadHold?
+  let gate = AppModel.LeaseGate()
+  private(set) var route: Route?
+  private(set) var taskCancelled = false
+  private(set) var storeCancelled = false
+  private(set) var verified = false
+
+  static func run<Value: Sendable>(_ route: Route, _ read: @MainActor () async throws -> Value) async throws -> Value {
+    guard let hold = current else { return try await read() }
+    hold.route = route
+    await hold.gate.wait()
+    hold.taskCancelled = Task.isCancelled
+    do {
+      let result = try await read()
+      hold.verified = true
+      return result
+    } catch MusicError.cancelled {
+      hold.storeCancelled = true
+      throw MusicError.cancelled
+    }
+  }
 }
 @MainActor struct SavedPlaylistFixture {
   let model: AppModel

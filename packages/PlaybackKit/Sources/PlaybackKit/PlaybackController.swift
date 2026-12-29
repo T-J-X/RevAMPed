@@ -305,7 +305,14 @@ public final class PlaybackController {
         guard currentTrack != nil else { return }
         // Terminal/sleep EOF may keep the attached item. An explicit replay rearms
         // completion and starts at zero rather than trying to play an ended item.
-        if phase == .ended || consumedCompletionCycle == completionCycle { seek(to: 0) }
+        let replayFromStart = phase == .ended || consumedCompletionCycle == completionCycle
+        if let item = player.currentItem, phase == .failed || item.status == .failed {
+            // Invalidate both failure observers before scheduling this retry.
+            // A delayed notification for the old item must not cancel Play.
+            let detached = stopTransport()
+            guard receiverStateIsUnchanged(detached), !receiverProducer.blocksLocalPlayback else { return }
+        }
+        if replayFromStart { seek(to: 0) }
         transitionCoordinator.permitNewAttempt()
         wantsPlayback = true
         // A paused edit or an interruption can leave the current source
@@ -347,6 +354,17 @@ public final class PlaybackController {
         guard !receiverProducer.blocksLocalPlayback, time.isFinite, currentTrack != nil else { return }
         let clamped = max(0, min(time, playhead.duration > 0 ? playhead.duration : time))
         guard let target = Self.seekTarget(clamped) else { return }
+        #if os(macOS)
+        if !macOutputRouteAvailable {
+            // The paused item still belongs to the lost route. Its completion
+            // cannot authorize playback on the next one. Retire it now and
+            // let explicit Play resolve the selected occurrence at this time.
+            let detached = stopTransport()
+            guard receiverStateIsUnchanged(detached) else { return }
+            pauseWithoutOutput(at: clamped)
+            return
+        }
+        #endif
         listeningObserver?(.interrupted)
         let completion: (@MainActor @Sendable (Bool) async -> Void)?
         if player.currentItem != nil, phase != .failed {
@@ -375,6 +393,19 @@ public final class PlaybackController {
         guard let ticks = PlaybackPositionClock.ticks(seconds) else { return nil }
         return CMTime(value: ticks, timescale: PlaybackPositionClock.scale)
     }
+    #if os(macOS)
+    /// Publish the requested position only after the previous item is detached.
+    /// The public snapshot and the next Play both read this playhead.
+    private func pauseWithoutOutput(at position: Double) {
+        let empty = model.current == nil
+        model.setPosition(empty ? 0 : position)
+        playhead.elapsed = model.snapshot.position
+        phase = empty ? .idle : .paused
+        sourceDescription = empty ? "No audio selected" : "No audio delivered"
+        error = empty ? nil : "Your chosen output is unavailable. Reconnect it or choose another output, then play."
+        notify()
+    }
+    #endif
     /// Stops audio but keeps the queue and its recoverable position.
     public func stop() {
         // Detaching erases the completion cycle. Preserve the intended replay
@@ -597,9 +628,10 @@ public final class PlaybackController {
         guard receiverStateIsUnchanged(detached) else { return }
         #if os(macOS)
         guard macOutputRouteAvailable else {
-            phase = currentTrack == nil ? .idle : .paused
-            error = "Your chosen output is unavailable. Reconnect it or choose another output, then play."
-            notify(); return
+            // Selection starts at zero. Undo can restore a saved position.
+            playhead.duration = PlaybackPositionClock.secondsOrZero(model.current?.track.duration)
+            pauseWithoutOutput(at: position)
+            return
         }
         let expectedOutputGeneration = macOutputRouteGeneration
         #endif
@@ -882,6 +914,9 @@ public final class PlaybackController {
         guard !Task.isCancelled, phase != .failed, matchesCurrent(ticket),
               consumedCompletionCycle != ticket.cycle,
               let entry = model.current, entry.id == ticket.occurrence else { return }
+        // A failure can reach the item before its status callback runs on the
+        // main actor. It cannot finish this occurrence or consume its timer.
+        guard player.currentItem?.status != .failed else { return }
         if pendingSeekCycle == ticket.cycle { pendingEndCompletion = ticket; return }
         guard !ticket.requiresSeekEndProof || provesCurrentSeekEnd(ticket) else { return }
         consumedCompletionCycle = ticket.cycle
@@ -916,6 +951,8 @@ public final class PlaybackController {
         guard !receiverProducer.blocksLocalPlayback, let item = player.currentItem else { return }
         // A periodic callback can already be queued when an item or seek changes.
         // Consult the live item before attributing any of its movement.
+        // Keep the recovery position intact while a failure callback waits.
+        guard item.status != .failed else { return }
         let position = item.currentTime().seconds
         if let listeningObserver {
             if wantsPlayback, phase != .failed, phase != .preparing, phase != .ended,

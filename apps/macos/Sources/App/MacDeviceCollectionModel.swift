@@ -15,6 +15,9 @@ final class MacDeviceCollectionModel {
     private(set) var lastEditedPlaylistID: DevicePlaylistID?
     private(set) var isLoading = false
     private(set) var isWorking = false
+    /// Creating a different list must not silence a pending Play. Only
+    /// edits and undo can invalidate an already displayed playlist.
+    private(set) var editingPlaylistID: DevicePlaylistID?
     private(set) var error: String?
 
     struct StoredState: Sendable {
@@ -72,6 +75,7 @@ final class MacDeviceCollectionModel {
         isReady = false
         isCatalogValid = false
         isLoading = false
+        editingPlaylistID = nil
         isWorking = false
         error = nil
     }
@@ -180,7 +184,7 @@ final class MacDeviceCollectionModel {
 
     func undo(_ id: DevicePlaylistID, expectedSessionID: UUID? = nil) async -> Bool {
         guard accepts(expectedSessionID), id.libraryID == libraryID, undoablePlaylistIDs.contains(id) else { return false }
-        return await mutate(expectedSessionID: expectedSessionID) { store, library in
+        return await mutate(expectedSessionID: expectedSessionID, editing: id) { store, library in
             MutationOutcome(playlist: try store.undoDevicePlaylistEdit(id, in: library), id: id)
         } != nil
     }
@@ -215,12 +219,12 @@ final class MacDeviceCollectionModel {
 
     private func edit(_ id: DevicePlaylistID, intent: DevicePlaylistIntent, expectedSessionID: UUID?) async -> Bool {
         guard accepts(expectedSessionID), id.libraryID == libraryID else { return false }
-        return await mutate(expectedSessionID: expectedSessionID) { store, library in
+        return await mutate(expectedSessionID: expectedSessionID, editing: id) { store, library in
             MutationOutcome(playlist: try store.editDevicePlaylist(id, in: library, intent: intent), id: id)
         } != nil
     }
 
-    private func mutate(expectedSessionID: UUID?,
+    private func mutate(expectedSessionID: UUID?, editing target: DevicePlaylistID? = nil,
                         operation: @escaping @Sendable (isolated LibraryStore, DeviceLibraryID) throws -> MutationOutcome) async -> MutationOutcome? {
         guard accepts(expectedSessionID), let library = libraryID, let store else { return nil }
         guard canEdit else {
@@ -233,6 +237,7 @@ final class MacDeviceCollectionModel {
         publicationID = UUID()
         readID = UUID()
         isLoading = false
+        editingPlaylistID = target
         isWorking = true
         error = nil
         do {
@@ -246,6 +251,7 @@ final class MacDeviceCollectionModel {
             lastEditedPlaylistID = committed.outcome.id
             operationID = nil
             publicationID = UUID()
+            editingPlaylistID = nil
             isWorking = false
             error = nil
             return committed.outcome
@@ -253,6 +259,7 @@ final class MacDeviceCollectionModel {
             guard matches(library: library, session: session), operationID == mutation else { return nil }
             operationID = nil
             publicationID = UUID()
+            editingPlaylistID = nil
             isWorking = false
             self.error = Self.safeMessage(error)
             return nil

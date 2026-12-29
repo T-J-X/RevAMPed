@@ -164,13 +164,17 @@ struct MacDevicePlaylistDetail: View {
         VStack(alignment: .leading, spacing: 16) {
             if let context, context.matches(model), playlistID.libraryID == context.library {
                 if let snapshot {
+                    let status = MacDevicePlaylistAdmission.state(of: snapshot.playlist, session: context.session,
+                                                                  in: model.deviceCollection)
+                    let current = status == .ready
                     MacDevicePlaylistDetailHeading(model: model, playlist: snapshot.playlist,
                                                    covers: MacDevicePlaylistCardValue.covers(from: snapshot.entries.lazy.map(\.record)),
-                                                   canPlay: !rows.isEmpty && rows.allSatisfy { model.canPlay($0.record.track) && $0.record.isPlayable },
+                                                   playlistState: status,
+                                                   canPlay: current && !rows.isEmpty && rows.allSatisfy { model.canPlay($0.record.track) && $0.record.isPlayable },
                                                    canEdit: model.deviceCollection.canEdit && operationID == nil,
                                                    canUndo: model.deviceCollection.undoablePlaylistIDs.contains(playlistID),
                                                    canReload: !model.deviceCollection.isLoading && !model.deviceCollection.isWorking && operationID == nil,
-                                                   play: { play(rows) }, add: { showsMusic = true },
+                                                   play: { submit(snapshot, ids: nil, enqueue: false) }, add: { showsMusic = true },
                                                    rename: { sheet = .init(context: context, purpose: .rename(playlistID, snapshot.playlist.title)) },
                                                    undo: { mutate { await model.deviceCollection.undo(playlistID, expectedSessionID: $0.session) } },
                                                    export: export, reload: reloadLibrary, delete: { confirmsDelete = true })
@@ -185,11 +189,11 @@ struct MacDevicePlaylistDetail: View {
                         .textFieldStyle(.roundedBorder)
                         .accessibilityIdentifier("device-playlist-detail-search")
                     MacDevicePlaylistTable(model: model, rows: visibleRows, selection: tableSelection,
-                                           selectedIDs: selection,
+                                           selectedIDs: selection, playlistIsCurrent: current,
                                            canEdit: model.deviceCollection.canEdit && operationID == nil,
                                            canReorder: query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                                           play: playSelection,
-                                           enqueue: enqueueSelection,
+                                           play: { submit(snapshot, ids: $0, enqueue: false) },
+                                           enqueue: { submit(snapshot, ids: $0, enqueue: true) },
                                            moveFront: { move($0, after: nil) },
                                            moveEnd: { ids in move(ids, after: rows.last { !ids.contains($0.id) }?.id) },
                                            remove: remove)
@@ -336,29 +340,25 @@ struct MacDevicePlaylistDetail: View {
         if later, let last = rows.lastIndex(where: { selection.contains($0.id) }) { move(selection, after: rows[last + 1].id) }
         else if let first = rows.firstIndex(where: { selection.contains($0.id) }) { move(selection, after: first > 1 ? rows[first - 2].id : nil) }
     }
-    private func play(_ selected: [MacDevicePlaylistRowValue]) {
-        guard context?.matches(model) == true, !selected.isEmpty, selected.allSatisfy({ $0.record.isPlayable && model.canPlay($0.record.track) }) else {
-            errorMessage = String(localized: "Every chosen song must be available on this Mac. Nothing was dropped from your selection."); return
+    private func submit(_ snapshot: DevicePlaylistSnapshot, ids: Set<UUID>?, enqueue: Bool) {
+        guard let context, context.matches(model), snapshot.playlist.id == playlistID,
+              let target = MacDevicePlaylistAdmission(snapshot, session: context.session, selecting: ids),
+              target.state(in: model.deviceCollection) != .changed else {
+            errorMessage = String(localized: "This playlist changed. Review the songs and try again. Your queue is unchanged.")
+            return
         }
-        model.play(selected.map { $0.record.track })
-    }
-    private func playSelection(_ ids: Set<UUID>) {
-        guard let selected = MacDevicePlaylistSelection.completeSelection(rows, ids: ids) else {
-            errorMessage = String(localized: "The selected songs changed before playback began. Review your selection and try again; the queue is unchanged."); return
+        guard target.state(in: model.deviceCollection) == .ready else {
+            errorMessage = String(localized: "This playlist is updating. Try again when the update finishes.")
+            return
         }
-        play(selected)
-    }
-    private func enqueue(_ selected: [MacDevicePlaylistRowValue]) {
-        guard context?.matches(model) == true, !selected.isEmpty, selected.allSatisfy({ $0.record.isPlayable && model.canPlay($0.record.track) }) else {
-            errorMessage = String(localized: "Every chosen song must be available before adding it to the queue."); return
+        let request = target.selection(presentation: context.presentation)
+        guard model.canQueue(request) else {
+            errorMessage = String(localized: "Every chosen song must be available on this Mac. Your queue is unchanged.")
+            return
         }
-        model.enqueue(selected.map { $0.record.track })
-    }
-    private func enqueueSelection(_ ids: Set<UUID>) {
-        guard let selected = MacDevicePlaylistSelection.completeSelection(rows, ids: ids) else {
-            errorMessage = String(localized: "The selected songs changed before they could be queued. Review your selection and try again; the queue is unchanged."); return
-        }
-        enqueue(selected)
+        errorMessage = nil
+        if enqueue { model.append(request) }
+        else { model.play(request) }
     }
     private func export() {
         guard let context, context.matches(model), operationID == nil, let snapshot else { return }
@@ -1042,6 +1042,7 @@ private struct MacDevicePlaylistDetailHeading: View {
     let model: MacAppModel
     let playlist: DevicePlaylist
     let covers: [LocalMusicRecord]
+    let playlistState: MacDevicePlaylistAdmission.State
     let canPlay: Bool
     let canEdit: Bool
     let canUndo: Bool
@@ -1063,7 +1064,13 @@ private struct MacDevicePlaylistDetailHeading: View {
                 Text("\(playlist.entries.count) songs · On This Mac").foregroundStyle(.secondary)
                 MacDevicePlaylistDetailActions(canPlay: canPlay, canEdit: canEdit, canUndo: canUndo,
                                              canReload: canReload, play: play, add: add, rename: rename, undo: undo, export: export, reload: reload, delete: delete)
-                if !canPlay && !playlist.entries.isEmpty {
+                if playlistState == .updating {
+                    Text("Updating playlist…")
+                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                } else if playlistState == .changed {
+                    Text("Playlist changed. Wait for the latest order or reload the playlist.")
+                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                } else if !canPlay && !playlist.entries.isEmpty {
                     Text("Make every song available to play this playlist in its complete order.")
                         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
@@ -1172,6 +1179,7 @@ private struct MacDevicePlaylistTable: View {
     let rows: [MacDevicePlaylistRowValue]
     @Binding var selection: Set<UUID>
     let selectedIDs: Set<UUID>
+    let playlistIsCurrent: Bool
     let canEdit: Bool
     let canReorder: Bool
     let play: (Set<UUID>) -> Void
@@ -1191,7 +1199,7 @@ private struct MacDevicePlaylistTable: View {
         .contextMenu(forSelectionType: UUID.self) { ids in
             if !ids.isEmpty {
                 Button("Play Selection", systemImage: "play.fill") { play(ids) }.disabled(!canPlay(ids))
-                Button("Add to Queue", systemImage: "text.line.last.and.arrowtriangle.forward") { enqueue(ids) }.disabled(!canPlay(ids))
+                Button("Add to Queue", systemImage: "text.line.last.and.arrowtriangle.forward") { enqueue(ids) }.disabled(!model.canAppendToQueue || !canPlay(ids))
                 Divider()
                 Button("Move to Front") { moveFront(ids) }.disabled(!canEdit || !canReorder)
                 Button("Move to End") { moveEnd(ids) }.disabled(!canEdit || !canReorder)
@@ -1202,7 +1210,7 @@ private struct MacDevicePlaylistTable: View {
         .accessibilityIdentifier("device-playlist-occurrence-table")
     }
     private func canPlay(_ ids: Set<UUID>) -> Bool {
-        guard let selected = MacDevicePlaylistSelection.completeSelection(rows, ids: ids) else { return false }
+        guard playlistIsCurrent, let selected = MacDevicePlaylistSelection.completeSelection(rows, ids: ids) else { return false }
         return selected.allSatisfy { $0.record.isPlayable && model.canPlay($0.record.track) }
     }
 }

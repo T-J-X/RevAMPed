@@ -460,6 +460,7 @@ try
                 "PlaybackSelection.TryStart", "PlaybackSelection.Cancel", "PlaybackAvailability.For",
                 "QueueSelection.Capture", "QueueSelection.Current", "PlaybackSelection.TryAppend", "PlaybackSelection.SavedChanged",
                 "PlaybackSelection.get_PendingRequest", "PlaybackSelection.TryCancel",
+                "PlaybackSelection.DeferEnd", "PlaybackSelection.TakeEnd", "PlaybackSelection.QueueChanged",
                 "PlaybackPosition.Begin", "PlaybackPosition.Confirm", "PlaybackPosition.Reject",
                 "PlaybackPosition.get_Target", "PlaybackPosition.get_CanPlay", "PlaybackPosition.CanFinish",
                 "PlaybackPosition.TryStart", "PlaybackPosition.ObservePlayback"]));

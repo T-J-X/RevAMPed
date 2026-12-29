@@ -197,7 +197,7 @@ public partial class MainWindow : Window
                 connected.Commit(candidate, store.Commit);
             }
             else store.Commit(candidate);
-            if (!ReferenceEquals(candidate.Queue, state.Queue)) playbackSelection.Cancel();
+            if (!ReferenceEquals(candidate.Queue, state.Queue)) playbackSelection.QueueChanged(candidate.Queue.CurrentID);
             else if (!ReferenceEquals(candidate.Saved, state.Saved)) playbackSelection.SavedChanged(candidate, verified);
             bool changed = !ReferenceEquals(candidate.Tracks, state.Tracks);
             bool curated = candidate.Favourites != state.Favourites || candidate.Ratings != state.Ratings;

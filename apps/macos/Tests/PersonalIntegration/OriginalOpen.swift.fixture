@@ -31,12 +31,22 @@ extension ReviewHost {
     var transferRetirement: Task<Void, Never>? { nil }
     var plex: ReviewHost { self }
     func mediaRequest(track: Track, download: Bool) async throws -> AuthorizedRequest {
-        Issue.record("A local open attempted provider access")
-        throw MusicError.authenticationRequired
+        guard let simulatePlayback, !download, track.id.key == "stream" else {
+            Issue.record("Unexpected provider access")
+            throw MusicError.authenticationRequired
+        }
+        simulatedPlaybackRequests += 1
+        return try await simulatePlayback()
     }
-    private func recoverLockedPlexProfile(from error: any Error, identity: PlexProfileRecoveryIdentity?) async -> Bool {
-        false
+    func homeSelectionRequired() async throws -> Bool {
+        profileLockChecks += 1
+        await Task.yield()
+        return confirmProfileLock?() == true
     }
+    // Count the actual retirement request. Stop before app and device teardown.
+    func clearActiveAccountScope() { scopeRetirements += 1 }
+    func finishOperation(_ id: UUID) { Issue.record("Playback retired a catalogue operation") }
+    // INSERT private func recoverLockedPlexProfile(
     // INSERT private struct PlexProfileRecoveryIdentity
     // INSERT private func selectedPlexRecoveryIdentity()
     // INSERT private func matchesPlexRecoveryIdentity(
@@ -169,6 +179,76 @@ extension MacPersonalJourney {
         #expect(loader.isFileClosed && loader.pendingReadCount == 0 && !loader.hasActiveByteOperations)
         #expect(await store.leases[pin.id] == 1)
         try await store.releasePlaybackLease(pin.id)
+        #expect(await store.leases.isEmpty)
+    }
+}
+
+extension MacPersonalJourney {
+    enum PlaybackReply: CaseIterable, Sendable {
+        case current, cancelled, source, visit, profile, authorization, person, device
+        case ordinary, denied, unsupported, unconfirmed, switchedDuringConfirmation
+    }
+
+    @Test(arguments: PlaybackReply.allCases)
+    func homeLockDuringPlayback(reply: PlaybackReply) async throws {
+        let app = ReviewHost(host, store)
+        app.accountID = "person"
+        let song = Track(id: .init(account: "person", server: "fixture", library: "music", key: "stream"),
+                         title: "Synthetic stream", artist: "Synthetic", album: "Fixture",
+                         parts: [.init(id: "p", path: "/library/parts/p/fixture.wav")])
+        let entry = QueueEntry(track: song, playbackPolicy: .automatic)
+        let before = app.playback.snapshot
+        let library = try await store.deviceLibrary()
+        let entered = AsyncStream<Void>.makeStream()
+        let release = AsyncStream<Void>.makeStream()
+        app.simulatePlayback = {
+            entered.continuation.finish()
+            for await _ in release.stream {}
+            switch reply {
+            case .ordinary, .denied: throw PlexError.serverAccessRejected
+            case .unsupported: throw MusicError.unsupportedMedia
+            default: throw PlexError.homeProfileSelectionRequired
+            }
+        }
+        app.confirmProfileLock = { [weak app] in
+            if reply == .switchedDuringConfirmation { app?.profileOperationID = UUID() }
+            return reply != .unconfirmed
+        }
+        let attempt = Task { @MainActor in
+            defer { entered.continuation.finish() }
+            do {
+                let unexpected = try await app.openSaved(entry)
+                try await unexpected.close()
+                return false
+            } catch is CancellationError { return reply != .denied && reply != .unsupported && reply != .unconfirmed }
+            catch PlexError.serverAccessRejected { return reply == .denied }
+            catch PlaybackSourceResolutionError.directPlayUnavailable { return reply == .unsupported }
+            catch PlexError.homeProfileSelectionRequired { return reply == .unconfirmed }
+            catch { return false }
+        }
+        for await _ in entered.stream {}
+        #expect(app.simulatedPlaybackRequests == 1 && app.canPlay(retained.track))
+        switch reply {
+        case .cancelled, .ordinary: attempt.cancel()
+        case .source: app.sourceGeneration = UUID()
+        case .visit: app.contextID = UUID()
+        case .profile: app.profileOperationID = UUID()
+        case .authorization: app.authorizationAccountID = "other-owner"
+        case .person: app.accountID = "other-listener"
+        case .device: app.deviceLibraryID = library
+        default: break
+        }
+        release.continuation.finish()
+        #expect(await attempt.value)
+        let locked = [.current, .cancelled, .source, .visit].contains(reply)
+        let checked = locked || reply == .unconfirmed || reply == .switchedDuringConfirmation
+        #expect(app.profileLockChecks == (checked ? 1 : 0))
+        #expect(app.isHomeProfileLocked == locked)
+        #expect(app.scopeRetirements == (locked ? 1 : 0))
+        #expect((app.serviceError != nil) == locked)
+        if locked { #expect(!app.canPlay(retained.track)) }
+        if [.ordinary, .denied, .unsupported, .unconfirmed].contains(reply) { #expect(app.canPlay(retained.track)) }
+        #expect(app.playback.snapshot == before && app.playbackLeaseIDs.isEmpty)
         #expect(await store.leases.isEmpty)
     }
 }

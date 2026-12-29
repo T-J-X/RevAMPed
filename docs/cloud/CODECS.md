@@ -1,12 +1,12 @@
 # Codec and transition evidence
 
-**Linux cloud, 26–28 December 2026 · C14, C24b, C36 and C77**
+**Linux cloud, 26–29 December 2026 · C14, C24b, C36, C77, C86 and C90**
 
 The [reference harness](../../scripts/verify-codecs.py) measures locally generated signals with FFmpeg and the app's [shared C renderer](../../packages/PlaybackKit/Sources/AudioDSP/AudioDSP.c). Sequential codec pairs and render checks passed. **Direct seeking and forward-only parity failed** on some reference paths. Native player qualification remains open.
 
 ## Reproduce
 
-Run from the project root with Python 3.10+, a C11 compiler, FFmpeg and ffprobe installed in the system executable path. The output directory must exist. The second command is a strict gate. On the reported environment it returns 1.
+Run from the project root with Python 3.10+, Swift 6 (`swiftc` on PATH), a C11 compiler, FFmpeg and ffprobe. The last three must be on the system executable path. The output directory must exist. The second command is a strict gate. On the reported environment it returns 1.
 
 ```sh
 receipt_dir="$(mktemp -d)"
@@ -14,7 +14,7 @@ python3 scripts/verify-codecs.py --json "$receipt_dir/revamped-codecs.json"
 python3 scripts/verify-codecs.py --require-all-paths --json "$receipt_dir/revamped-codecs-strict.json"
 ```
 
-Use a fresh output path per wave. The command replaces its named receipt atomically. The normal command returns 0 for successful baseline tests, 1 for a baseline failure and 2 for missing tools. Check the independent `directSeek` and `forwardOnly` fields even on exit 0. With `--require-all-paths`, either coverage failure also makes the command fail. A stable JSON receipt includes source and tool-report hashes, host versions, generated input and encoded hashes, measured stream facts, counts, failure categories and unresolved native checks. It omits filenames from the host filesystem, raw tool output, machine identities, user data and sample bytes.
+Use a fresh output path per wave. The command replaces its named receipt atomically. The normal command returns 0 for successful baseline tests, 1 for a baseline failure and 2 for missing tools. Check `directSeek`, `forwardOnly` and `parity.status` even on exit 0. With `--require-all-paths`, any coverage failure also makes the command fail. A stable JSON receipt includes source and tool-report hashes, host versions, generated input and encoded hashes, measured stream facts, counts, failure categories and unresolved native checks. It omits filenames from the host filesystem, raw tool output, machine identities, user data and sample bytes.
 
 The harness accepts no media inputs. Every signal is deterministic filtered numerical noise with authored zero runs and isolated impulses. Temporary files have generic extensions. FFmpeg and ffprobe can read only file and pipe protocols. The harness uses private temporary storage and opens no audio output or account. FFmpeg 7.1.5 from the Debian host is a test tool only. No app package, binary, encoder or decoder dependency was added.
 
@@ -56,15 +56,53 @@ Fifty measured impulse responses cover all ten bands at five rates. Each check c
 | Forward-only pipe | 54/57 matched the seekable raw decode. The CAF case failed to open. Both MP3 cases retained 1,072 extra end-padding frames whose count matched the seekable file's packet evidence. Streaming paths cannot assume the same trim evidence will be available. |
 | Half-file input | 29 rejected the input and 28 returned a shorter decode. A successful decoder exit with a valid prefix cannot certify a complete download. |
 
+## Exact transport comparison
+
+C90 adds a [byte comparison](../../tests/NativeCodecs/transport_parity.py) for **both** parts of every pair. Compare input-side `-ss 0.04` with the sequential decoder's raw suffix, and stdin with its complete sequential output. Check length and every interleaved s32le sample, including any decoder tail. Also hash the known presentation interval separately. A refusal, a successful empty decode and a different sample with the right length are distinct results. A high signal-to-noise ratio alone cannot establish accurate seeking.
+
+On FFmpeg 7.1.5, the original first-part tests still report 15 failed direct seeks and three failed pipes. Exact comparison caught two more direct cases. Both AAC rates passed the first signal test but changed samples. Across 114 parts, 34 input seeks differed in the presentation interval and six pipes failed. These affect 17 seek pairs and three pipe pairs. MP3 appears in both, leaving **18 distinct affected pairs**. The same bounded reader recovered all 540 windows across their 36 parts. The strict command still exits 1. Recovery requires the same verified, seekable original.
+
+C91 checks every lossy part with a fresh decode from sample zero. The entire raw output, its 40 ms suffix and the known presentation are hashed separately. Compare the full presentation with the independent sample-zero edge and the Swift whole-window read wherever available. A negative control changes the sequential and pipe hashes together and recalculates every summary. The independent origin must still disagree. The C91 checker rejected all 319 altered records and passed 24 process-exit cases. These checks detect inconsistent records. Reviewers must also verify the source and receipt digests.
+
+Run the [diagnostic controls](../../tests/NativeCodecs/transport_controls.py) against a current baseline. They regenerate synthetic bytes and verify their source and tool hashes. They accept no media input. The controls require the file protocol's seekability option and libmp3lame's reservoir option.
+
+```sh
+python3 -B tests/verify-codec-receipt.py "$receipt_dir/revamped-codecs.json"
+python3 -B tests/NativeCodecs/transport_controls.py "$receipt_dir/revamped-codecs.json" > "$receipt_dir/controls.json"
+```
+
+| Measured input | Result and implication |
+| --- | --- |
+| Native FLAC container | All 22 short parts yielded zero frames after the jump. Of 40 extra default-block encodes over five rates, all ten with two or three packets yielded zero and all 30 with four or more packets matched. The earlier 512-frame block controls also matched. This isolates an interaction with short files and packet layout. No universal packet threshold follows. |
+| MP3 and AAC | Direct seeks changed samples from the first frame. All eight output-side timestamp seeks matched the raw sequential suffix. Disabling the MP3 bit reservoir reduced the number of differing frames but left a mismatch on each part. The bytes establish a seek discrepancy without isolating the decoder's internal cause. |
+| Ogg Vorbis | The first decoded timestamp was 128 frames after stream start on all four parts. Adding that measured offset to the input timestamp matched all four suffixes. Neither one-frame neighbor matched. Output-side timestamp seeking alone retained extra frames. Derive timing per source and use sample counts for the reference. |
+| MP3 on stdin | The full prefix matched, followed by 1,072 or 540 extra frames depending on the input. With file seeking disabled the byte length and discard metadata remained available and PCM matched. Stdin lost both, while keeping the initial skip. A fixed trim would corrupt a fixture. |
+| ALAC in CAF | The seekable file decoded. Both stdin and a file advertising no seeking were refused on each part. This is a transport limitation on this build. |
+| Ogg Opus | Direct, output-side and pipe comparisons all matched on both parts. |
+
+The FFmpeg manuals explain [timestamp seeking](https://ffmpeg.org/ffmpeg.html), [file and pipe capabilities](https://ffmpeg.org/ffmpeg-protocols.html#file), [sample-count trimming](https://ffmpeg.org/ffmpeg-filters.html#atrim) and [libmp3lame options](https://ffmpeg.org/ffmpeg-codecs.html#libmp3lame). The measurements above apply to the recorded build and generated files.
+
+**Playback decision.** Qualify a direct path against sequential output for the actual codec, container and transport. For precise recovery, require a verified origin, end and occurrence, source identity and bounded reads. Discard incomplete or cancelled work. If only a forward stream with unresolved timing is available, leave precise seeking unavailable and retain the selection for explicit retry. Never infer download authority, guess padding or persist provider-managed streams.
+
 ## Sample-indexed seek on a verified original
 
 The reference command also decodes each generated part from the beginning, selecting the requested samples from the verified presentation timeline. It compares the bytes after 40 ms with the suffix of the sequential decode. This includes both lengths of each recording and preserves authored silence. The direct seek and forward-only measurements above stay separate.
 
-On FFmpeg 7.1.5, all 114 parts matched. Ten representative inputs also passed nine positions each, including the last frame, the end, a position beyond it and a repeated seek. Seven deliberate changes tested early and late starts, short and padded output, silence, a channel swap and reversed frames. The [receipt controls](../../tests/verify-codec-receipt.py) rejected 98 inconsistent reports. Strict mode still fails the 15 direct seeks and three pipes.
+On FFmpeg 7.1.5, all 114 parts matched. Ten representative inputs also passed nine positions each, including the last frame, the end, a position beyond it and a repeated seek. Seven deliberate changes tested early and late starts, short and padded output, silence, a channel swap and reversed frames. The C77 [receipt controls](../../tests/verify-codec-receipt.py) rejected 98 inconsistent reports. The C77 strict run failed 15 direct seeks and three pipes.
 
 This route requires the same authorized, seekable original, a known start and a verified end for that part. Piped MP3 can lack final padding metadata and CAF can carry its packet table after the audio. Do not guess a constant trim, cache a provider stream or restart on an unverified version. If the required original is unavailable, keep the selected occurrence and requested position for retry.
 
 The synthetic matrix is short and bounded. A full decode from the start can be expensive on long tracks. Native decoder alignment, cancellation, energy use and seek latency need measurement before enabling any such recovery for real output.
+
+## Bounded reads from the original
+
+The [C86 recovery check](../../tests/NativeCodecs/seek_recovery.py) keeps the original failures in the strict result. It tests a narrower question. Given the same verified file and an independently established presentation interval, can we read the requested frames exactly after reopening at the beginning?
+
+At C86, the original 18 failures involved 16 pairs because each MP3 pair failed twice. The harness reopened both generated parts of each affected pair. It checked the encoded size and digest before and after decoding, compared the entire presentation to the first decode and passed it to the [Swift probe](../../tests/NativeCodecs/PCMWindowProbe.swift). Each part had separate 96 KiB limits for the file and decoded samples. The probe used the [same frame reader](../../packages/PlaybackKit/Sources/PlaybackKit/PCMFrameReader.swift) as the prepared boundary meter and finite voice copy. All 480 reads matched, including backward jumps, reads across chunk boundaries, a repeated 40 ms suffix, authored silence and an empty read at the exact end. The receipt checks the ordered positions, lengths and hashes against a fingerprint made before reopening.
+
+A different FLAC block size changing the result implicates the short file and its seek path. MP3 and Vorbis need a verified decoder start and end after a jump. The pipe experiments also show what can be lost when the source cannot seek. None of these observations establishes the behavior of an Apple decoder. Keep direct and forward-only coverage open. Avoid a fixed skip, padding constant or universal pre-roll.
+
+The reader validates the entire chunk sequence and stops on cancellation. Its caller must discard partial output. The app's existing source, memory, trim and playback gates still apply. This test cannot authorize compressed playback, seek or resume through the finite voice. On Mac, compare the first and final output frame with a sequential capture for long and short sources. Measure time to first valid frame, bytes read and peak memory. Then interrupt a seek, replace the source and skip to a repeated occurrence. Confirm no late samples, stale position or unexpected playback. Repeat on iPhone, iPad and CarPlay with the active audio route recorded.
 
 ## Prior waves and next checks
 

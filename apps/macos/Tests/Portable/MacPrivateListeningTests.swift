@@ -352,6 +352,75 @@ struct MacPrivateListeningTests {
     }
 
 
+    @Test func devicePlayRechecksOccurrencesBeforeDispatchEvenWhenEveryRecordingStillMatches() async throws {
+        try await withSavedSong { store, source, _, _ in
+            let library = try await store.deviceLibrary()
+            _ = try await store.importLocalMusic([source], into: library, batchID: UUID(), policy: .init(minimumFreeBytes: 0))
+            let records = await store.localMusic(in: library)
+            let track = try #require(records.first?.track)
+            let projection = try await DeviceMusicProjection.prepare(library: library, records: records)
+            let collection = MacDeviceCollectionModel(store: store)
+            await collection.activate(library: library, projection: projection)
+            let session = collection.librarySessionID
+            let scope = MacMusicSearchScope(presentation: UUID(), revision: UUID(),
+                                            access: .device(library, session: session))
+            let playlist = try #require(await collection.create(title: "Repeat", tracks: [track, track]))
+            let snapshot = try #require(await collection.snapshot(playlist.id))
+            let ids = snapshot.entries.map(\.id)
+            try #require(ids.count == 2)
+            let first = try #require(MacDevicePlaylistAdmission(snapshot, session: session, selecting: [ids[0]]))
+            let last = try #require(MacDevicePlaylistAdmission(snapshot, session: session, selecting: [ids[1]]))
+            #expect(first != last && first.tracks == last.tracks)
+            #expect(last.occurrenceIDs == [ids[1]])
+            let selected = last.selection(presentation: scope.presentation)
+            let action = try #require(MacQueueDispatch(selected, scope: scope, ready: [], originals: [:],
+                currentPlaylist: nil, projection: projection, deviceCollection: collection))
+            #expect(action.entries.map(\.track) == [track])
+            #expect(action.accepts(scope: scope, ready: [], originals: [:], currentPlaylist: nil,
+                                   projection: projection, deviceCollection: collection))
+            #expect(!action.accepts(scope: scope, ready: [], originals: [:], currentPlaylist: nil, projection: projection))
+            let unrelated = try #require(await collection.create(title: "Other"))
+            #expect(unrelated.id != playlist.id)
+            #expect(action.accepts(scope: scope, ready: [], originals: [:], currentPlaylist: nil,
+                                   projection: projection, deviceCollection: collection))
+            try #require(await collection.remove([ids[1]], from: playlist.id))
+            #expect(collection.librarySessionID == session && projection.canPlay(track, in: library))
+            #expect(!action.accepts(scope: scope, ready: [], originals: [:], currentPlaylist: nil,
+                                    projection: projection, deviceCollection: collection))
+            #expect(!selected.accepts(scope: scope, ready: [], originals: [:], projection: projection,
+                                      deviceCollection: collection))
+            let current = try #require(await collection.snapshot(playlist.id))
+            let remaining = try #require(MacDevicePlaylistAdmission(current, session: session, selecting: [ids[0]]))
+            #expect(remaining.selection(presentation: scope.presentation).accepts(scope: scope, ready: [],
+                     originals: [:], projection: projection, deviceCollection: collection))
+        }
+    }
+
+    @Test func deviceSelectionRequiresAnExactAndCompleteMappingOfEntries() async throws {
+        try await withSavedSong { store, source, _, _ in
+            let library = try await store.deviceLibrary()
+            _ = try await store.importLocalMusic([source], into: library, batchID: UUID(), policy: .init(minimumFreeBytes: 0))
+            let record = try #require(await store.localMusic(in: library).first)
+            let list = try await store.createDevicePlaylist(title: "Two", recordings: [record.id, record.id], in: library)
+            let snapshot = try #require(await store.devicePlaylist(list.id, in: library))
+            let entries = snapshot.entries
+            try #require(entries.count == 2)
+            let session = UUID()
+            let all = try #require(MacDevicePlaylistAdmission(snapshot, session: session, selecting: nil))
+            #expect(all.tracks == [record.track, record.track] && all.occurrenceIDs == entries.map(\.id))
+            #expect(MacDevicePlaylistAdmission(snapshot, session: session, selecting: []) == nil)
+            #expect(MacDevicePlaylistAdmission(snapshot, session: session, selecting: [entries[0].id, UUID()]) == nil)
+            for invalid in [[entries[0]], [entries[0], entries[0]], [entries[1], entries[0]]] {
+                let stale = DevicePlaylistSnapshot(playlist: list, entries: invalid, canUndo: false)
+                #expect(MacDevicePlaylistAdmission(stale, session: session, selecting: [entries[0].id]) == nil)
+            }
+            var duplicate = list
+            duplicate.entries[1] = duplicate.entries[0]
+            let broken = DevicePlaylistSnapshot(playlist: duplicate, entries: [entries[0], entries[0]], canUndo: false)
+            #expect(MacDevicePlaylistAdmission(broken, session: session, selecting: nil) == nil)
+        }
+    }
+
     private actor DelayedPlaylistRead {
         private var reads = 0
         private var waiting: CheckedContinuation<Void, Never>?

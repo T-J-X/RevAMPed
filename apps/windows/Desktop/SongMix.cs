@@ -56,7 +56,7 @@ public partial class MainWindow
             return;
         }
         var ids = songs.Select(t => t.Id).ToArray();
-        if (placement is { } destination) AddToQueue(ids, destination);
+        if (placement is { } destination) AddToQueue(ids, destination, mix: batch);
         else AddDialog(ids);
     }
 

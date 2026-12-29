@@ -211,28 +211,37 @@ public actor LibraryStore {
     /// Restores the selected account's queue; the caller must keep playback paused.
     public func queue(account: String) -> QueueSnapshot { manifest.queues[Self.scopeKey([account])] ?? .init() }
 
-    /// Returns verified retained tracks, excluding corrupt or missing files.
+    /// Nonthrowing inventory is also used for retention and recovery. Cancellation
+    /// must never turn an intact original into a missing row on those paths.
     public func downloads(account: String) -> [OfflineTrack] {
+        (try? retainedTracks(account: account, verification: .complete)) ?? []
+    }
+
+    func retainedTracks(account: String, verification: OriginalVerification) throws -> [OfflineTrack] {
         guard !manifestRequiresReopen else { return [] }
-        return manifest.artifacts.compactMap { record in
-            guard record.item.track.id.account == account, !record.retentionIDs.isEmpty,
-                  (try? listedURL(record)) != nil else { return nil }
-            return record.selectedItem
-        }.sorted { $0.addedAt > $1.addedAt }
+        var tracks: [OfflineTrack] = []
+        for record in manifest.artifacts where record.item.id.account == account && !record.retentionIDs.isEmpty {
+            if let listed = try listedItem(record, verification: verification) { tracks.append(listed.item) }
+        }
+        try verification.check()
+        return tracks.sorted { $0.addedAt > $1.addedAt }
     }
 
     /// Resolves a retained file only after its byte count and SHA-256 have been verified.
     public func localURL(for id: MediaID) throws -> URL? {
         try requireCurrentManifest()
-        guard let record = manifest.artifacts.first(where: { $0.item.id == id && !$0.retentionIDs.isEmpty }) else { return nil }
-        return try verifiedURL(record)
+        try Self.checkDownloadCancellation()
+        guard let record = manifest.artifacts.first(where: { $0.item.id.hasSameSource(as: id) && !$0.retentionIDs.isEmpty }) else { return nil }
+        return try verifiedURL(record, verification: .cancellable)
     }
 
     /// Protects an artifact from removal while a decoder owns its URL. Release after playback.
     public func acquirePlaybackLease(for id: MediaID) throws -> (id: UUID, url: URL)? {
         try requireCurrentManifest()
-        guard let record = manifest.artifacts.first(where: { $0.item.id == id && !$0.retentionIDs.isEmpty }) else { return nil }
-        let url = try verifiedURL(record)
+        try Self.checkDownloadCancellation()
+        guard let record = manifest.artifacts.first(where: { $0.item.id.hasSameSource(as: id) && !$0.retentionIDs.isEmpty }) else { return nil }
+        let url = try verifiedURL(record, verification: .cancellable)
+        try Self.checkDownloadCancellation()
         leases[record.item.artifactID, default: 0] += 1
         return (record.item.artifactID, url)
     }
@@ -264,16 +273,18 @@ public actor LibraryStore {
         guard let record = try retainedOriginal(matching: track, expectedArtifactID: expectedArtifactID) else {
             throw LibraryStoreError.corruptFile
         }
-        _ = try verifiedURL(record)
+        _ = try verifiedURL(record, verification: .cancellable)
         try Self.checkDownloadCancellation()
     }
 
     /// The optional selection is transient. Restored queues still require an
     /// exact part and length, a unique retained original and full integrity.
     public func acquireOriginalPlaybackLease(matching track: Track, expectedArtifactID: UUID? = nil) throws -> OriginalPlaybackLease? {
+        try Self.checkDownloadCancellation()
         guard let record = try retainedOriginal(matching: track, expectedArtifactID: expectedArtifactID) else { return nil }
-        let url = try verifiedURL(record)
+        let url = try verifiedURL(record, verification: .cancellable)
         let content = try VerifiedOriginalContentID(sha256: record.sha256, bytes: record.item.bytes)
+        try Self.checkDownloadCancellation()
         leases[record.item.artifactID, default: 0] += 1
         return OriginalPlaybackLease(id: record.item.artifactID, url: url, content: content)
     }
@@ -287,11 +298,18 @@ public actor LibraryStore {
     /// Adds an independent reason to retain the same physical original file.
     public func retain(trackID: MediaID, retentionID: String) throws {
         try Self.checkDownloadCancellation()
-        guard !retentionID.isEmpty, let index = manifest.artifacts.lastIndex(where: { $0.item.id == trackID }) else {
+        guard !retentionID.isEmpty, let index = manifest.artifacts.lastIndex(where: { $0.item.id.hasSameSource(as: trackID) }) else {
             throw LibraryStoreError.corruptFile
         }
-        _ = try verifiedURL(manifest.artifacts[index])
-        var next = manifest; next.artifacts[index].retentionIDs.insert(retentionID)
+        let record = manifest.artifacts[index]
+        guard let item = record.selectedItem else { throw LibraryStoreError.corruptFile }
+        if record.retentionIDs.isEmpty, manifest.collections.contains(where: {
+            $0.account == trackID.account && $0.id == retentionID && $0.kind == .playlist
+        }) { throw MusicError.cancelled }
+        try checkDownloadCollection(track: item.track, bytes: item.bytes, retentionID: retentionID)
+        _ = try verifiedURL(record)
+        var next = manifest
+        next.artifacts[index].retentionIDs.insert(retentionID)
         try Self.checkDownloadCancellation()
         try commit(next)
     }
@@ -304,6 +322,10 @@ public actor LibraryStore {
               let index = manifest.artifacts.firstIndex(where: {
                   $0.selectedItem == original && !$0.retentionIDs.isEmpty
               }) else { throw LibraryStoreError.corruptFile }
+        guard let item = manifest.artifacts[index].selectedItem, item.track.matchesDisplayedTrack(original.track) else {
+            throw LibraryStoreError.corruptFile
+        }
+        try checkDownloadCollection(track: item.track, bytes: item.bytes, retentionID: retentionID)
         _ = try verifiedURL(manifest.artifacts[index])
         var next = manifest
         next.artifacts[index].retentionIDs.insert(retentionID)
@@ -322,12 +344,13 @@ public actor LibraryStore {
             throw LibraryStoreError.invalidScope
         }
         guard let index = manifest.artifacts.firstIndex(where: { $0.item.artifactID == original.artifactID }),
-              manifest.artifacts[index].selectedItem == original, original.retainedEdition != nil,
+              let selected = manifest.artifacts[index].selectedItem, selected == original,
+              selected.track.matchesDisplayedTrack(original.track), original.retainedEdition != nil,
               manifest.artifacts[index].retentionIDs.contains(retentionID) else {
             throw LibraryStoreError.corruptFile
         }
         var next = manifest
-        next.artifacts[index].retentionIDs.remove(retentionID)
+        removeOwner(retentionID, account: account, from: &next, indices: index...index)
         try Self.checkDownloadCancellation()
         try commit(next)
         retentionGenerations[Self.scopeKey([account, retentionID]), default: 0] += 1
@@ -336,14 +359,37 @@ public actor LibraryStore {
 
     /// Removes only one account's retention reason; other collections and active playback keep bytes.
     public func removeRetention(_ retentionID: String, account: String) throws {
+        try requireCurrentManifest()
         var next = manifest
-        for index in next.artifacts.indices where next.artifacts[index].item.track.id.account == account {
-            next.artifacts[index].retentionIDs.remove(retentionID)
-        }
+        let indices = next.artifacts.indices
+        removeOwner(retentionID, account: account, from: &next, indices: indices)
         next.collections.removeAll { $0.account == account && $0.id == retentionID }
         try commit(next)
         retentionGenerations[Self.scopeKey([account, retentionID]), default: 0] += 1
         try collectUnretained()
+    }
+
+    /// Older manifests could pin a replacement solely by recording ID. Reconcile
+    /// only records touched by an explicit removal. Index each remaining playlist
+    /// at most once, leaving manual and non-playlist owners alone.
+    private func removeOwner(_ owner: String, account: String, from next: inout StoreManifest,
+                             indices: some Sequence<Int>) {
+        var playlists = [String: DownloadCollection]()
+        for list in next.collections where list.account == account && list.kind == .playlist {
+            playlists[list.id] = list
+        }
+        var membership = [String: [MediaID: [Track]]]()
+        for index in indices where next.artifacts[index].item.id.account == account {
+            guard next.artifacts[index].retentionIDs.remove(owner) != nil,
+                  let item = next.artifacts[index].selectedItem else { continue }
+            for reason in next.artifacts[index].retentionIDs {
+                guard let list = playlists[reason] else { continue }
+                if membership[reason] == nil { membership[reason] = Dictionary(grouping: list.tracks, by: \.id) }
+                if !list.protects(item.track, bytes: item.bytes, candidates: membership[reason]?[item.id] ?? []) {
+                    next.artifacts[index].retentionIDs.remove(reason)
+                }
+            }
+        }
     }
 
     /// Saves collection membership and protects any existing matching originals atomically.
@@ -356,10 +402,20 @@ public actor LibraryStore {
         var next = manifest
         next.collections.removeAll { $0.id == collection.id && $0.account == collection.account }
         next.collections.append(collection)
-        let ids = Set(collection.tracks.map(\.id))
-        for index in next.artifacts.indices where next.artifacts[index].item.track.id.account == collection.account {
-            if ids.contains(next.artifacts[index].item.id) { next.artifacts[index].retentionIDs.insert(collection.id) }
-            else { next.artifacts[index].retentionIDs.remove(collection.id) }
+        let rows = Dictionary(grouping: collection.tracks, by: \.id)
+        for index in next.artifacts.indices {
+            let record = next.artifacts[index]
+            // A fixed playlist never revives a superseded copy still playing.
+            // Other collections can explicitly protect every retained version.
+            guard record.item.id.account == collection.account,
+                  collection.kind != .playlist || !record.retentionIDs.isEmpty else { continue }
+            if let candidates = rows[record.item.id],
+               let track = collection.kind == .playlist ? record.selectedOriginal : record.item.track,
+               collection.protects(track, bytes: record.item.bytes, candidates: candidates) {
+                next.artifacts[index].retentionIDs.insert(collection.id)
+            } else {
+                next.artifacts[index].retentionIDs.remove(collection.id)
+            }
         }
         try commit(next)
         try collectUnretained()
@@ -373,6 +429,7 @@ public actor LibraryStore {
                                                occurrences: [DownloadedPlaylistOccurrence],
                                                savedAt: Date = .now) throws -> DownloadCollection {
         try Self.checkDownloadCancellation()
+        try requireCurrentManifest()
         guard !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw LibraryStoreError.invalidPlaylist }
         let collection = DownloadCollection(id: collectionID, account: account, title: title, kind: .playlist,
             tracks: occurrences.map(\.track), savedAt: savedAt,
@@ -380,9 +437,12 @@ public actor LibraryStore {
         try collection.validatePlaylistMetadata(allowLegacy: false)
         try collection.tracks.forEach(Self.validateMetadata)
         if let previous = manifest.collections.first(where: { $0.id == collectionID && $0.account == account }) {
-            guard previous.kind == .playlist, previous.title == title, previous.tracks == collection.tracks,
+            guard previous.kind == .playlist, previous.title == title,
+                  previous.account.utf8.elementsEqual(account.utf8), previous.id.utf8.elementsEqual(collectionID.utf8),
                   previous.playlistOccurrenceIDs == collection.playlistOccurrenceIDs,
-                  previous.playlistOrigin == origin else { throw LibraryStoreError.invalidPlaylist }
+                  previous.hasSameTracks(as: collection), previous.hasSameOrigin(as: collection) else {
+                throw LibraryStoreError.invalidPlaylist
+            }
             return previous
         }
         guard !manifest.artifacts.contains(where: { $0.item.id.account == account && $0.retentionIDs.contains(collectionID) })
@@ -437,10 +497,24 @@ public actor LibraryStore {
         var matches = manifest.collections.lazy.filter { $0.account == account && $0.id == expected.id }.makeIterator()
         guard let collection = matches.next(), matches.next() == nil else { throw LibraryStoreError.missingPlaylist }
         let required = Set(collection.tracks.map(\.id))
+        // Use the displayed start only to schedule work. Validate the exact
+        // occurrence and edition against current membership before admission.
+        let plannedStart = expected.occurrences.first {
+            expected.availableOccurrenceIDs.contains($0.id) && selectedOccurrenceIDs?.contains($0.id) != false &&
+                (occurrenceID == nil || $0.id == occurrenceID)
+        }?.track.id
         var originals = [MediaID: OfflineTrack]()
         for record in manifest.artifacts where required.contains(record.item.id) && !record.retentionIDs.isEmpty {
             try Self.checkDownloadCancellation()
-            guard let item = record.selectedItem, (try? listedURL(record)) != nil else { continue }
+            let candidate: OfflineTrack?
+            if record.item.id == plannedStart {
+                // Check all other files before reading the first song. A long
+                // library scan must not leave that file's earlier digest stale.
+                candidate = record.selectedItem
+            } else {
+                candidate = try listedItem(record, verification: .cancellable)?.item
+            }
+            guard let item = candidate else { continue }
             guard originals.updateValue(item, forKey: item.id) == nil else { throw LibraryStoreError.invalidManifest }
         }
         let current = try Self.playlistSnapshot(collection, originals: originals)
@@ -455,7 +529,15 @@ public actor LibraryStore {
         }
         guard let first = available.first(where: { occurrenceID == nil || $0.id == occurrenceID }),
               let artifact = current.availableArtifacts[first.track.id] else { throw LibraryStoreError.missingOccurrence }
-        try verifyOriginal(first.track, expectedArtifactID: artifact)
+        // A touched file needs exactly one full hash here. A cached date
+        // cannot satisfy playback verification, even for a repeated occurrence.
+        guard first.track.id == plannedStart,
+              let record = try retainedOriginal(matching: first.track, expectedArtifactID: artifact),
+              let listing = try listedItem(record, verification: .cancellable) else {
+            throw LibraryStoreError.missingOccurrence
+        }
+        if !listing.readContents { _ = try verifiedURL(record, verification: .cancellable) }
+        try Self.checkDownloadCancellation()
         return available.map(\.track)
     }
 
@@ -540,36 +622,86 @@ public actor LibraryStore {
         return url
     }
 
-    func verifiedURL(_ record: ArtifactRecord) throws -> URL {
+    /// A read used to open music or publish a throwing snapshot can be
+    /// withdrawn. Inventory, reuse, enrollment and cleanup keep their original
+    /// full-read behavior, including callers that interpret errors as absence.
+    enum OriginalVerification {
+        case complete, cancellable
+
+        func check() throws {
+            if case .cancellable = self { try LibraryStore.checkDownloadCancellation() }
+        }
+    }
+
+    #if DEBUG
+    /// A task-local observation point for deterministic cancellation tests.
+    /// Only the byte count is visible, never the file, digest or location.
+    @TaskLocal static var didReadOriginalChunk: (@Sendable (Int) -> Void)?
+    #endif
+
+    func verifiedURL(_ record: ArtifactRecord, verification: OriginalVerification = .complete) throws -> URL {
+        try verification.check()
         let url = try safeMediaURL(record.filename)
         let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
         guard values?.isRegularFile == true, values?.isSymbolicLink != true,
               Int64(values?.fileSize ?? -1) == record.item.bytes,
-              try Self.digest(url) == record.sha256 else { throw LibraryStoreError.corruptFile }
+              try Self.digest(url, verification: verification) == record.sha256 else { throw LibraryStoreError.corruptFile }
+        try verification.check()
         return url
     }
 
-    // Listing unchanged, previously verified files performs only a stat. Playback always verifies
-    // the complete hash. Changed files are rehashed once, so transfer refreshes do not reread an
-    // ever-growing offline library. A touched but intact file can retain its cached verification.
+    private func listedItem(_ record: ArtifactRecord, verification: OriginalVerification) throws
+        -> (item: OfflineTrack, readContents: Bool)? {
+        try verification.check()
+        guard let item = record.selectedItem else { return nil }
+        do {
+            let read = try inspectListing(record, verification: verification)
+            return (item, read.readContents)
+        } catch MusicError.cancelled {
+            throw MusicError.cancelled
+        } catch {
+            try verification.check()
+            return nil
+        }
+    }
+
     func listedURL(_ record: ArtifactRecord) throws -> URL {
+        try inspectListing(record, verification: .complete).url
+    }
+
+    // Listing unchanged originals needs only a stat. A changed or unknown
+    // modification date requires reading the complete file again.
+    private func inspectListing(_ record: ArtifactRecord, verification: OriginalVerification) throws
+        -> (url: URL, readContents: Bool) {
         let url = try safeMediaURL(record.filename)
         let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey])
         guard values.isRegularFile == true, values.isSymbolicLink != true,
               Int64(values.fileSize ?? -1) == record.item.bytes else { throw LibraryStoreError.corruptFile }
-        if let date = values.contentModificationDate {
-            if date == record.verifiedModificationDate || date == verifiedModificationDates[record.item.artifactID] { return url }
-            _ = try verifiedURL(record)
-            verifiedModificationDates[record.item.artifactID] = date
-            return url
+        if let date = values.contentModificationDate,
+           date == record.verifiedModificationDate || date == verifiedModificationDates[record.item.artifactID] {
+            return (url, false)
         }
-        return try verifiedURL(record)
+        _ = try verifiedURL(record, verification: verification)
+        try verification.check()
+        if let date = values.contentModificationDate { verifiedModificationDates[record.item.artifactID] = date }
+        return (url, true)
     }
 
-    static func digest(_ url: URL) throws -> String {
-        let handle = try FileHandle(forReadingFrom: url); defer { try? handle.close() }
+    static func digest(_ url: URL, verification: OriginalVerification = .complete) throws -> String {
+        try verification.check()
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
         var hash = SHA256()
-        while let data = try handle.read(upToCount: 1_048_576), !data.isEmpty { hash.update(data: data) }
+        while true {
+            try verification.check()
+            guard let data = try handle.read(upToCount: 1_048_576), !data.isEmpty else { break }
+            #if DEBUG
+            didReadOriginalChunk?(data.count)
+            #endif
+            try verification.check()
+            hash.update(data: data)
+        }
+        try verification.check()
         return hash.finalize().map { String(format: "%02x", $0) }.joined()
     }
 

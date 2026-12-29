@@ -99,6 +99,7 @@ final class AuthorizedMediaLoader: NSObject, PlaybackSourceByteBorrower {
     init(authorization: AuthorizedRequest, transport: MediaRangeTransport?,
          validatorPolicy: ValidatorPolicy = .requireStrong) throws {
         guard authorization.purpose == .read, Self.isSafe(authorization.url) else { throw MusicError.unsafeURL }
+        if let expected = authorization.expectedOriginalBytes, expected <= 0 { throw MusicError.invalidResponse }
         self.authorization = authorization
         self.transport = transport
         self.validatorPolicy = validatorPolicy
@@ -211,6 +212,9 @@ final class AuthorizedMediaLoader: NSObject, PlaybackSourceByteBorrower {
                                            contentRange: response.contentRange, offset: offset, count: count)
         guard Self.isIdentity(response.contentEncoding),
               response.data.count == Int(range.end - range.start + 1) else { throw MusicError.invalidResponse }
+        // A strong validator is only useful for the selected original. The
+        // first reply may arrive out of order and must not pin another size.
+        if let expected = authorization.expectedOriginalBytes, range.total != expected { throw MusicError.invalidResponse }
         if let knownLength, knownLength != range.total { throw MusicError.invalidResponse }
         let entityTag = try Self.parseEntityTag(response.entityTag)
         // Real playback cannot splice independently fetched ranges without

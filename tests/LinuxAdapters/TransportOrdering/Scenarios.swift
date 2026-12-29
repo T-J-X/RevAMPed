@@ -588,6 +588,133 @@ extension QueueLifetime {
   }
 
   #if REPLAY_MAC_OUTPUT
+  enum LostRouteScrub: String, CaseIterable {
+    case accepted, rejected, latest, stale, unchanged
+  }
+
+  static func scrubWithoutOutput(_ w: World, action: LostRouteScrub) async throws {
+    let c = w.model.playback
+    let tag = "route.scrub.\(action.rawValue)."
+    _ = try await start(w, at: 2)
+    let rows = c.queue
+    c.seek(to: 0.035)
+    try await c.settleSeek()
+    let item = try unwrap(c.player.currentItem)
+    let oldEnd = try unwrap(c.captureEndCompletion())
+    let oldSeek = action == .stale ? c.beginSeekCompletion() : nil
+    let seeks = c.player.seeks
+    let audible = c.player.playPositions
+    c.suspendRoute()
+    check(tag + "attached", c.player.currentItem === item && c.playhead.elapsed == 0.035)
+    let edit = action != .unchanged
+    let position = !edit ? 0.035 : (action == .latest ? 0.029 : 0.017)
+    var heldBeforeDrain = 0
+    if edit {
+      c.player.holdScrub = action == .rejected
+      c.seek(to: 0.017)
+      // Drain a mistakenly issued native seek as a rejection. A correct
+      // implementation never asks the obsolete output to position the item.
+      heldBeforeDrain = c.player.heldSeeks
+      if heldBeforeDrain == 1 { c.player.finishScrub(accepted: false) }
+      c.player.holdScrub = false
+      if action == .latest { c.seek(to: position) }
+      try await c.settleSeek()
+    }
+    c.publishItemTime()
+    check(tag + "no-seek", c.player.seeks == seeks && heldBeforeDrain == 0
+          && c.player.heldSeeks == 0 && c.player.detachedSeeks == 0)
+    check(tag + "attachment", edit ? c.player.currentItem == nil : c.player.currentItem === item)
+    check(tag + "position", c.playhead.elapsed == position && c.snapshot.position == position)
+    c.resume()
+    check(tag + "unavailable", c.phase == .paused && !c.playbackRequested && c.player.playPositions == audible)
+    c.macOutputRouteAvailable = true
+    check(tag + "explicit", c.starts == 1 && !c.playbackRequested && c.player.playPositions == audible)
+    c.resume()
+    await c.preparationTask?.value
+    await oldSeek?(false)
+    await oldEnd()
+    check(tag + "output", c.player.playPositions == audible + [position] && c.starts == (edit ? 2 : 1))
+    check(tag + "ready", c.phase == .buffering && c.playbackRequested && c.error == nil)
+    check(tag + "identity", c.queue == rows && c.currentEntryID == rows[2].id
+          && c.snapshot.position == position && c.history.isEmpty)
+  }
+
+  static func emptyWithoutOutput(_ w: World) async throws {
+    let c = w.model.playback
+    _ = try await start(w)
+    c.seek(to: 0.035)
+    try await c.settleSeek()
+    c.suspendRoute()
+    await c.remove(Set(c.queue.map(\.id)))
+    check("route.empty.idle", c.queue.isEmpty && c.currentEntryID == nil && c.phase == .idle)
+    check("route.empty.position", c.playhead.duration == 0 && c.snapshot.position == 0)
+    check("route.empty.source", c.sourceDescription == "No audio selected" && c.error == nil)
+    c.macOutputRouteAvailable = true
+    c.resume()
+    check("route.empty.quiet", !c.playbackRequested && c.player.currentItem == nil && c.starts == 1)
+  }
+
+  enum LostRouteEdit: String, CaseIterable {
+    case next, previous, lastcopy, restart, undo, undoseek, scrub
+  }
+
+  // The output goes away while A, B, A is attached. Exercise the real
+  // selection and Undo handlers before reconnecting and explicitly resuming.
+  static func editWithoutOutput(_ w: World, edit: LostRouteEdit) async throws {
+    let c = w.model.playback
+    let tag = "route.edit.\(edit.rawValue)."
+    _ = try await start(w, at: edit == .previous ? 1 : 0)
+    let rows = c.queue
+    let original = c.currentEntryID
+    // Give the attached item a measured duration distinct from the catalogue.
+    c.playhead.duration = 3.25
+    c.sourceDescription = "Previous source"
+    c.seek(to: 0.035)
+    try await c.settleSeek()
+    let audible = c.player.playPositions
+    check(tag + "before", c.playhead.elapsed == 0.035 && c.player.currentItem != nil)
+    c.suspendRoute()
+    let expected: QueueEntry
+    var position = 0.0
+    switch edit {
+    case .next, .scrub:
+      expected = rows[1]
+      await c.next()
+    case .previous:
+      expected = rows[0]
+      await c.previous()
+    case .lastcopy, .restart:
+      expected = rows[edit == .lastcopy ? 2 : 0]
+      await c.select(expected.id)
+    case .undo, .undoseek:
+      expected = rows[0]
+      await c.remove(expected.id)
+      if edit == .undoseek { c.seek(to: 0.019) }
+      await c.undoQueue()
+      position = 0.035
+    }
+    check(tag + "selected", c.currentEntryID == expected.id && c.queue == rows
+          && (edit != .lastcopy || (expected.id != original && expected.track.id == rows[0].track.id)))
+    check(tag + "model", c.model.snapshot.position == position)
+    check(tag + "duration", c.playhead.duration == (expected.track.duration ?? 0))
+    check(tag + "position", c.playhead.elapsed == position && c.snapshot.position == position)
+    check(tag + "detached", c.phase == .paused && c.player.currentItem == nil && c.error != nil)
+    check(tag + "source", c.sourceDescription == "No audio delivered" && c.starts == 1)
+    if edit == .scrub {
+      position = 0.017
+      c.seek(to: position)
+    }
+    c.resume()
+    check(tag + "silent", !c.playbackRequested && c.player.playPositions == audible)
+    c.macOutputRouteAvailable = true
+    check(tag + "held", c.snapshot.position == position && c.player.playPositions == audible)
+    c.resume()
+    await c.preparationTask?.value
+    check(tag + "resume", c.player.playPositions == audible + [position] && c.player.detachedSeeks == 0)
+    check(tag + "identity", c.currentEntryID == expected.id && c.snapshot.position == position
+          && c.phase == .buffering && c.error == nil)
+  }
+
   static func routeDuringLoad(_ w: World, immediateRetry: Bool) async throws {
     let c = w.model.playback
     let tag = immediateRetry ? "route.immediate." : "route.later."
@@ -656,6 +783,13 @@ extension QueueLifetime {
     await run("route.immediate") { try await routeDuringLoad($0, immediateRetry: true) }
     await run("route.later") { try await routeDuringLoad($0, immediateRetry: false) }
     await run("route.seek", routeDuringSeek)
+    await run("route.empty", emptyWithoutOutput)
+    for action in LostRouteScrub.allCases {
+      await run("route.scrub." + action.rawValue) { try await scrubWithoutOutput($0, action: action) }
+    }
+    for edit in LostRouteEdit.allCases {
+      await run("route.edit." + edit.rawValue) { try await editWithoutOutput($0, edit: edit) }
+    }
     #else
     await run("activation", activation)
     await run("retry.remote") { try await retry($0, remote: true) }
@@ -689,5 +823,6 @@ extension QueueLifetime {
     #endif
     check("transport.no-provider", providerAttempts == 0)
     print("RESULT passed=\(passes) failed=\(failures) provider_requests=\(providerAttempts)")
+    if failures != 0 || providerAttempts != 0 { exit(1) }
   }
 }

@@ -12,6 +12,7 @@ import Testing
     var device = false
     var epoch = UUID()
     var restored: (() -> Void)?
+    var displayedPage: IntegrationBridge.BrowsePage?
     var calls = [String]()
     var personal: CarPlayListening?
     var saved = [IntegrationSavedPlaylist(id: "trip", readID: UUID(), title: "Trip", availableCount: 3, totalCount: 4)]
@@ -91,9 +92,11 @@ private func fixtureSource(allowHistory: Bool = true, count: Int = 200) throws -
                 for sections in [0, 1, 2, 4, 10] {
                     let display = CarPlayNavigation(maximumTabs: tabs, maximumItems: maximum, maximumSections: sections)
                     #expect(display.tabs.count == max(1, min(4, tabs)))
+                    let projected = display.displayPage(from: fixture.bridge)
                     var actions = [CarPlayNavigation.Choice]()
                     for tab in display.tabs {
-                        let groups = display.sections(for: tab, page: page)
+                        let groups = display.sections(for: tab, page: projected)
+                        #expect(groups == display.sections(for: tab, page: page))
                         let items = groups.flatMap(\.choices)
                         #expect(groups.count <= sections)
                         #expect(items.count <= min(100, maximum))
@@ -150,6 +153,148 @@ private func fixtureSource(allowHistory: Bool = true, count: Int = 200) throws -
         #expect(actions == [.saved(saved), .playlist(playlist)])
         let normal = CarPlayNavigation(maximumTabs: 4, maximumItems: 2, maximumSections: 2)
         #expect(normal.sections(for: .playlists, page: page).flatMap(\.choices).map(\.isEnabled) == [false, true])
+    }
+
+    @Test(arguments: [1, 2, 5, 12, 99])
+    func limitedTemplatesFindPlayableRowsPastDisabledChoices(slots: Int) async throws {
+        for folded in [true, false] {
+            for downloaded in [true, false] {
+                let f = CarPlayFixture()
+                f.hasQueue = false
+                f.songs = []
+                let saved = f.saved[0], live = f.playlists[0]
+                f.saved = []
+                f.playlists = []
+                for index in 0..<slots {
+                    if downloaded {
+                        f.saved.append(.init(id: "missing-\(index)", readID: UUID(), title: "Missing",
+                                             availableCount: 0, totalCount: 2))
+                    } else {
+                        f.playlists.append(.init(id: "empty-\(index)", title: "Empty", trackCount: 0))
+                    }
+                }
+                if downloaded { f.saved.append(saved) } else { f.playlists.append(live) }
+                f.install()
+                let navigation = CarPlayNavigation(maximumTabs: folded ? 1 : 4, maximumItems: slots, maximumSections: 1)
+                let tab: CarPlayNavigation.Tab = folded ? .listen : downloaded ? .downloads : .playlists
+                let choice: CarPlayNavigation.Choice = downloaded ? .saved(saved) : .playlist(live)
+                let page = try #require(navigation.displayPage(from: f.bridge))
+                let actions = navigation.sections(for: tab, page: page).flatMap(\.choices)
+                #expect(actions.count == slots)
+                #expect(actions.filter(\.isEnabled) == [choice])
+                #expect(navigation.firstMusicTab(in: page) == tab)
+                try await f.bridge.playSelection(f.bridge.captureSelection(choice, in: page.scope))
+                #expect(f.calls == [downloaded ? "saved" : "online"])
+            }
+        }
+    }
+
+    @Test func displayedScopeExcludesPlayableCandidatesBeyondTheLastSlot() async throws {
+        let f = CarPlayFixture()
+        f.hasQueue = false
+        let hidden = IntegrationPlaylist(id: "other", title: "Other", trackCount: 2)
+        f.playlists.append(hidden)
+        f.install()
+        let one = CarPlayNavigation(maximumTabs: 4, maximumItems: 1, maximumSections: 1)
+        let page = try #require(one.displayPage(from: f.bridge))
+        #expect(page.rows.playlists == [f.playlists[0]])
+        let tap = f.bridge.captureSelection(.playlist(hidden), in: page.scope)
+        await #expect(throws: IntegrationError.self) { try await f.bridge.playSelection(tap) }
+        f.playlists.removeFirst()
+        await #expect(throws: IntegrationError.self) { try await f.bridge.playSelection(tap) }
+        #expect(f.calls.isEmpty)
+    }
+
+    @Test func restoredRowsMustStillFitTheIssuingTemplate() async throws {
+        let f = CarPlayFixture()
+        f.install()
+        let one = CarPlayNavigation(maximumTabs: 4, maximumItems: 1, maximumSections: 1)
+        let page = try #require(one.displayPage(from: f.bridge))
+        let live = try #require(page.rows.playlists.first)
+        let plain = try #require(f.bridge.browse(limit: 1))
+        let tap = f.bridge.captureSelection(.playlist(live), in: page.scope)
+        f.restored = { [unowned f] in
+            f.playlists.insert(.init(id: "new", title: "New", trackCount: 2), at: 0)
+        }
+        await #expect(throws: IntegrationError.self) { try await f.bridge.playSelection(tap) }
+        #expect(f.calls.isEmpty)
+        f.restored = nil
+        // A scoped caller without a vehicle template still checks the full bounded catalogue.
+        try await f.bridge.playPlaylist(id: live.id, in: plain.scope)
+        #expect(f.calls == ["online"])
+    }
+
+    @Test func aSmallerTemplateDropsHiddenTapsAndRejectsRetiredHandlers() async throws {
+        let f = CarPlayFixture()
+        f.playlists.append(.init(id: "second", title: "Second", trackCount: 2))
+        f.install()
+        let two = CarPlayNavigation(maximumTabs: 4, maximumItems: 2, maximumSections: 1)
+        let one = CarPlayNavigation(maximumTabs: 4, maximumItems: 1, maximumSections: 1)
+        let original = try #require(two.displayPage(from: f.bridge))
+        f.displayedPage = original
+        let current: @MainActor @Sendable () -> IntegrationBridge.BrowsePage? = { f.displayedPage }
+        let first = CarPlayNavigation.Choice.playlist(f.playlists[0])
+        let second = CarPlayNavigation.Choice.playlist(f.playlists[1])
+        let held = try #require(f.bridge.captureDisplayedSelection(second, in: original.scope, currentPage: current))
+        f.restored = { [unowned f] in f.displayedPage = one.displayPage(from: f.bridge) }
+        await #expect(throws: CancellationError.self) { try await f.bridge.playSelection(held) }
+        #expect(f.calls.isEmpty)
+
+        let smaller = try #require(f.displayedPage)
+        let newer = try #require(f.bridge.captureDisplayedSelection(first, in: smaller.scope, currentPage: current))
+        // Late callbacks from either old item must fail before replacing the newer task.
+        #expect(f.bridge.captureDisplayedSelection(second, in: original.scope, currentPage: current) == nil)
+        #expect(f.bridge.captureDisplayedSelection(first, in: original.scope, currentPage: current) == nil)
+        try await f.bridge.playSelection(newer)
+        #expect(f.calls == ["online"])
+    }
+
+    @Test(arguments: [true, false])
+    func aHeldChoiceUsesTheLatestVehicleBudgetAfterRestore(stillFits: Bool) async throws {
+        let f = CarPlayFixture()
+        f.install()
+        let two = CarPlayNavigation(maximumTabs: 4, maximumItems: 2, maximumSections: 1)
+        let one = CarPlayNavigation(maximumTabs: 4, maximumItems: 1, maximumSections: 1)
+        let original = try #require(two.displayPage(from: f.bridge))
+        f.displayedPage = original
+        let current: @MainActor @Sendable () -> IntegrationBridge.BrowsePage? = { f.displayedPage }
+        let choice = CarPlayNavigation.Choice.playlist(f.playlists[0])
+        let held = try #require(f.bridge.captureDisplayedSelection(choice, in: original.scope, currentPage: current))
+        f.restored = { [unowned f] in
+            f.songs.removeAll()
+            f.displayedPage = one.displayPage(from: f.bridge)
+            if !stillFits {
+                // The source changed before the next template refresh reached the scene.
+                f.playlists.insert(.init(id: "other", title: "Other", trackCount: 1), at: 0)
+            }
+        }
+        if stillFits {
+            try await f.bridge.playSelection(held)
+            #expect(f.calls == ["online"])
+        } else {
+            await #expect(throws: IntegrationError.self) { try await f.bridge.playSelection(held) }
+            #expect(f.calls.isEmpty)
+        }
+    }
+
+    @Test func recoveryHintsOnlyLeadToVisibleMusic() {
+        let f = CarPlayFixture()
+        f.songs = []
+        f.install()
+        let full = CarPlayNavigation(maximumTabs: 4, maximumItems: 1, maximumSections: 1)
+        let folded = CarPlayNavigation(maximumTabs: 1, maximumItems: 1, maximumSections: 1)
+        #expect(full.firstMusicTab(in: full.displayPage(from: f.bridge)) == .downloads)
+        #expect(folded.firstMusicTab(in: folded.displayPage(from: f.bridge)) == nil)
+        f.hasQueue = false
+        #expect(folded.firstMusicTab(in: folded.displayPage(from: f.bridge)) == .listen)
+        f.saved.removeAll()
+        #expect(full.firstMusicTab(in: full.displayPage(from: f.bridge)) == .playlists)
+        f.playlists = [.init(id: "empty", title: "Empty", trackCount: 0)]
+        #expect(full.firstMusicTab(in: full.displayPage(from: f.bridge)) == nil)
+        f.device = true
+        #expect(full.firstMusicTab(in: full.displayPage(from: f.bridge)) == nil)
+        f.active = false
+        #expect(full.displayPage(from: f.bridge) == nil)
     }
 
     @Test func onlyAnIssuedAvailableDownloadUsesTheOfflinePlaylistCallback() async throws {

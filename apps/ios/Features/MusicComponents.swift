@@ -122,9 +122,19 @@ struct TrackRow: View {
     let track: Track
     let isDownloaded: Bool
     var playbackPolicy: QueueEntryPlaybackPolicy = .automatic
+    var playlistPosition: (number: Int, count: Int)? = nil
     let play: () -> Void
     @State private var recovery: TrackRecoveryRequest?
     var labels = SongLabelSettings()
+
+    private func songLabel(playable: Bool) -> Text {
+        if let position = playlistPosition {
+            return playable
+                ? Text("Play \(track.title), \(track.artist), song \(position.number) of \(position.count)")
+                : Text("\(track.title), \(track.artist), unavailable, song \(position.number) of \(position.count)")
+        }
+        return playable ? Text("Play \(track.title), \(track.artist)") : Text("\(track.title), \(track.artist), unavailable")
+    }
 
     var body: some View {
         let context = model.libraryPresentationID
@@ -163,7 +173,7 @@ struct TrackRow: View {
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(canPlay ? Text("Play \(track.title), \(track.artist)") : Text("\(track.title), \(track.artist), unavailable"))
+            .accessibilityLabel(songLabel(playable: canPlay))
             .accessibilityValue(Text(verbatim: canPlay ? facts.spoken : ""))
             .accessibilityHint(canPlay ? Text("Play this track") : Text("Show recovery options in Library"))
             TrackFavouriteControl(model: model, track: track, context: model.favouritesContext)

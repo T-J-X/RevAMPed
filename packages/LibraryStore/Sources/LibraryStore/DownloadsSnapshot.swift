@@ -27,7 +27,7 @@ extension LibraryStore {
         // Never combine an unavailable file list with jobs and collections
         // from a manifest that may already have been replaced on disk.
         try requireCurrentManifest()
-        let tracks = downloads(account: account)
+        let tracks = try retainedTracks(account: account, verification: .cancellable)
         let bytes = uniqueRetainedBytes(for: tracks)
         let available = Set(tracks.map(\.artifactID))
         var reasons = [UUID: Set<String>]()
@@ -37,6 +37,7 @@ extension LibraryStore {
                 throw LibraryStoreError.invalidManifest
             }
         }
+        try Self.checkDownloadCancellation()
         return DownloadsSnapshot(account: account, offlineTracks: tracks,
             jobs: manifest.jobs.filter { $0.track.id.account == account },
             collections: manifest.collections.filter { $0.account == account }, protectedBytes: bytes, reasons: reasons)

@@ -26,6 +26,14 @@ A write can finish on disk without returning a success to the app. In that case 
 
 On iPhone and iPad, interrupt a synthetic save before and after replacement. Repeat while opening Music, a playlist detail, Transfers and Settings. Check spoken feedback and Dynamic Type, dismiss the second window during a read, then return. After a lost acknowledgement, there should be no zero-storage claim, setup shortcut or endless loading indicator. Hold each catalog reply in turn. A profile lock still hides that person’s library.
 
+### Choosing a song in a library playlist
+
+**Play playlist** starts at the first occurrence. Tapping the second copy of a song starts at that position. Each row announces its position along with the title and artist. Reordering the library or updating a note preserves the choice. A renamed, removed or resized list requires another choice. These checks use the catalogue and the fully paged response available to the app. An edit still on the server may become visible only on refresh.
+
+A completed empty read shows **This playlist is empty**. A failed read offers **Try again** in that detail view. A contradictory result asks the listener to return to Playlists and refresh. If the last local save is uncertain, the app asks for a reopen instead. The retained catalogue remains available for recovery and its playlist choices disappear from the phone, system commands and CarPlay together.
+
+The [playlist checks](../../tests/LinuxAdapters/QueueLifetime/PlaylistDetail.swift) use the phone and tablet action bodies, a synthetic server and the queue owner. Try an A, B, A list in two windows on iPad, including the final A with VoiceOver, a cancelled retry, a changed Home profile and a later Pause. Check that the existing queue survives every rejected choice and that a failed read never appears as a zero-song playlist.
+
 ### Loading more music
 
 A short reply can be the first page of a larger Plex library. The [shared Swift reader](../../packages/PlexKit/Sources/PlexKit/TrackCatalogRefresh.swift) advances by confirmed rows. It checks offsets, totals, duplicate recordings, library scope and the current server authorization. When a track response gives no total, request another page to confirm the end. A server can still reorder or edit songs without changing identifiers or counts. These checks cannot detect every change without a reliable server revision.
@@ -53,6 +61,12 @@ The [portable controller checks](../../tests/LinuxAdapters/TransportOrdering/End
 A successful seek during playback keeps the same player running. If the current seek is interrupted, the Apple controller pauses and keeps the chosen time for Play to retry. An older rejection cannot cancel a later scrub.
 
 In the synthetic A, B, A queue, select the last A. Let the player reach 11 ms, scrub to 17 ms and repeat with a second target of 29 ms. Deliver the old end event and reject the current seek. A progress tick must leave the chosen target and occurrence intact. Play should resume at that target. Confirm the audible result on Apple hardware with the device controls as well as the app scrubber.
+
+### A failed item at the end of a song
+
+A [failed player item](https://developer.apple.com/documentation/avfoundation/avplayeritem/status-swift.enum/failed) can be visible before the controller receives its notification. A queued tick or end event must leave the selected occurrence, last accepted position, history and sleep timer intact. Verify an explicit retry starts from that position.
+
+The [transport checks](../../tests/LinuxAdapters/TransportOrdering/EndScenarios.swift) deliver the failure before and after an end event, including an end held through a scrub. Repeat on the iOS and Mac players with end-of-track sleep on and off. Compare a healthy item with the same queue, pending seek and timing. Pause at a known position, then press Play before the first failure notification and again in a separate run between notifications. An old callback must not cancel that request. A failed attachment needs one fresh resolution. A healthy attachment should resume in place.
 
 ## Reopening a finished song
 
@@ -82,6 +96,24 @@ Replacing a removed device original with the same bytes updates the recording in
 ### Opening the selected copy
 
 A device or downloaded song can change after selection. Both Apple resolvers keep the library’s verified byte count and digest through [descriptor open](BOUNDARY_REVIEW.md#checking-the-opened-original--c74). A same-size replacement fails preparation before it can deliver bytes. The app retains the queue. Restore or import the correct original before retrying. A stored digest alone never grants playback or download access.
+
+### Saving the order you reviewed
+
+New Plex transfers require separate provider approval. The public client keeps them off. These checks use the synthetic client. Existing authorized downloads remain available under their current library and profile.
+
+Open a playlist from Library. On iPhone and iPad, **Download playlist** saves the complete order shown in detail. On [Mac](MACOS.md#reviewing-a-remote-playlist), open the list before choosing **Download Saved Copy**. If the list changes during the read, reopen it to review the new order. Two appearances of the same song keep separate positions. Retrying a saved copy uses its saved order, even after a server edit.
+
+The [iOS checks](../../tests/LinuxAdapters/QueueLifetime/PlaylistKeep.swift) cover a failed write, cancellation during publication and a cleanup error after publication. If a saved copy appears, **Save a new snapshot** must make a second copy. An uncertain write withdraws the actions until the library reopens.
+
+The [Store checks](../../packages/LibraryStore/Tests/LibraryStoreTests/DownloadedCollectionOccurrenceTests.swift) compare the selected part, path, version and measured length. A saved playlist can protect a compatible original already on disk. It cannot bring back a superseded file still held by a player. Removing a playlist leaves other matching playlists, albums and individual saves in place. If an older store already lists two retained originals for the same recording, saved playback can be blocked. Preserve both files for recovery until their ownership is clear.
+
+### Interrupting a saved music check
+
+While a slow original is being checked, try another song, a queue edit or [Cancel on Mac](MACOS.md#cancelling-a-saved-music-check). Only the accepted request can take over. A rejected tap leaves the first check running. On [iPhone and iPad](../../tests/LinuxAdapters/QueueLifetime/SavedValidation.swift), repeat with Pause after the new queue appears. The player should keep that selection ready to resume.
+
+The [Store test](../../packages/LibraryStore/Tests/LibraryStoreTests/OriginalVerificationCancellationTests.swift) uses silent files. It checks for cancellation before reading, between 1 MiB chunks and before granting a playback lease. A read already in progress can finish. Other listeners keep their leases, and an interrupted check cannot mark a damaged file as verified. Inventory, enrollment and cleanup that must finish continue separately.
+
+Touch both files in a saved A, B, A playlist. Start at the last A. The Store checks B before reading A in full, even when A looks unchanged. Change A while B is being read and verify that the queue stays intact. Also replay the [manual collection cases](../../packages/LibraryStore/Tests/LibraryStoreTests/ReceiverDeliveryLeaseTests.swift). Explicit manual ownership can still protect two versions of a track.
 
 ### Playing a saved playlist
 

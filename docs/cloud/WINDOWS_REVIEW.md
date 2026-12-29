@@ -2,7 +2,7 @@
 
 ## Current result · 28 December 2026
 
-The native WPF desktop project and portable listening library cross-built on Linux for Windows x64. The [Windows verifier](../../apps/windows/verify.sh) passed **637 distinct synthetic checks**. The managed study launch stopped before startup with exit 150. The Linux runtime lacks `Microsoft.WindowsDesktop.App`. Windows UI, media keys, WinRT playback and physical output remain unverified.
+The native WPF desktop project and portable listening library cross-built on Linux for Windows x64. The [Windows verifier](../../apps/windows/verify.sh) passed **658 distinct synthetic checks**. The managed study launch stopped before startup with exit 150. The Linux runtime lacks `Microsoft.WindowsDesktop.App`. Windows UI, media keys, WinRT playback and physical output remain unverified.
 
 | Check | Result |
 | --- | --- |
@@ -21,10 +21,17 @@ The native WPF desktop project and portable listening library cross-built on Lin
 | End of a song | All 589 main checks and both missing-dependency launches passed. Both builds reported zero warnings and errors. |
 | Library paging | All 615 main checks and both missing-dependency launches passed. Both builds reported zero warnings and errors. |
 | C81 saved selections and progress | 635 main checks and two dependency checks passed. The twenty additional cases cover queue admission, cancellation and the progress controls. |
+| C82 personal mixes and automatic advance | 656 main checks and both dependency checks passed. The 21 added cases cover the evidence for each pick, delayed verification and natural completion. |
 | Shared inputs | The 89 build and test inputs include the original app icon, two PrismCore source files and four shared contracts. The portable runner and desktop used byte-identical listening assemblies. |
 | Study artwork | All six exported SVGs matched the [shared sleeves](../../contracts/sleeves/) byte for byte. |
 
 The tests use generated diagnostic signals, invented library records, a temporary store and an in-memory HTTP handler. They make no live Plex requests and require no account. The source tree excludes generated evidence, binaries, private data and build caches.
+
+### Checking a mix before Play
+
+Try the daily picks or **Make a Song Mix**, then Play, Play next and Add to queue. During verification, remove the last saved reference to the starting song in **Saved only**. The new choices must stay out of Up Next. Repeat with a second saved reference, a harmless library edit and a position update. Those changes leave the mix eligible. A missing later local file must prevent accepting the whole batch.
+
+The [decision tests](../../apps/windows/Tests/PlaybackSelectionChecks.cs) and [mix checks](../../apps/windows/Tests/MixChecks.cs) run with fixture data. The cloud review also replayed the extracted handlers with a temporary file library and a simulated player. In the first 182 cases, 25 failed before revalidation and all passed after it.
 
 ### Checking a saved selection
 
@@ -57,6 +64,8 @@ On Windows, [repeat the study journey](../../apps/windows/README.md#native-quali
 The [Windows player](../../apps/windows/Listening/PlaybackPosition.cs) distinguishes a Pause command from Windows reporting that playback has paused. A command cancels the current play request. A status update changes the dock and leaves the current song eligible for a subsequent End event. A newer start, seek or replacement rules out an old End.
 
 A Linux replay sent 22 callback sequences through the desktop’s [End handler](../../apps/windows/Desktop/MainWindow.xaml.cs) and [queue navigation](../../apps/windows/Desktop/Transport.cs). The previous version missed six finishes when a simulated pause came first. In the revised version, eight finishes offered the correct next occurrence of a repeated recording and one cleared the position for the sleep timer. The other 13 sequences never advanced. The replay used a simulated Windows player and stopped at the request to play the next song.
+
+A later replay held a replacement while the original song finished. The old queue could stall when a later local mix pick failed verification. Eleven of 21 additional cases reproduced a missing or incorrect decision. All 203 handler cases then passed, along with four delayed replies delivered out of order. Verify the [current implementation](../../apps/windows/Listening/PlaybackSelection.cs) in the desktop shell. A valid replacement wins. Otherwise an eligible automatic advance uses the current queue once. An explicit cancellation, Pause or expired listener session must never restart playback.
 
 On Windows, compare a natural finish, Pause just before the end and a sleep timer set to the end of the song. Repeat after a route interruption and with two consecutive copies of one recording. Check the current occurrence, play count and media controls. Record the order of native playback-state and End callbacks.
 

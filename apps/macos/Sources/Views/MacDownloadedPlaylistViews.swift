@@ -20,8 +20,27 @@ private final class MacDownloadedPlaylistViewActions {
         // Leaving a browser does not cancel a user-requested background download.
         // Its whole handle, context retirement and explicit Cancel remain Model-owned.
     }
+    func runQueue(model: MacAppModel, context: MacDownloadedPlaylistContext, snapshot: DownloadedPlaylistSnapshot,
+                  revision: UUID, allIDs: Set<UUID>, selected: Set<UUID>?,
+                  work: @escaping @MainActor (MacPersonalQueueStamp, UUID) async throws -> Void) {
+        guard mounted, task == nil, model.matchesDownloadedPlaylistContext(context) else { return }
+        let request: UUID
+        do {
+            request = try model.reserveSavedPlaylistCheck(snapshot, in: context,
+                revision: revision, allIDs: allIDs, selected: selected)
+        } catch let error as MacDownloadedPlaylistError {
+            message = error.errorDescription
+            return
+        } catch { return }
+        let stamp = model.personalQueueStamp
+        run(model: model, context: context, reportCancellation: false) {
+            try await work(stamp, request)
+        }
+    }
+
     func run(model: MacAppModel, context: MacDownloadedPlaylistContext,
-             success: String? = nil, work: @escaping @MainActor () async throws -> Void) {
+             success: String? = nil, reportCancellation: Bool = true,
+             work: @escaping @MainActor () async throws -> Void) {
         guard mounted, model.matchesDownloadedPlaylistContext(context), task == nil else { return }
         let owner = UUID(); request = owner; isWorking = true; message = nil
         task = Task { @MainActor [self] in
@@ -32,8 +51,11 @@ private final class MacDownloadedPlaylistViewActions {
                 message = success
             } catch {
                 guard mounted, request == owner, model.matchesDownloadedPlaylistContext(context) else { return }
-                if error is CancellationError { message = "The action was cancelled. Check the current saved copy in Downloads." }
-                else if let error = error as? MacDownloadedPlaylistError { message = error.errorDescription }
+                if error is CancellationError {
+                    // A later queue action in another window can supersede a
+                    // check without changing the saved copy or the library.
+                    if reportCancellation { message = "The action was cancelled. Check the current saved copy in Downloads." }
+                } else if let error = error as? MacDownloadedPlaylistError { message = error.errorDescription }
                 else if let error = error as? LibraryStoreError { message = error.errorDescription }
                 else { message = "The saved copy could not be updated. Try again when your library is available." }
             }
@@ -41,10 +63,11 @@ private final class MacDownloadedPlaylistViewActions {
     }
 }
 
-/// Always reads complete throwing Plex membership; loaded/editor rows are never the capture input.
+/// Only a reviewed detail can request a fresh, matching saved copy.
 struct MacDownloadedPlaylistCaptureButton: View {
     let model: MacAppModel
     let playlist: MusicPlaylist
+    let review: MacPlaylistSaveReview
     let context: MacDownloadedPlaylistContext
     @State private var actions = MacDownloadedPlaylistViewActions()
 
@@ -52,12 +75,12 @@ struct MacDownloadedPlaylistCaptureButton: View {
         VStack(alignment: .leading, spacing: 6) {
             Button("Download Saved Copy", systemImage: "arrow.down.circle") {
                 actions.run(model: model, context: context, success: "Saved in Downloads → Playlists.") {
-                    _ = try await model.captureDownloadedPlaylist(playlist, expectedContext: context)
+                    _ = try await model.captureDownloadedPlaylist(playlist, review: review, expectedContext: context)
                 }
             }
             .buttonStyle(.glass)
             .disabled(actions.isWorking || !model.canDownload || !model.matchesDownloadedPlaylistContext(context))
-            .help("Save the complete current playlist order and download its Original recordings. Later Plex edits do not replace this copy.")
+            .help("Save the entire playlist in its Plex order, including repeated songs, and download its Original recordings. Later Plex edits do not replace this copy.")
             .accessibilityIdentifier("download-playlist-copy-" + playlist.id.key)
             if let message = actions.message { MacDownloadedPlaylistNotice(message: message) }
         }
@@ -458,7 +481,7 @@ struct MacDownloadedPlaylistDetail: View {
                 MacDownloadedPlaylistDetailHeader(model: model, snapshot: snapshot, context: context)
                 Divider()
                 MacDownloadedPlaylistDetailActions(model: model, context: context, snapshot: snapshot,
-                    selection: selection, actions: actions, remove: { confirmsRemoval = true })
+                    revision: requested.revision, allIDs: display?.allIDs ?? [], selection: selection, actions: actions, remove: { confirmsRemoval = true })
                     .disabled(display == nil)
                     .padding(.horizontal, 24).padding(.vertical, 14)
                 MacDownloadedPlaylistTableControls(query: $query, order: $order, selectedCount: selection.count,
@@ -481,6 +504,7 @@ struct MacDownloadedPlaylistDetail: View {
                         MacMusicSearchLimit { query = "" }
                     } else {
                         MacDownloadedPlaylistOccurrenceTable(model: model, context: context, snapshot: snapshot,
+                            revision: display.request.revision, allIDs: display.allIDs,
                             rows: display.rows, visibleIDs: display.visibleIDs, selection: tableSelection(display), actions: actions,
                             emptyMessage: snapshot.occurrences.isEmpty ? "This saved copy is empty." : "No occurrences match this search.")
                     }
@@ -617,6 +641,8 @@ private struct MacDownloadedPlaylistDetailActions: View {
     let model: MacAppModel
     let context: MacDownloadedPlaylistContext
     let snapshot: DownloadedPlaylistSnapshot
+    let revision: UUID
+    let allIDs: Set<UUID>
     let selection: Set<UUID>
     let actions: MacDownloadedPlaylistViewActions
     let remove: () -> Void
@@ -626,14 +652,14 @@ private struct MacDownloadedPlaylistDetailActions: View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 12) {
                 MacDownloadedPlaylistPlaybackActions(model: model, context: context, snapshot: snapshot,
-                    selection: selected, canPlay: hasAvailable, actions: actions)
+                    revision: revision, allIDs: allIDs, selection: selected, canPlay: hasAvailable, actions: actions)
                 Spacer(minLength: 12)
                 MacDownloadedPlaylistStorageActions(model: model, context: context, collectionID: snapshot.id,
                     needsRetry: snapshot.availableOccurrenceCount < snapshot.totalOccurrenceCount, actions: actions, remove: remove)
             }
             VStack(alignment: .leading, spacing: 12) {
                 MacDownloadedPlaylistPlaybackActions(model: model, context: context, snapshot: snapshot,
-                    selection: selected, canPlay: hasAvailable, actions: actions)
+                    revision: revision, allIDs: allIDs, selection: selected, canPlay: hasAvailable, actions: actions)
                 MacDownloadedPlaylistStorageActions(model: model, context: context, collectionID: snapshot.id,
                     needsRetry: snapshot.availableOccurrenceCount < snapshot.totalOccurrenceCount, actions: actions, remove: remove)
             }
@@ -645,6 +671,8 @@ private struct MacDownloadedPlaylistPlaybackActions: View {
     let model: MacAppModel
     let context: MacDownloadedPlaylistContext
     let snapshot: DownloadedPlaylistSnapshot
+    let revision: UUID
+    let allIDs: Set<UUID>
     let selection: Set<UUID>?
     let canPlay: Bool
     let actions: MacDownloadedPlaylistViewActions
@@ -652,10 +680,10 @@ private struct MacDownloadedPlaylistPlaybackActions: View {
         GlassEffectContainer(spacing: 10) {
             HStack(spacing: 10) {
                 Button(selection == nil ? "Play Available" : "Play Selected", systemImage: "play.fill") {
-                    let stamp = model.personalQueueStamp
-                    actions.run(model: model, context: context) {
+                    actions.runQueue(model: model, context: context, snapshot: snapshot,
+                        revision: revision, allIDs: allIDs, selected: selection) { stamp, request in
                         try await model.playDownloadedPlaylist(snapshot, selectedOccurrenceIDs: selection,
-                                                               expectedContext: context, stamp: stamp)
+                                                               expectedContext: context, stamp: stamp, reservation: request)
                     }
                 }.buttonStyle(.glassProminent).tint(MacPalette.action)
                 Menu("Add to Queue", systemImage: "text.badge.plus") {
@@ -668,10 +696,10 @@ private struct MacDownloadedPlaylistPlaybackActions: View {
     }
     private func enqueue(playNext: Bool) {
         guard model.canAppendToQueue else { return }
-        let stamp = model.personalQueueStamp
-        actions.run(model: model, context: context) {
+        actions.runQueue(model: model, context: context, snapshot: snapshot,
+            revision: revision, allIDs: allIDs, selected: selection) { stamp, request in
             try await model.enqueueDownloadedPlaylist(snapshot, selectedOccurrenceIDs: selection,
-                playNext: playNext, expectedContext: context, stamp: stamp)
+                playNext: playNext, expectedContext: context, stamp: stamp, reservation: request)
         }
     }
 }
@@ -727,6 +755,8 @@ private struct MacDownloadedPlaylistOccurrenceTable: View {
     let model: MacAppModel
     let context: MacDownloadedPlaylistContext
     let snapshot: DownloadedPlaylistSnapshot
+    let revision: UUID
+    let allIDs: Set<UUID>
     let rows: [MacDownloadedPlaylistRow]
     let visibleIDs: Set<UUID>
     @Binding var selection: Set<UUID>
@@ -764,19 +794,19 @@ private struct MacDownloadedPlaylistOccurrenceTable: View {
     }
     private func play(_ ids: Set<UUID>) {
         guard canUse(ids) else { return }
-        let stamp = model.personalQueueStamp
-        actions.run(model: model, context: context) {
+        actions.runQueue(model: model, context: context, snapshot: snapshot,
+            revision: revision, allIDs: allIDs, selected: ids) { stamp, request in
             try await model.playDownloadedPlaylist(snapshot, selectedOccurrenceIDs: ids,
-                                                   expectedContext: context, stamp: stamp)
+                                                   expectedContext: context, stamp: stamp, reservation: request)
         }
     }
     private func enqueue(_ ids: Set<UUID>, playNext: Bool) {
         guard canUse(ids) else { return }
         guard model.canAppendToQueue else { return }
-        let stamp = model.personalQueueStamp
-        actions.run(model: model, context: context) {
+        actions.runQueue(model: model, context: context, snapshot: snapshot,
+            revision: revision, allIDs: allIDs, selected: ids) { stamp, request in
             try await model.enqueueDownloadedPlaylist(snapshot, selectedOccurrenceIDs: ids,
-                playNext: playNext, expectedContext: context, stamp: stamp)
+                playNext: playNext, expectedContext: context, stamp: stamp, reservation: request)
         }
     }
 }

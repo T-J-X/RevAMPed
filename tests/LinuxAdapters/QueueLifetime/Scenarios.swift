@@ -1126,12 +1126,12 @@ extension QueueLifetime {
     enum Action: String, Sendable {
       case none, cancel, failBefore = "before", failAfter = "after"
     }
-    private let state = Mutex(Action.none)
-    func arm(_ action: Action) { state.withLock { $0 = action } }
+    private let state = Mutex((Action.none, Action.none))
+    func arm(_ action: Action, then following: Action = .none) { state.withLock { $0 = (action, following) } }
     func write(_ data: Data, to url: URL) throws {
       let action = state.withLock { current in
-        let armed = current
-        current = .none
+        let armed = current.0
+        current = (current.1, .none)
         return armed
       }
       if action == .failBefore { throw FixtureError.unavailable }
@@ -1165,13 +1165,13 @@ extension QueueLifetime {
     let expected = first ? [a] : [a, b]
     let requests = first ? [0] : [0, 1]
     var retired: [Bool] = []
-    IntegrationBridge.shared.onChange = {
+    LibraryPublications.shared.onChange = {
       if model.musicNeedsReopen {
         retired.append(model.tracks == (first ? [] : [a]) && model.downloadsSnapshot == nil
           && model.offlineTracks.isEmpty && model.downloadedPlaylists?.canShowEmptyState == false)
       }
     }
-    defer { IntegrationBridge.shared.onChange = nil }
+    defer { LibraryPublications.shared.onChange = nil }
     writer.arm(fault)
     let task = Task { @MainActor in
       if first { await model.refresh() } else { await model.loadMore() }
@@ -1185,7 +1185,7 @@ extension QueueLifetime {
       check(prefix + ".cancelled", task.isCancelled)
       check(prefix + ".display", model.tracks == expected && model.hasMoreTracks == first)
       check(prefix + ".activated", model.collection.activatedTracks == expected + model.offlineTracks)
-      check(prefix + ".notified", IntegrationBridge.shared.notices == notices + 1)
+      check(prefix + ".notified", LibraryPublications.shared.notices == notices + 1)
       check(prefix + ".saved", await live.catalog(account: a.id.account, server: a.id.server, library: a.id.library) == expected)
       if first {
         model.plex.songs = [b]
@@ -1204,7 +1204,7 @@ extension QueueLifetime {
       // Only the previously advertised downloads were withdrawn. No
       // observer may see the proposed catalogue before it is confirmed.
       check(prefix + ".unchanged", model.tracks == (first ? [] : [a]) && !model.hasSavedOriginal(a))
-      check(prefix + ".withdrew", retired == [true] && IntegrationBridge.shared.notices == notices + 1)
+      check(prefix + ".withdrew", retired == [true] && LibraryPublications.shared.notices == notices + 1)
       await model.loadMore()
       await model.refresh()
       check(prefix + ".blocked", model.plex.pageStarts == requests)
@@ -1239,13 +1239,13 @@ extension QueueLifetime {
     model.plex.total = 2
     model.plex.lists = fresh
     var retired: [Bool] = []
-    IntegrationBridge.shared.onChange = {
+    LibraryPublications.shared.onChange = {
       if model.musicNeedsReopen {
         retired.append(model.playlists == old && model.tracks == [a]
           && model.downloadsSnapshot == nil && !model.hasSavedOriginal(a))
       }
     }
-    defer { IntegrationBridge.shared.onChange = nil }
+    defer { LibraryPublications.shared.onChange = nil }
     model.plex.beforePlaylists = { writer.arm(fault) }
     let task = Task { @MainActor in await model.refresh() }
     await task.value
@@ -1254,7 +1254,7 @@ extension QueueLifetime {
     check(prefix + ".confirmed", model.playlists == (fault == .cancel ? fresh : old))
     // A confirmed song page is followed by either the confirmed
     // playlists, a withdrawal of stale saved songs, or no further notice.
-    check(prefix + ".notified", IntegrationBridge.shared.notices == model.plex.noticesAtPage + (fault == .failBefore ? 1 : 2))
+    check(prefix + ".notified", LibraryPublications.shared.notices == model.plex.noticesAtPage + (fault == .failBefore ? 1 : 2))
     check(prefix + ".withdrawal", retired == (fault == .failAfter ? [true] : []))
     switch fault {
     case .cancel:
@@ -1386,6 +1386,70 @@ extension QueueLifetime {
     await model.loadMore(retry)
     check(prefix + ".recovered", model.plex.pageStarts == [0, 1, 0] && model.tracks == model.plex.songs
       && model.musicPageAction == nil && model.musicRefreshMessage == nil)
+  }
+
+  enum PlaybackReply: String, CaseIterable {
+    case current, cancelled, source, visit, profile, authorization, person, device, ordinary, denied, unsupported
+  }
+
+  static func heldPlaybackReply(_ w: World, _ reply: PlaybackReply) async throws {
+    let model = w.model, tag = "playback.lock." + reply.rawValue + "."
+    await model.refreshDownloads(context: try unwrap(model.downloadsContext))
+    let track = Track(id: .init(account: "person", server: "fixture", library: "music", key: "stream"),
+                      title: "Synthetic stream", artist: "Synthetic", album: "Fixture",
+                      parts: [.init(id: "p", path: "/library/parts/p/fixture.wav")])
+    let row = QueueEntry(track: track, playbackPolicy: .automatic)
+    guard case .acquisition(let acquire) = model.playback.resolver else { throw FixtureError.setup }
+    let entered = AsyncStream<Void>.makeStream()
+    let release = AsyncStream<Void>.makeStream()
+    model.plex.simulatePlayback = {
+      entered.continuation.finish()
+      for await _ in release.stream {}
+      switch reply {
+      case .ordinary, .denied: throw PlexError.serverAccessRejected
+      case .unsupported: throw MusicError.unsupportedMedia
+      default: throw PlexError.homeProfileSelectionRequired
+      }
+    }
+    let attempt = Task { @MainActor in
+      defer { entered.continuation.finish() }
+      do {
+        let unexpected = try await acquire(row)
+        try await unexpected.close()
+        return false
+      } catch is CancellationError { return reply != .denied && reply != .unsupported }
+      catch PlexError.serverAccessRejected { return reply == .denied }
+      catch PlaybackSourceResolutionError.directPlayUnavailable { return reply == .unsupported }
+      catch { return false }
+    }
+    for await _ in entered.stream {}
+    check(tag + "saved", model.canStart(w.saved.track, policy: .downloadedOnly))
+    check(tag + "started", model.plex.simulatedPlaybackRequests == 1)
+    switch reply {
+    case .cancelled, .ordinary: attempt.cancel()
+    case .source: model.suspendedLeaseGeneration()
+    case .visit: model.libraryPresentationID = UUID()
+    case .profile: model.profileGeneration = UUID()
+    case .authorization: model.authorizationAccountID = "other-owner"
+    case .person: model.accountID = "other-listener"
+    case .device: model.deviceLibraryID = w.device
+    default: break
+    }
+    release.continuation.finish()
+    check(tag + "reply", await attempt.value)
+    await model.profileTask?.value
+    let revoked = [.current, .cancelled, .source, .visit].contains(reply)
+    check(tag + "selection", model.requiresProfileSelection == revoked)
+    check(tag + "chooser", model.chooserContinuations == (revoked ? 1 : 0))
+    if revoked {
+      check(tag + "hidden", model.downloadsSnapshot == nil && model.downloadedPlaylists == nil
+        && !model.canStart(w.saved.track, policy: .downloadedOnly))
+    } else if reply == .ordinary || reply == .denied || reply == .unsupported {
+      check(tag + "retained", model.canStart(w.saved.track, policy: .downloadedOnly))
+    }
+    let leases = await w.store.leases
+    check(tag + "quiet", model.playbackLeaseIDs.isEmpty && leases.isEmpty && model.connectionError == nil
+      && model.musicRefreshMessage == nil && model.plex.attempts == 0)
   }
 
   enum PageInterruption: String, CaseIterable {
@@ -1767,7 +1831,7 @@ extension QueueLifetime {
       guard model.downloadedPlaylists?.snapshots.first?.id == ui.snapshot.id,
             model.canStart(song, policy: .downloadedOnly) else { throw FixtureError.setup }
     }
-    let notifications = IntegrationBridge.shared.notices
+    let notifications = LibraryPublications.shared.notices
     writer.arm(.failAfter)
     do {
       try await live.removeRetention(ui.snapshot.id, account: context.accountID)
@@ -1794,7 +1858,7 @@ extension QueueLifetime {
     check(tag + "quiet", model.plex.discoveryRequests == 0 && model.plex.queriedServers.isEmpty
       && model.plex.pageStarts.isEmpty && model.plex.playlistRequests == 0 && model.plex.attempts == 0)
     check(tag + "unchanged", model.queue == w.legacy.entries && !model.playback.playbackRequested)
-    check(tag + "withdrawal", IntegrationBridge.shared.notices == notifications + (route == .cold ? 0 : 1))
+    check(tag + "withdrawal", LibraryPublications.shared.notices == notifications + (route == .cold ? 0 : 1))
     let reopened = try LibraryStore(root: w.root)
     let restored = AppModel()
     restored.enter(store: reopened, principal: w.context.principal, key: song.id)
@@ -1970,6 +2034,18 @@ extension QueueLifetime {
     for change in DirectSelection.allCases {
       cases.append(("saved.song." + change.rawValue, { try await savedSong($0, change) }))
     }
+    for playlist in [false, true] {
+      for event in SavedInterruption.allCases {
+        cases.append(("validation." + event.rawValue, { try await interruptValidation($0, playlist: playlist, event: event) }))
+      }
+      cases.append(("validation.committed", { try await pauseAfterValidation($0, playlist: playlist) }))
+      cases.append(("validation.failed", { try await replacementFailure($0, playlist: playlist) }))
+    }
+    for control in [nil] + SavedControl.allCases.map(Optional.some) {
+      for late in [false, true] {
+        cases.append(("validation.replaced", { try await supersedeValidation($0, first: control, late: late) }))
+      }
+    }
     for control in SavedControl.allCases {
       for change in SavedChange.allCases {
         cases.append(("saved." + control.rawValue + "." + change.rawValue, {
@@ -1989,6 +2065,9 @@ extension QueueLifetime {
     for mode in HeldAfterSave.allCases {
       cases.append(("saved.read.held-" + mode.rawValue, { try await heldReplyAfterSave($0, mode) }))
     }
+    for reply in PlaybackReply.allCases {
+      cases.append(("playback-lock-" + reply.rawValue, { try await heldPlaybackReply($0, reply) }))
+    }
     for mode in PageInterruption.allCases {
       cases.append(("catalogue-lock", { try await heldLibraryReply($0, mode) }))
     }
@@ -1999,6 +2078,39 @@ extension QueueLifetime {
             try await originalAtOpen($0, device: device, policy: policy, replace: replace)
           }))
         }
+      }
+    }
+    cases.append(("detail.task", { try await detailLifetime($0) }))
+    cases.append(("detail.reopen", { try await uncertainPlaylistSave($0) }))
+    for event in DetailRead.allCases {
+      cases.append(("detail.read." + event.rawValue, { try await readDetail($0, event) }))
+    }
+    for button in DetailButton.allCases {
+      for event in DetailChange.allCases {
+        cases.append(("detail." + button.rawValue + "." + event.rawValue, { try await tapDetail($0, button, event) }))
+      }
+    }
+    for collector in [false, true] {
+      cases.append(("keep.published", { try await interruptedAfterCommit($0, collector: collector) }))
+    }
+    for artwork in [false, true] {
+      cases.append(("keep.retire", { try await retireKeep($0, artwork: artwork) }))
+    }
+    for event in KeepChange.allCases {
+      cases.append(("keep." + event.rawValue, { try await keepPlaylist($0, event) }))
+    }
+    for event in KeepRetry.allCases {
+      cases.append(("keep.retry." + event.rawValue, { try await retryKeep($0, event) }))
+    }
+    for event in CarTrackEvent.allCases {
+      cases.append(("car.track." + event.rawValue, { try await carTrack($0, event) }))
+    }
+    for event in CarListEvent.allCases {
+      cases.append(("car.list." + event.rawValue, { try await carPlaylist($0, event: event) }))
+    }
+    for source in CarSavedSource.allCases {
+      for event in CarSavedEvent.allCases {
+        cases.append(("car." + source.rawValue + "." + event.rawValue, { try await carSaved($0, source, event) }))
       }
     }
     for (name, test) in cases {
@@ -2012,5 +2124,6 @@ extension QueueLifetime {
     print(
       "RESULT passed=\(passes) failed=\(failures) reader_checks=\(reads) released=\(released) provider_requests=\(providerAttempts)"
     )
+    if failures != 0 { exit(1) }
   }
 }

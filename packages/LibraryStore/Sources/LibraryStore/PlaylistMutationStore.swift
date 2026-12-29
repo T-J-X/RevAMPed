@@ -475,11 +475,34 @@ extension LibraryStore {
     }
     private func refreshDocument(_ document: inout PlaylistMutationDocument, snapshot: PlaylistServerSnapshot) throws {
         try snapshot.validate(); try snapshot.entries.forEach { try Self.validateMetadata($0.track) }
-        guard snapshot.scope.account == document.scope.account, snapshot.scope.server == document.scope.server,
-              document.acknowledged == nil || document.acknowledged?.scope == snapshot.scope else { throw PlaylistMutationError.invalidScope }
-        if case .playlist = document.scope.target, snapshot.scope != document.scope { throw PlaylistMutationError.invalidScope }
-        for entry in snapshot.entries where !document.occurrenceMappings.values.contains(entry.id) {
-            document.occurrenceMappings[UUID()] = entry.id
+        guard snapshot.scope.account.utf8.elementsEqual(document.scope.account.utf8),
+              snapshot.scope.server.utf8.elementsEqual(document.scope.server.utf8),
+              case let .playlist(key) = snapshot.scope.target else { throw PlaylistMutationError.invalidScope }
+        for scope in [document.scope, document.acknowledged?.scope].compactMap({ $0 }) {
+            if case let .playlist(previous) = scope.target, !previous.utf8.elementsEqual(key.utf8) {
+                throw PlaylistMutationError.invalidScope
+            }
+        }
+        // Swift equality can hide a changed provider path. Retire a displayed
+        // review even if the rest of the document would compare equal at commit.
+        if let prior = document.acknowledged, prior == snapshot,
+           !zip(prior.entries, snapshot.entries).allSatisfy({ $0.track.matchesDisplayedTrack($1.track) }) {
+            document.revision = UUID()
+        }
+        var known = [String: String](minimumCapacity: document.occurrenceMappings.count)
+        for mapped in document.occurrenceMappings.values {
+            guard known.updateValue(mapped, forKey: mapped) == nil else { throw PlaylistMutationError.invalidSnapshot }
+        }
+        for entry in snapshot.entries {
+            guard entry.track.id.account.utf8.elementsEqual(snapshot.scope.account.utf8),
+                  entry.track.id.server.utf8.elementsEqual(snapshot.scope.server.utf8) else {
+                throw PlaylistMutationError.invalidSnapshot
+            }
+            if let previous = known[entry.id] {
+                guard previous.utf8.elementsEqual(entry.id.utf8) else { throw PlaylistMutationError.invalidSnapshot }
+            } else {
+                document.occurrenceMappings[UUID()] = entry.id
+            }
         }
         document.acknowledged = snapshot
         document.acknowledgedMissing = false
@@ -509,7 +532,9 @@ extension LibraryStore {
             if let old = manifest.playlistMutationDocuments.first(where: { $0.scope == document.scope }) {
                 let before = manifest.remotePlaylistMutations.filter { $0.scope == document.scope }
                 let after = next.remotePlaylistMutations.filter { $0.scope == document.scope }
-                if old != document || before != after { next.playlistMutationDocuments[index].revision = UUID() }
+                if old.revision == document.revision, old != document || before != after {
+                    next.playlistMutationDocuments[index].revision = UUID()
+                }
             }
         }
         try PlaylistMutationDocument.validate(documents: next.playlistMutationDocuments, records: next.remotePlaylistMutations)

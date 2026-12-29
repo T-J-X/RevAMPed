@@ -149,6 +149,7 @@ private actor DownloadedFlowTransport: SyntheticOriginalTransport {
     private let waveBytes: Int
     private var lists: [String: [String]] = ["9": ["101", "101", "102"], "10": ["101"]]
     private var read: DownloadedFlowRead?
+    private var edition: String?
     private var held: (path: String, gate: DownloadedFlowGate)?
     private var events: [Event] = []
     private var denied = 0
@@ -160,6 +161,7 @@ private actor DownloadedFlowTransport: SyntheticOriginalTransport {
     func denyAll() { deniesAll = true }
     func setRows(_ keys: [String], playlist: String = "9") { lists[playlist] = keys }
     func setRead(_ mode: DownloadedFlowRead?) { read = mode }
+    func setEdition(_ value: String) { edition = value }
     func holdMembership(_ gate: DownloadedFlowGate, playlist: String = "9") {
         held = ("/playlists/" + playlist + "/items", gate)
     }
@@ -169,17 +171,18 @@ private actor DownloadedFlowTransport: SyntheticOriginalTransport {
     }
     private func metadata(_ key: String) -> [String: Any] {
         ["type": "playlist", "ratingKey": key, "title": "Saved fixture " + key,
-         "playlistType": "audio", "smart": false, "leafCount": lists[key]?.count ?? 0, "updatedAt": 1_700_000_000]
+         "playlistType": "audio", "smart": true, "leafCount": lists[key]?.count ?? 0, "updatedAt": 1_700_000_000]
     }
     private func track(_ key: String, section: String = "7", occurrence: String? = nil) -> [String: Any] {
+        var media: [String: Any] = ["container": "wav", "audioCodec": "pcm", "audioChannels": 1,
+            "Part": [["id": key, "key": "/library/parts/" + key + "/fixture.wav", "size": waveBytes, "container": "wav"]]]
+        if let edition { media["id"] = edition }
         var row: [String: Any] = [
             "type": "track", "ratingKey": key, "librarySectionID": section,
             "title": "Generated recording " + key, "grandparentTitle": "Fixture artist",
             "parentTitle": "Generated PCM", "duration": 100,
             "thumb": "/library/metadata/" + key + "/thumb/1700000000",
-            "Media": [["container": "wav", "audioCodec": "pcm", "audioChannels": 1,
-                "Part": [["id": "part-" + key, "key": "/library/parts/" + key + "/fixture.wav",
-                          "size": waveBytes, "container": "wav"]]]]
+            "Media": [media]
         ]
         if let occurrence { row["playlistItemID"] = occurrence }
         return row
@@ -210,7 +213,7 @@ private actor DownloadedFlowTransport: SyntheticOriginalTransport {
         if path == "/api/v2/user", method == "GET", url.host == "plex.tv" {
             return try encode(["id": Int64(account)!, "username": "Fixture person"])
         }
-        if path == "/api/v2/resources", method == "GET", url.host == "plex.tv" {
+        if path == "/api/v2/resources", method == "GET", url.host == "clients.plex.tv" {
             let data = try JSONSerialization.data(withJSONObject: [[
                 "clientIdentifier": "fixture-server", "name": "Fixture server", "provides": "server",
                 "accessToken": "synthetic-server-grant",
@@ -333,14 +336,19 @@ struct MacDownloadedPlaylistFlowChecks {
         }
         func context() throws -> MacDownloadedPlaylistContext { try #require(model.captureDownloadedPlaylistContext()) }
         func playlist(_ key: String = "9") -> MusicPlaylist {
-            .init(id: .init(account: account, server: "fixture-server", library: "playlists", key: key),
-                  title: "Saved fixture " + key)
+            model.playlists.first { $0.id.key == key } ??
+                .init(id: .init(account: account, server: "fixture-server", library: "7", key: key),
+                      title: "Saved fixture " + key, isSmart: true)
+        }
+        func review(_ key: String = "9") -> MacPlaylistSaveReview {
+            // A retired review must fail. Busy and denied routes reject before consulting it.
+            .loaded(model.playlistReadIDs[playlist(key).id] ?? UUID())
         }
         func track(_ key: String = "101", account: String? = nil) -> Track {
             .init(id: .init(account: account ?? self.account, server: "fixture-server", library: "7", key: key),
                   title: "Generated recording " + key, artist: "Fixture artist", album: "Generated PCM", duration: 0.1,
                   artworkPath: "/library/metadata/" + key + "/thumb/1700000000",
-                  parts: [.init(id: "part-" + key, path: "/library/parts/" + key + "/fixture.wav", size: Int64(wave.count))])
+                  parts: [.init(id: key, path: "/library/parts/" + key + "/fixture.wav", size: Int64(wave.count))])
         }
         func saved(_ id: String) async throws -> DownloadedPlaylistSnapshot {
             try #require(try await store.downloadedPlaylistSnapshots(account: account).first { $0.id == id })
@@ -538,7 +546,15 @@ struct MacDownloadedPlaylistFlowChecks {
               NSDictionary(dictionary: receipt).isEqual(to: decoded) else { throw DownloadedFlowFailure.rootAdmission }
     }
 
-    private func withFixture(eligible: Bool = true, _ body: (Fixture) async throws -> Void) async throws {
+    private func loadDetail(_ fixture: Fixture, key: String = "9") async throws {
+        let listing = try #require(fixture.model.playlists.first { $0.id.key == key })
+        fixture.model.loadPlaylist(listing)
+        try await waitUntil { !fixture.model.isBusy }
+        _ = try #require(fixture.model.playlistReadIDs[listing.id])
+    }
+
+    private func withFixture(eligible: Bool = true, rows: [String] = ["101", "101", "102"],
+                             _ body: (Fixture) async throws -> Void) async throws {
         let env = ProcessInfo.processInfo.environment
         guard env["REVAMPED_DOWNLOADED_PLAYLIST_ROOT_ONLY"] == "AUTHORIZED",
               let run = env["REVAMPED_DOWNLOADED_PLAYLIST_RUN_ID"], UUID(uuidString: run) != nil,
@@ -568,6 +584,7 @@ struct MacDownloadedPlaylistFlowChecks {
         guard mkdir(transfers.path, 0o700) == 0 else { throw DownloadedFlowFailure.rootAdmission }
         let writer = DownloadedFlowWriter()
         let transport = DownloadedFlowTransport(account: account, waveBytes: wave.count)
+        await transport.setRows(rows)
         let acquisition = DownloadedFlowAcquisition(root: transfers, wave: wave)
         let artworkLoader = DownloadedFlowArtworkLoader()
         let artwork = ArtworkStore(root: root.appending(path: "Artwork", directoryHint: .isDirectory),
@@ -637,6 +654,10 @@ struct MacDownloadedPlaylistFlowChecks {
             #expect(model.outputRouting == nil && !model.transport.isPlaying)
             #expect(!model.findsLyricsAutomatically)
             #expect(model.transport.queueEntries.isEmpty)
+            if eligible {
+                try await loadDetail(fixture)
+                try await loadDetail(fixture, key: "10")
+            }
             try recordActivation("ready")
             try await body(fixture)
             await fixture.clean()
@@ -653,7 +674,8 @@ struct MacDownloadedPlaylistFlowChecks {
     @Test func paginatedCaptureKeepsDuplicatesAndNativeOriginalsAcrossColdReopen() async throws {
         try await withFixture { f in
             let context = try f.context()
-            let saved = try await f.model.captureDownloadedPlaylist(f.playlist(), expectedContext: context)
+            let callsBeforeSave = await f.transport.ledger().count
+            let saved = try await f.model.captureDownloadedPlaylist(f.playlist(), review: f.review(), expectedContext: context)
             let snapshot = try await f.saved(saved.id)
             #expect(saved.kind == .playlist && saved.playlistOrigin == .plex(f.playlist().id))
             #expect(snapshot.occurrences.map(\.track.id.key) == ["101", "101", "102"])
@@ -663,7 +685,7 @@ struct MacDownloadedPlaylistFlowChecks {
             #expect(f.model.downloadedPlaylistOperation?.phase == .ready)
             #expect(!f.model.isTransferringDownloads && !f.model.downloadedPlaylistFlowHasTransfer)
             #expect(f.model.downloadedPlaylistPresentationContext == context)
-            let reads = await f.transport.ledger().filter { $0.path == "/playlists/9/items" }
+            let reads = await f.transport.ledger().dropFirst(callsBeforeSave).filter { $0.path == "/playlists/9/items" }
             #expect(reads.map(\.start) == [0, 2])
             let acquisitions = await f.acquisition.ledger()
             #expect(acquisitions.filter { $0.phase == "transfer" }.map(\.key) == ["101", "102"])
@@ -687,12 +709,44 @@ struct MacDownloadedPlaylistFlowChecks {
         }
     }
 
+    @Test(arguments: [false, true])
+    func savingChecksTheDisplayedOrderAndRequiresAReviewedRetry(changeEdition: Bool) async throws {
+        try await withFixture { f in
+            let context = try f.context()
+            if changeEdition {
+                await f.transport.setEdition("301")
+                try await loadDetail(f)
+            }
+            let displayed = f.playlist(), review = f.review()
+            let gate = await f.gate(.membership)
+            let save = f.trackTask(Task { @MainActor in
+                try await f.model.captureDownloadedPlaylist(displayed, review: review, expectedContext: context)
+            })
+            try await waitUntil { await gate.entered }
+            if changeEdition { await f.transport.setEdition("302") }
+            else { await f.transport.setRows(["101", "102", "101"]) }
+            await gate.release()
+            await #expect(throws: MacDownloadedPlaylistError.playlistChanged) { try await save.value }
+            #expect(try await f.store.downloadedPlaylistSnapshots(account: f.account).isEmpty)
+            #expect(await f.acquisition.ledger().isEmpty)
+            try await loadDetail(f)
+            await #expect(throws: MacDownloadedPlaylistError.playlistChanged) {
+                try await f.model.captureDownloadedPlaylist(displayed, review: review, expectedContext: context)
+            }
+            #expect(await f.acquisition.ledger().isEmpty)
+            let saved = try await f.model.captureDownloadedPlaylist(f.playlist(), review: f.review(), expectedContext: context)
+            #expect(saved.tracks.map(\.id.key) == (changeEdition ? ["101", "101", "102"] : ["101", "102", "101"]))
+            if changeEdition { #expect(saved.tracks.allSatisfy { $0.parts.first?.mediaVersionID == "302" }) }
+            #expect(await f.acquisition.ledger().filter { $0.phase == "transfer" }.count == 2)
+        }
+    }
+
     @Test func partialRetryKeepsFixedIDsAndNeverRefetchesChangedRemoteMembership() async throws {
         try await withFixture { f in
             let context = try f.context()
             await f.acquisition.failNext(key: "102")
             await #expect(throws: LibraryStoreError.transferFailed) {
-                try await f.model.captureDownloadedPlaylist(f.playlist(), expectedContext: context)
+                try await f.model.captureDownloadedPlaylist(f.playlist(), review: f.review(), expectedContext: context)
             }
             let partial = try await f.onlySaved()
             #expect(partial.occurrences.map(\.track.id.key) == ["101", "101", "102"])
@@ -715,22 +769,21 @@ struct MacDownloadedPlaylistFlowChecks {
 
     @Test(arguments: DownloadedFlowRead.allCases)
     fileprivate func emptyIsSavedButFailedMembershipNeverCreatesAnEmptyCopy(read: DownloadedFlowRead) async throws {
-        try await withFixture { f in
+        try await withFixture(rows: read == .empty ? [] : ["101", "101", "102"]) { f in
             let context = try f.context()
-            await f.transport.setRows(["101"], playlist: "10")
-            let previous = try await f.model.captureDownloadedPlaylist(f.playlist("10"), expectedContext: context)
+            let previous = try await f.model.captureDownloadedPlaylist(f.playlist("10"), review: f.review("10"), expectedContext: context)
             let prior = try await f.saved(previous.id)
             let beforeAcquisition = await f.acquisition.ledger().count
             await f.transport.setRead(read)
             if read == .empty {
-                let empty = try await f.model.captureDownloadedPlaylist(f.playlist(), expectedContext: context)
+                let empty = try await f.model.captureDownloadedPlaylist(f.playlist(), review: f.review(), expectedContext: context)
                 let copy = try await f.saved(empty.id)
                 #expect(copy.occurrences.isEmpty && copy.totalOccurrenceCount == 0 && copy.availableOriginalCount == 0)
                 #expect(f.model.downloadedPlaylistOperation?.phase == .ready)
                 #expect(try await f.store.downloadedPlaylistSnapshots(account: f.account).count == 2)
             } else {
                 await #expect(throws: (any Error).self) {
-                    try await f.model.captureDownloadedPlaylist(f.playlist(), expectedContext: context)
+                    try await f.model.captureDownloadedPlaylist(f.playlist(), review: f.review(), expectedContext: context)
                 }
                 #expect(try await f.store.downloadedPlaylistSnapshots(account: f.account).map(\.id) == [previous.id])
                 #expect(try await f.saved(previous.id).occurrences == prior.occurrences)
@@ -743,14 +796,13 @@ struct MacDownloadedPlaylistFlowChecks {
 
     @Test(arguments: DownloadedFlowWrite.allCases)
     fileprivate func manifestFailurePreservesPriorMusicAndNeverPublishesFalseReady(point: DownloadedFlowWrite) async throws {
-        try await withFixture { f in
+        try await withFixture(rows: ["102"]) { f in
             let context = try f.context()
             let original = try await f.seedManual()
-            await f.transport.setRows(["102"])
             let before = try Data(contentsOf: f.root.appending(path: "library-v1.json"))
             f.writer.failNext(point)
             await #expect(throws: (any Error).self) {
-                try await f.model.captureDownloadedPlaylist(f.playlist(), expectedContext: context)
+                try await f.model.captureDownloadedPlaylist(f.playlist(), review: f.review(), expectedContext: context)
             }
             #expect(f.writer.rejectionCount == 1)
             #expect(f.model.downloadedPlaylistOperation?.phase != .ready)
@@ -781,7 +833,7 @@ struct MacDownloadedPlaylistFlowChecks {
             let context = try f.context()
             let gate = await f.gate(point)
             let capture = f.trackTask(Task { @MainActor in
-                try await f.model.captureDownloadedPlaylist(f.playlist(), expectedContext: context)
+                try await f.model.captureDownloadedPlaylist(f.playlist(), review: f.review(), expectedContext: context)
             })
             try await waitUntil { await gate.entered }
             let savedBefore = try await f.store.downloadedPlaylistSnapshots(account: f.account)
@@ -818,7 +870,7 @@ struct MacDownloadedPlaylistFlowChecks {
             let old = try f.context()
             let gate = await f.gate(point)
             let capture = f.trackTask(Task { @MainActor in
-                try await f.model.captureDownloadedPlaylist(f.playlist(), expectedContext: old)
+                try await f.model.captureDownloadedPlaylist(f.playlist(), review: f.review(), expectedContext: old)
             })
             try await waitUntil { await gate.entered }
             let previousSaved = try await f.store.downloadedPlaylistSnapshots(account: f.account)
@@ -836,7 +888,7 @@ struct MacDownloadedPlaylistFlowChecks {
             #expect(current.id != old.id && current.accountID == old.accountID && current.serverID == old.serverID && current.libraryID == old.libraryID)
             #expect(!f.model.matchesDownloadedPlaylistContext(old))
             await #expect(throws: MacDownloadedPlaylistError.busy) {
-                try await f.model.captureDownloadedPlaylist(f.playlist("10"), expectedContext: current)
+                try await f.model.captureDownloadedPlaylist(f.playlist("10"), review: f.review("10"), expectedContext: current)
             }
             try await Task.sleep(for: .milliseconds(25))
             #expect(f.model.isBusy)
@@ -850,7 +902,8 @@ struct MacDownloadedPlaylistFlowChecks {
             #expect(navigation.allSatisfy { $0.path != "/library/sections/8/all" && $0.path != "/playlists/10/items" })
             let ready = try f.context()
             #expect(ready.id != old.id && ready.accountID == old.accountID && ready.libraryID == old.libraryID)
-            let replacement = try await f.model.captureDownloadedPlaylist(f.playlist("10"), expectedContext: ready)
+            try await loadDetail(f, key: "10")
+            let replacement = try await f.model.captureDownloadedPlaylist(f.playlist("10"), review: f.review("10"), expectedContext: ready)
             await f.model.settleDownloadedPlaylistFlowChecks()
             #expect(!f.model.downloadedPlaylistFlowHasTransfer)
             #expect(f.model.downloadedPlaylistPresentationContext == ready)
@@ -875,7 +928,7 @@ struct MacDownloadedPlaylistFlowChecks {
             let old = try f.context()
             let gate = await f.gate(point)
             let capture = f.trackTask(Task { @MainActor in
-                try await f.model.captureDownloadedPlaylist(f.playlist(), expectedContext: old)
+                try await f.model.captureDownloadedPlaylist(f.playlist(), review: f.review(), expectedContext: old)
             })
             try await waitUntil { await gate.entered }
             let savedBefore = try await f.store.downloadedPlaylistSnapshots(account: f.account)
@@ -888,7 +941,7 @@ struct MacDownloadedPlaylistFlowChecks {
             let waiting = try f.context()
             #expect(waiting.id != old.id && waiting.accountID == old.accountID && waiting.libraryID == old.libraryID)
             await #expect(throws: MacDownloadedPlaylistError.busy) {
-                try await f.model.captureDownloadedPlaylist(f.playlist("10"), expectedContext: waiting)
+                try await f.model.captureDownloadedPlaylist(f.playlist("10"), review: f.review("10"), expectedContext: waiting)
             }
             try await Task.sleep(for: .milliseconds(25))
             #expect(f.model.isBusy)
@@ -919,7 +972,7 @@ struct MacDownloadedPlaylistFlowChecks {
             let enrollment = try #require(await f.client.currentVerifiedHomeEnrollment())
             let gate = await f.gate(point)
             let capture = f.trackTask(Task { @MainActor in
-                try await f.model.captureDownloadedPlaylist(f.playlist(), expectedContext: old)
+                try await f.model.captureDownloadedPlaylist(f.playlist(), review: f.review(), expectedContext: old)
             })
             try await waitUntil { await gate.entered }
             let savedBefore = try await f.store.downloadedPlaylistSnapshots(account: f.account)
@@ -963,12 +1016,11 @@ struct MacDownloadedPlaylistFlowChecks {
 
     @Test(arguments: [DownloadedFlowAwait.transfer, .metadata])
     fileprivate func removalDrainsHeldProducerBeforeDeletingAndTombstoneRejectsResurrection(point: DownloadedFlowAwait) async throws {
-        try await withFixture { f in
+        try await withFixture(rows: ["101"]) { f in
             let context = try f.context()
-            await f.transport.setRows(["101"])
             let gate = await f.gate(point)
             let capture = f.trackTask(Task { @MainActor in
-                try await f.model.captureDownloadedPlaylist(f.playlist(), expectedContext: context)
+                try await f.model.captureDownloadedPlaylist(f.playlist(), review: f.review(), expectedContext: context)
             })
             try await waitUntil { await gate.entered }
             let saved = try await f.onlySaved()
@@ -1009,10 +1061,9 @@ struct MacDownloadedPlaylistFlowChecks {
 
     @Test(arguments: DownloadedFlowRemovalWrite.allCases)
     fileprivate func failedRemovalUsesDurableMembershipRatherThanTreatingEveryWriteFailureAsDeletion(point: DownloadedFlowRemovalWrite) async throws {
-        try await withFixture { f in
+        try await withFixture(rows: ["101", "101"]) { f in
             let context = try f.context()
-            await f.transport.setRows(["101", "101"])
-            let saved = try await f.model.captureDownloadedPlaylist(f.playlist(), expectedContext: context)
+            let saved = try await f.model.captureDownloadedPlaylist(f.playlist(), review: f.review(), expectedContext: context)
             let before = try await f.saved(saved.id)
             let original = try #require(await f.store.downloads(account: f.account).first)
             let originalURL = try #require(try await f.store.localURL(for: original.id))
@@ -1094,7 +1145,7 @@ struct MacDownloadedPlaylistFlowChecks {
             let originalURL = try #require(try await f.store.localURL(for: original.id))
             let gate = await f.gate(point)
             let capture = f.trackTask(Task { @MainActor in
-                try await f.model.captureDownloadedPlaylist(f.playlist(), expectedContext: context)
+                try await f.model.captureDownloadedPlaylist(f.playlist(), review: f.review(), expectedContext: context)
             })
             try await waitUntil { await gate.entered }
             let saved = try await f.onlySaved()
@@ -1153,7 +1204,7 @@ struct MacDownloadedPlaylistFlowChecks {
             let originalURL = try #require(try await f.store.localURL(for: original.id))
             let gate = await f.gate(point)
             let capture = f.trackTask(Task { @MainActor in
-                try await f.model.captureDownloadedPlaylist(f.playlist(), expectedContext: old)
+                try await f.model.captureDownloadedPlaylist(f.playlist(), review: f.review(), expectedContext: old)
             })
             try await waitUntil { await gate.entered }
             let saved = try await f.onlySaved()
@@ -1188,7 +1239,7 @@ struct MacDownloadedPlaylistFlowChecks {
                 let waiting = try f.context()
                 #expect(waiting.id != old.id && !f.model.matchesDownloadedPlaylistContext(old))
                 await #expect(throws: MacDownloadedPlaylistError.busy) {
-                    try await f.model.captureDownloadedPlaylist(f.playlist("10"), expectedContext: waiting)
+                    try await f.model.captureDownloadedPlaylist(f.playlist("10"), review: f.review("10"), expectedContext: waiting)
                 }
             }
             try await Task.sleep(for: .milliseconds(25))
@@ -1242,11 +1293,10 @@ struct MacDownloadedPlaylistFlowChecks {
     }
 
     @Test func verifiedSavedOriginalRetrySucceedsWithNoClientAuthorizationOrTransport() async throws {
-        try await withFixture { f in
+        try await withFixture(rows: ["101", "101"]) { f in
             let context = try f.context()
             let original = try await f.seedManual()
-            await f.transport.setRows(["101", "101"])
-            let saved = try await f.model.captureDownloadedPlaylist(f.playlist(), expectedContext: context)
+            let saved = try await f.model.captureDownloadedPlaylist(f.playlist(), review: f.review(), expectedContext: context)
             let before = try await f.saved(saved.id)
             let local = try #require(try await f.store.localURL(for: original.id))
             let clientCalls = await f.transport.ledger().count
@@ -1383,7 +1433,7 @@ struct MacDownloadedPlaylistFlowChecks {
             f.artworkLoader.denyAll()
             f.model.download([missing])
             await #expect(throws: PlexError.downloadEligibilityUnverified) {
-                _ = try await f.model.captureDownloadedPlaylist(playlist, expectedContext: context)
+                _ = try await f.model.captureDownloadedPlaylist(playlist, review: f.review(), expectedContext: context)
             }
             await #expect(throws: PlexError.downloadEligibilityUnverified) {
                 try await f.model.retryDownloadedPlaylist(copy.id, expectedContext: context)
@@ -1451,12 +1501,11 @@ struct MacDownloadedPlaylistFlowChecks {
     }
 
     @Test func removingSavedCopiesPreservesManualSharedOriginalAndActiveStoreLease() async throws {
-        try await withFixture { f in
+        try await withFixture(rows: ["101", "101"]) { f in
             let context = try f.context()
             let original = try await f.seedManual()
-            await f.transport.setRows(["101", "101"])
-            let first = try await f.model.captureDownloadedPlaylist(f.playlist(), expectedContext: context)
-            let second = try await f.model.captureDownloadedPlaylist(f.playlist("10"), expectedContext: context)
+            let first = try await f.model.captureDownloadedPlaylist(f.playlist(), review: f.review(), expectedContext: context)
+            let second = try await f.model.captureDownloadedPlaylist(f.playlist("10"), review: f.review("10"), expectedContext: context)
             #expect(first.id != second.id)
             #expect(await f.acquisition.ledger().isEmpty)
             let storage = try await f.store.downloadsSnapshot(account: f.account)
@@ -1537,7 +1586,7 @@ struct MacDownloadedPlaylistFlowChecks {
             _ = try await f.seedManual()
             await f.acquisition.failNext(key: "102")
             await #expect(throws: LibraryStoreError.transferFailed) {
-                try await f.model.captureDownloadedPlaylist(f.playlist(), expectedContext: context)
+                try await f.model.captureDownloadedPlaylist(f.playlist(), review: f.review(), expectedContext: context)
             }
             let partial = try await f.onlySaved()
             let beforeQueue = await f.store.queue(account: f.account)

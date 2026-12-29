@@ -12,7 +12,11 @@ extension ReviewHost {
     static var deviceSelectionKey: String { "fixture" }
     func removeObject(forKey key: String) {}
     var isRemovingDownloads: Bool { get { false } set {} }
-    func retireDownloadedPlaylistContext() {}
+    var storageWork: Task<Void, Never>? { nil }
+    var playlistReadIDs: [MediaID: UUID] { get { [:] } set {} }
+    func retireDownloadOperation() {}
+    // INSERT private func retireDownloadedPlaylistContext()
+    func retireSavedContext() { retireDownloadedPlaylistContext() }
     func clearDevicePresentation() {
         deviceCollection.deactivate()
         deviceLibraryID = nil
@@ -265,5 +269,167 @@ extension MacPersonalJourney {
         await app.queueSaveTask?.value
         #expect(app.playback.snapshot == old)
         #expect(await live.localMusicQueue(in: library) == old)
+    }
+}
+
+// Detail actions run through the Mac view's handler and the application's
+// Play and Append bodies. No SwiftUI presentation or audio output is implied.
+private extension String {
+    init(localized value: String) { self = value }
+}
+
+// INSERT Device fileprivate struct MacDevicePlaylistContext:
+@MainActor private final class DeviceActions {
+    let model: ReviewHost
+    let snapshot: DevicePlaylistSnapshot
+    let playlistID: DevicePlaylistID
+    let context: MacDevicePlaylistContext?
+    var errorMessage: String?
+
+    init(_ model: ReviewHost, snapshot: DevicePlaylistSnapshot) {
+        self.model = model
+        self.snapshot = snapshot
+        playlistID = snapshot.playlist.id
+        context = MacDevicePlaylistContext.capture(model)
+    }
+
+    // INSERT Device private func submit(_ snapshot:
+
+    func tap(_ tap: MacPersonalJourney.DeviceTap) {
+        let ids: Set<UUID> = [snapshot.entries[2].id, snapshot.entries[1].id]
+        switch tap {
+        case .play: submit(snapshot, ids: nil, enqueue: false)
+        case .selection: submit(snapshot, ids: ids, enqueue: false)
+        case .add: submit(snapshot, ids: ids, enqueue: true)
+        }
+    }
+}
+
+extension MacPersonalJourney {
+    enum DeviceTap: CaseIterable, Sendable { case play, selection, add }
+    enum DeviceChange: CaseIterable, Sendable { case none, unrelated, removal, reordered, deleted, pending, otherPending, reopened }
+
+    private func playlistDetail(_ onCommit: (@Sendable () async -> Void)? = nil) async throws
+        -> (DeviceActions, QueueSnapshot) {
+        let url = folder.root.appendingPathComponent("Second.wav")
+        var signal = try Data(contentsOf: folder.root.appendingPathComponent("LocalFilenameOnly.wav"))
+        signal[48] = 27
+        try signal.write(to: url, options: .withoutOverwriting)
+        let library = try await store.deviceLibrary()
+        _ = try await store.importLocalMusic([url], into: library, batchID: UUID(), policy: .init(minimumFreeBytes: 0))
+        let first = try #require(await store.localMusicRecord(for: local.track.id, in: library))
+        let other = try #require(await store.localMusic(in: library).first(where: { $0.id != first.id }))
+        let playlist = try await store.createDevicePlaylist(title: "Two windows",
+            recordings: [first.id, other.id, first.id], in: library)
+        let item = QueueEntry(track: other.track, playbackPolicy: .automatic)
+        let old = QueueSnapshot(entries: [item], currentID: item.id, position: 0.023)
+        try await store.saveLocalMusicQueue(old, in: library)
+        let app = ReviewHost(host, store, afterCommit: onCommit)
+        await app.returnToDevice(library)
+        try #require(app.playback.snapshot == old)
+        let view = try #require(await app.deviceCollection.snapshot(playlist.id))
+        try #require(view.entries.count == 3)
+        try #require(view.entries.allSatisfy { app.canPlay($0.record.track) })
+        return (DeviceActions(app, snapshot: view), old)
+    }
+
+    @Test(arguments: DeviceTap.allCases, DeviceChange.allCases)
+    func devicePlaylistRetainsTheDisplayedOrder(tap: DeviceTap, change: DeviceChange) async throws {
+        let entered = AsyncStream<Void>.makeStream()
+        let release = AsyncStream<Void>.makeStream()
+        let (view, old) = try await playlistDetail {
+            if change == .pending || change == .otherPending {
+                entered.continuation.finish()
+                for await _ in release.stream {}
+            }
+        }
+        let app = view.model, collection = app.deviceCollection, list = view.playlistID
+        let last = view.snapshot.entries[2].id, command = app.commandID
+        var edit: Task<Bool, Never>?
+        switch change {
+        case .none: break
+        case .unrelated:
+            _ = try #require(await collection.create(title: "Another list"))
+        case .removal:
+            try #require(await collection.remove([last], from: list))
+        case .reordered:
+            try #require(await collection.move([last], in: list, after: nil))
+        case .deleted:
+            try #require(await collection.delete(list))
+        case .pending, .otherPending:
+            edit = Task {
+                defer { entered.continuation.finish() }
+                if change == .otherPending { return await collection.create(title: "Separate list") != nil }
+                return await collection.remove([last], from: list)
+            }
+            for await _ in entered.stream {}
+            #expect(collection.isWorking && collection.playlist(list) == view.snapshot.playlist)
+        case .reopened:
+            collection.deactivate()
+            await collection.activate(library: list.libraryID, projection: try #require(app.deviceMusicProjection))
+        }
+        view.tap(tap)
+        await app.playbackTask?.value
+        release.continuation.finish()
+        if let edit { try #require(await edit.value) }
+        let admitted = change == .none || change == .unrelated || change == .otherPending
+        let tracks = view.snapshot.entries.map { $0.record.track }
+        if admitted {
+            let expected = tap == .play ? tracks : (tap == .add ? [tracks[1]] : []) + Array(tracks.suffix(2))
+            #expect(app.playback.queue.map(\.track) == expected)
+            #expect(Set(app.playback.queue.map(\.id)).count == expected.count)
+            #expect(app.commandID != command && view.errorMessage == nil)
+            if tap == .add { #expect(app.playback.currentEntryID == old.currentID) }
+        } else {
+            #expect(app.playback.snapshot == old)
+            #expect(app.commandID == command)
+            #expect(view.errorMessage != nil || app.message != nil)
+        }
+    }
+
+    @Test(arguments: [DeviceTap.play, .selection])
+    func devicePlaylistRetiresBeforePlayerDispatch(tap: DeviceTap) async throws {
+        let (view, old) = try await playlistDetail()
+        let app = view.model, command = app.commandID
+        view.tap(tap)
+        try #require(app.commandID != command && app.playbackTask != nil)
+        app.deviceCollection.deactivate()
+        await app.playbackTask?.value
+        #expect(app.playback.snapshot == old)
+    }
+
+    @Test(arguments: [DeviceTap.play, .selection], [false, true])
+    func devicePlaylistRechecksSameSessionBeforeDispatch(tap: DeviceTap, unrelated: Bool) async throws {
+        let release = AsyncStream<Void>.makeStream()
+        let (view, old) = try await playlistDetail { for await _ in release.stream {} }
+        let app = view.model, command = app.commandID, collection = app.deviceCollection
+        let scope = app.musicSearchScope, generation = app.deviceMusicProjection?.generation
+        let order = view.snapshot.entries
+        view.tap(tap)
+        try #require(app.commandID != command)
+        let player = try #require(app.playbackTask)
+        // The edit starts on this actor before the queued player task can run.
+        // Hold publication through dispatch. Only the edited playlist may pause.
+        let observed = Task { @MainActor in
+            await player.value
+            let pending = collection.isWorking && collection.playlist(view.playlistID) == view.snapshot.playlist
+            release.continuation.finish()
+            return pending
+        }
+        if unrelated {
+            _ = try #require(await collection.create(title: "Separate list"))
+        } else {
+            try #require(await collection.remove([order[2].id], from: view.playlistID))
+        }
+        #expect(await observed.value)
+        #expect(app.musicSearchScope == scope && app.deviceMusicProjection?.generation == generation)
+        if unrelated {
+            let expected = tap == .play ? order : Array(order.suffix(2))
+            #expect(app.playback.queue.map(\.track) == expected.map { $0.record.track })
+            #expect(app.message == nil)
+        } else {
+            #expect(app.playback.snapshot == old)
+            #expect(app.message?.contains("updating") == true)
+        }
     }
 }

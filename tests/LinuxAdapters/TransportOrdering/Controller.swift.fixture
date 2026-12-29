@@ -108,15 +108,17 @@
 
   func loadCurrent(autoplay: Bool, position: Double = 0) async {
     _ = stopTransport(cancelPreparation: false)
+    // Check the route before looking up the entry, including removal of
+    // the last selection. Count only actual resolution attempts.
+    #if REPLAY_MAC_OUTPUT
+    // INSERT routeStart
+    #endif
     guard let entry = model.current, resolver != nil else {
       phase = .idle
       notify()
       return
     }
     starts += 1
-    #if REPLAY_MAC_OUTPUT
-    // INSERT routeStart
-    #endif
     // INSERT preparation
 
     // Deliver a real command exactly between publication of .preparing and

@@ -12,6 +12,8 @@ CONTROLLER = (ROOT / "packages/PlaybackKit/Sources/PlaybackKit/PlaybackControlle
 APP = (ROOT / "apps/ios/Composition/AppModel.swift").read_text()
 VIEW = (ROOT / "apps/ios/Features/PlayerViews.swift").read_text()
 SAVED = (ROOT / "apps/ios/Features/DownloadedPlaylistViews.swift").read_text()
+SONG = (ROOT / "apps/ios/Features/MusicComponents.swift").read_text()
+DETAIL = (ROOT / "apps/ios/Features/PlaylistViews.swift").read_text()
 SILENCE = (HERE.parent / "PersonalPlaylistJourney.swift").read_text()
 
 
@@ -30,14 +32,62 @@ def playback(first, until=None):
     return span(CONTROLLER, first, until)
 
 
-def saved_action(signature, marker):
+def playlist_action(source, signature, marker, method):
     """Use the actual button or row expression, retaining the displayed snapshot."""
-    if SAVED.count(marker) != 1:
-        raise ValueError("Expected one saved playlist control " + marker)
-    body = SAVED.split(marker)[1].split("{", 1)[1].strip().splitlines()
-    if not body[0].startswith("model.requestSavedPlaylist(") or body[1].strip() != "}":
-        raise ValueError("Review the saved playlist closure " + marker)
+    if source.count(marker) != 1:
+        raise ValueError("Expected one playlist control " + marker)
+    body = source.split(marker)[1].split("{", 1)[1].strip().splitlines()
+    if not body[0].startswith("model." + method + "(") or body[1].strip() != "}":
+        raise ValueError("Review the playlist closure " + marker)
     return "  func " + signature + " -> Task<Bool, Never>? {\n    " + body[0] + "\n  }"
+
+
+def saved_action(signature, marker):
+    return playlist_action(SAVED, signature, marker, "requestSavedPlaylist")
+
+
+def hold_saved_reads(methods):
+    """Only the two phone validation boundaries may be suspended by a test.
+
+    Run the original Store expression on the same task, including its real
+    cancellation checks. The CarPlay and playback resolver paths stay intact.
+    """
+    calls = {
+        "song": "try await store.verifyOriginal(tracks[index], expectedArtifactID: expected)",
+        "playlist": "try await store.verifiedDownloadedPlaylist(expected, account: context.accountID, startingAt: start)",
+    }
+    for route, expression in calls.items():
+        if methods.count(expression) != 1:
+            raise ValueError("Review the saved " + route + " verification boundary")
+        methods = methods.replace(expression, "try await SavedReadHold.run(." + route + ") { " + expression + " }")
+    return methods
+
+
+def detail_task():
+    """Run the actual SwiftUI task before and after its asynchronous read."""
+    detail = span(DETAIL, "struct PlaylistDetailView:", "private struct PlaylistDownloadControls:")
+    start = "        .task(id: request) {"
+    end = "        .task(id: model.downloadsContext)"
+    if detail.count(start) != 1 or detail.count(end) != 1:
+        raise ValueError("Review the playlist read lifetime")
+    task = span(detail, start, end)[len(start):].strip()
+    if task.count("await model.loadPlaylist(playlist)") != 1 or not task.endswith("}"):
+        raise ValueError("Expected one detail read")
+    return (span(detail, "    private struct Request: Equatable {") +
+            "\n    func receive(_ requestID: UUID, context: UUID) async {\n" +
+            "        let request = Request(context: context, playlist: playlist, retry: requestID)\n        " + task)
+
+
+def keep_playlist():
+    """Use the native button task and bind the page and context visible at tap time."""
+    controls = span(DETAIL, "private struct PlaylistDownloadControls:", "\n}\n")
+    button = 'Button(snapshots.isEmpty ? "Download playlist" : "Save a new snapshot",'
+    if controls.count(button) != 1 or "if model.canRequestOfflineOriginals, let page {" not in controls:
+        raise ValueError("Review the saved playlist capture control")
+    action = controls.split(button)[1].split("{", 1)[1].strip().splitlines()
+    if action[0] != "Task { await model.captureDownloadedPlaylist(page: page, context: context) }" or action[1].strip() != "}":
+        raise ValueError("Review the saved playlist capture task")
+    return "  func keep(context: AppModel.DownloadsContext) -> Task<Void, Never> {\n    " + action[0] + "\n  }"
 
 
 def saved_retry():
@@ -98,13 +148,20 @@ def assemble():
             app("    func canPlay("),
             app("    func hasSavedOriginal("),
             app("    func canStart("),
-            app("    func admitPlay(", "    private func clearSelectedPlayback()"),
+            hold_saved_reads(app("    func admitPlay(", "    private func clearSelectedPlayback()")),
             app("    private var musicCommandContext:", "    func togglePlayback()"),
             app("    func selectQueueEntry(_ id: UUID) async", "    /// Admit a button press"),
             app("    func seek(to seconds: Double)"),
             app("    func appendToQueue(", "    private struct MusicIntentInput:"),
             app("    struct DownloadsContext: Equatable, Sendable {"),
             app("    struct DownloadsSnapshot: Sendable {"),
+            app("    struct DownloadOperationSnapshot: Sendable {"),
+            app("    private struct DownloadedPlaylistDraft:", "    private var storedDownloadedPlaylists:"),
+            app("    typealias OriginalAcquisition =", "    @ObservationIgnored private let originalAcquisition:"),
+            app("    var canRequestOfflineOriginals: Bool {"),
+            app("    private func retireDownloadLifetime(", "    /// Producer jobs"),
+            app("    private func acquireOriginal(", "    func retrySavedPlaylistRead("),
+            app("    private func mayContinueDownload(", "    func removeDownload("),
             app("    struct DownloadedPlaylistsPresentation: Sendable {"),
             app("    struct DownloadedPlaylistOperation: Sendable {"),
             app("    var downloadedPlaylistOperation: DownloadedPlaylistOperation? {"),
@@ -115,6 +172,29 @@ def assemble():
             app("    func refreshDownloadedPlaylists(context:", "    func removeDownloadedPlaylist("),
             app("    func refreshDownloads(context:", "    func configureSystemIntegrations()"),
             app("    private static func stableID("),
+        ],
+        "phoneTransport": [
+            app("    func requestAdvance(", "    func seek(to seconds: Double)"),
+            app("    private func intentPause()"),
+        ],
+        "queueObservation": [
+            app("            self.personalPlaylists.cancelVerificationIfQueueChanged(",
+                "            if self.playback.phase == .idle"),
+        ],
+        # Compile the actual library, downloaded song and saved playlist
+        # callbacks. Device intents and vehicle templates are outside this host.
+        "dashboard": [
+            app("    private func requireCurrentPlayback(", "    func setIntentEqualizerEnabled("),
+            app("    struct PlaylistPage: Sendable {", "    /// Captures old handles before clearing presentation."),
+            app("    private func carPlayPlaylistRow(", "    var currentLyricsRecording:"),
+            app("    func configureSystemIntegrations() {", "            pause: {"),
+            """            pause: { throw IntegrationError.notReady },
+            resume: { throw IntegrationError.notReady },
+            next: { throw IntegrationError.notReady },
+            openDownloads: {},""",
+            app("            playDownloadedTrack: {", "            listeningSource: {"),
+            app("            playSavedPlaylist: {", "        libraryObservationID = UUID()"),
+            "    }",
         ],
         "homeLock": [
             app("    private func recoverLockedHomeProfile("),
@@ -131,7 +211,17 @@ def assemble():
             span(VIEW, "    private func hasSurface(context: ActionContext, mount:", "    private var usesDeviceQueueSave:"),
             span(VIEW, "    private struct ActionContext: Equatable {"),
         ],
+        "detailTask": [detail_task()],
+        "detailControls": [
+            keep_playlist(),
+            playlist_action(DETAIL, "play()", 'Button("Play playlist",', "requestPlaylistPlayback"),
+            playlist_action(DETAIL, "select(_ entry: PlaylistEntry)",
+                            "TrackRow(model: model, track: entry.track,", "requestPlaylistPlayback"),
+        ],
         "savedRetry": [saved_retry()],
+        "songControl": [
+            playlist_action(SONG, "play()", 'Button("Play now", systemImage: "play.fill")', "requestPlayback"),
+        ],
         "savedControls": [
             saved_action("play()", 'Button("Play downloads",'),
             saved_action("select(_ row: DownloadedPlaylistOccurrence)", "SavedPlaylistOccurrenceRow(model: model, row: row)"),

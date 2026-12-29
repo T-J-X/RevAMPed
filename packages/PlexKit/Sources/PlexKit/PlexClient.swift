@@ -849,6 +849,8 @@ public actor PlexClient {
     private func originalMediaAuthorization(track: Track, download: Bool, diagnostic: DiagnosticOperation? = nil,
         expectedDownloadPart: MediaPart? = nil) async throws -> (request: AuthorizedRequest, partID: String, sourceSize: Int64?) {
         if download { try requireOriginalEligibility() }
+        let catalogueSize = track.parts.first?.size
+        if !download, let catalogueSize, catalogueSize <= 0 { throw PlexError.incompatibleResponse }
         let epoch = generation
         let diagnostic = diagnostic ?? makeDiagnosticOperation()
         guard try accountID() == track.id.account else { throw MusicError.authenticationRequired }
@@ -884,7 +886,7 @@ public actor PlexClient {
             }
         }
         let freshSize = try Self.checkedMediaFacts([container, item, version, part], for: track.id,
-                                                   byteCount: track.parts.first?.size)
+                                                   byteCount: catalogueSize)
         if let expectedDownloadPart {
             guard expectedDownloadPart.id == partID, expectedDownloadPart.path.utf8.elementsEqual(path.utf8),
                   expectedDownloadPart.mediaVersionID == nil || expectedDownloadPart.mediaVersionID == versionID,
@@ -899,6 +901,7 @@ public actor PlexClient {
         guard partID.utf8.allSatisfy({ (48...57).contains($0) }), path.hasPrefix(prefix),
               path.utf8.count > prefix.utf8.count else { throw PlexError.incompatibleResponse }
         let sessionID = UUID().uuidString
+        var playbackBytes: Int64?
         if !download {
             let connection = try await verifiedConnection(serverID: track.id.server, diagnostic: diagnostic)
             let decision = try await serverRequest(serverID: track.id.server, path: "/music/:/transcode/universal/decision", query: [
@@ -929,15 +932,19 @@ public actor PlexClient {
                   chosen["key"] == nil || chosen.text("key")?.utf8.elementsEqual(path.utf8) == true else {
                 throw MusicError.unsupportedMedia
             }
-            try Self.checkDecision([response, row, decisionMedia, chosen], for: track.id,
-                                   version: version, selected: decisionMedia,
-                                   byteCount: freshSize ?? track.parts.first?.size)
+            let decisionSize = try Self.checkDecision([response, row, decisionMedia, chosen], for: track.id,
+                                                      version: version, selected: decisionMedia,
+                                                      byteCount: freshSize ?? catalogueSize)
+            // Each declaration has been checked against the others. When all
+            // are absent the first admitted range still establishes the size.
+            playbackBytes = decisionSize ?? freshSize ?? catalogueSize
         }
         let purpose: AuthorizedRequest.Purpose = !download ? .read :
             (transport is any SyntheticOriginalTransport ? .syntheticOriginal : .originalDownload)
         let request = try await authorizedRequest(serverID: track.id.server, path: path,
             query: download ? [URLQueryItem(name: "download", value: "1")] : [],
-            headers: ["X-Plex-Session-Identifier": sessionID, "Accept": "*/*"], purpose: purpose, diagnostic: diagnostic)
+            headers: ["X-Plex-Session-Identifier": sessionID, "Accept": "*/*"], purpose: purpose,
+            expectedOriginalBytes: playbackBytes, diagnostic: diagnostic)
         try check(epoch)
         guard let issued = metadata.serverGrant, request.isCurrent,
               issued == serverGrants.id(for: track.id.server) else { throw CancellationError() }
@@ -1085,7 +1092,7 @@ public actor PlexClient {
     /// The server may omit redundant information. A conflicting declaration
     /// anywhere in this single-version answer invalidates the decision.
     private static func checkDecision(_ nodes: [WireObject], for id: MediaID, version: WireObject,
-                                      selected: WireObject, byteCount: Int64?) throws {
+                                      selected: WireObject, byteCount: Int64?) throws -> Int64? {
         if let value = selected["id"] {
             guard let selectedID = value.string, !selectedID.isEmpty,
                   version.text("id") == selectedID else {
@@ -1093,7 +1100,7 @@ public actor PlexClient {
             }
         }
         do {
-            _ = try checkedMediaFacts(nodes, for: id, byteCount: byteCount)
+            return try checkedMediaFacts(nodes, for: id, byteCount: byteCount)
         } catch {
             throw MusicError.unsupportedMedia
         }
@@ -1113,14 +1120,13 @@ public actor PlexClient {
                   node["decision"] == nil || node.text("decision") == "directplay" else {
                 throw PlexError.incompatibleResponse
             }
-            guard let raw = node["size"] else { continue }
             // MediaContainer.size counts rows. Descendant sizes refer to bytes.
             if index == 0 {
-                guard raw.string == "1" else { throw PlexError.incompatibleResponse }
+                guard node["size"] == nil || node.text("size") == "1" else { throw PlexError.incompatibleResponse }
                 continue
             }
-            guard let text = raw.string, let value = Int64(text), value > 0, String(value) == text,
-                  byteCount == nil || byteCount == value, declaredSize == nil || declaredSize == value else {
+            guard let value = try PlexWire.originalByteCount(node) else { continue }
+            guard byteCount == nil || byteCount == value, declaredSize == nil || declaredSize == value else {
                 throw PlexError.incompatibleResponse
             }
             declaredSize = value
@@ -1442,7 +1448,8 @@ public actor PlexClient {
     }
 
     private func authorizedRequest(serverID: String, path: String, query: [URLQueryItem] = [], headers: [String: String] = [:],
-                                   purpose: AuthorizedRequest.Purpose = .read, diagnostic: DiagnosticOperation? = nil) async throws -> AuthorizedRequest {
+                                   purpose: AuthorizedRequest.Purpose = .read, expectedOriginalBytes: Int64? = nil,
+                                   diagnostic: DiagnosticOperation? = nil) async throws -> AuthorizedRequest {
         try ensureOnlineAccess()
         let epoch = generation
         let diagnostic = diagnostic ?? makeDiagnosticOperation()
@@ -1458,7 +1465,7 @@ public actor PlexClient {
         let url = try SecureOrigin.endpoint(connection.url, path: path, query: query)
         return try serverGrants.request(server: serverID, url: url,
             headers: Self.headers(clientID: device.clientID, token: token).merging(headers) { _, new in new },
-            purpose: purpose)
+            purpose: purpose, expectedOriginalBytes: expectedOriginalBytes)
     }
 
     private func serverRequest(serverID: String, path: String, query: [URLQueryItem] = [], headers: [String: String] = [:],

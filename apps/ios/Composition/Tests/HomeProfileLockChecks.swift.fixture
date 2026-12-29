@@ -360,12 +360,14 @@ private actor HomeTransport: SyntheticOriginalTransport {
                 await fixture.model.refresh()
             } else {
                 await fixture.transport.arm("/playlists/90/items", .init(status: 401), count: 2)
-                _ = await fixture.model.loadPlaylist(fixture.model.playlists[0])
+                let result = await fixture.model.loadPlaylist(fixture.model.playlists[0])
+                guard case .failed(let message) = result else { preconditionFailure("Expected a local playlist failure") }
+                check(!message.isEmpty)
             }
             if name == "timeout" {
                 check(fixture.model.connectionError != nil && fixture.model.musicRefreshMessage != nil)
             } else {
-                check(fixture.model.error != nil)
+                check(fixture.model.error == nil)
             }
             check(fixture.model.accountID == "1" && fixture.model.canUseSelectedLibrary)
             check(fixture.model.canPlay(fixture.retainedTrack) && fixture.model.offlineTracks.count == 1)

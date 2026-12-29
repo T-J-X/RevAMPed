@@ -59,9 +59,10 @@ enum JSONValue: Codable, Sendable, Equatable {
         if container.decodeNil() { self = .null }
         else if let value = try? container.decode(Bool.self) { self = .bool(value) }
         else if let value = try? container.decode(Int64.self) {
-            // Never turn an inexact catalogue identifier into the nearest
-            // edition. Preserve the historical numeric section spellings.
-            if decoder.codingPath.last?.stringValue == "id",
+            // JSONDecoder may round a fractional number into an integer.
+            // Keep identifiers and declared byte counts exact.
+            let field = decoder.codingPath.last?.stringValue
+            if field == "id" || field == "size",
                let exact = try? container.decode(Decimal.self), exact != Decimal(value) {
                 self = .decimal(NSDecimalNumber(decimal: exact).doubleValue)
             } else { self = .integer(value) }
@@ -143,6 +144,16 @@ enum PlexWire {
         }
     }
 
+    /// Omission is supported for old servers. A malformed declaration is
+    /// not permission for an arbitrary first range to define the original.
+    static func originalByteCount(_ node: WireObject) throws -> Int64? {
+        guard let raw = node["size"] else { return nil }
+        guard let text = raw.string, let count = Int64(text), count > 0, String(count) == text else {
+            throw PlexError.incompatibleResponse
+        }
+        return count
+    }
+
     /// A missing Media.id is supported on legacy rows. A supplied ID
     /// names a particular version and must survive refresh unchanged.
     static func mediaVersionID(_ version: WireObject) throws -> String? {
@@ -172,9 +183,13 @@ enum PlexWire {
             guard let version = row.object else { return [] }
             let versionID: String?
             let selections = version.objects("Part")
+            let sizes: [Int64?]
             do {
                 try checkCatalogSource(version, server: server, section: section)
-                for part in selections { try checkCatalogSource(part, server: server, section: section) }
+                sizes = try selections.map { part in
+                    try checkCatalogSource(part, server: server, section: section)
+                    return try originalByteCount(part)
+                }
                 versionID = try mediaVersionID(version)
             } catch {
                 // A malformed alternative must neither replace the first
@@ -182,7 +197,7 @@ enum PlexWire {
                 guard index > 0 else { throw error }
                 return []
             }
-            return try selections.map { part in
+            return try zip(selections, sizes).map { part, size in
                 let stream = part.objects("Stream").first { $0.number("streamType") == 2 }
                 let quality = AudioQuality(codec: stream?.text("codec") ?? version.text("audioCodec"),
                     container: part.text("container") ?? version.text("container"),
@@ -190,8 +205,7 @@ enum PlexWire {
                     bitDepth: stream?.number("bitDepth"), channels: stream?.number("channels") ?? version.number("audioChannels"),
                     bitrateKbps: stream?.number("bitrate") ?? version.number("bitrate"))
                 return MediaPart(id: try identifier(part.text("id")), path: try identifier(part.text("key")),
-                                 size: part.text("size").flatMap(Int64.init).flatMap { $0 >= 0 ? $0 : nil },
-                                 quality: quality, mediaVersionID: versionID)
+                                 size: size, quality: quality, mediaVersionID: versionID)
             }
         }
         let rating = item["userRating"]?.double.flatMap { raw -> Rating? in

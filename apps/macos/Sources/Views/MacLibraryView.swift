@@ -759,6 +759,14 @@ private struct MacRoutedCollection: View {
             case .playlist(let id):
                 if let playlist = model.playlists.first(where: { $0.id == id }) {
                     MacCollectionDetail(model: model, title: playlist.title, subtitle: playlist.summary, seed: id.key, rows: MacSongRow.playlist(playlist.entries), isPlaylist: true, usesTrackArtwork: false)
+                        .safeAreaInset(edge: .bottom) {
+                            if model.canRequestOfflineOriginals, let read = model.playlistReadIDs[playlist.id],
+                               let context = model.captureDownloadedPlaylistContext() {
+                                MacDownloadedPlaylistCaptureButton(model: model, playlist: playlist,
+                                    review: .loaded(read), context: context)
+                                    .padding()
+                            }
+                        }
                         .task(id: playlist.id) { model.loadPlaylist(playlist) }
                 } else { missingCollection }
             }

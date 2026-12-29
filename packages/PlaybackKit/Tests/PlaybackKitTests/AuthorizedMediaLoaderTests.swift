@@ -32,6 +32,45 @@ struct AuthorizedMediaLoaderTests {
         #expect(await transport.limits == [4, 4])
     }
 
+    @Test(arguments: [Int64(1), 8, Int64.max])
+    func aDeclaredLengthIsLocalToThisReader(bytes: Int64) async throws {
+        let authorization = AuthorizedRequest(url: URL(string: "https://range-fixture.invalid/original")!,
+            headers: [:], expectedOriginalBytes: bytes, isCurrent: { true }, reject: { true })
+        let replies = ScriptedRangeReplies([
+            rangeReply(offset: 0, total: bytes == 1 ? 2 : 1, tag: nil, bytes: [9]),
+            rangeReply(offset: 0, total: bytes, tag: "\"matched\"", bytes: [3])
+        ])
+        let loader = try AuthorizedMediaLoader(authorization: authorization, transport: { request, limit in
+            try await replies.send(request, limit: limit)
+        }, validatorPolicy: .reportUnverified)
+        defer { loader.cancel() }
+        let sink = RangeSink()
+        #expect(await attempt(loader, sink: sink, count: 1) == .failure(.invalidResponse))
+        #expect(loader.rangeConsistency == .notStarted && sink.deliveries.isEmpty)
+        #expect(await attempt(loader, sink: sink, count: 1) == .success)
+        #expect(loader.rangeConsistency == .strongValidator && sink.bytes == Data([3]))
+        let sent = await replies.requests
+        #expect(sent.count == 2)
+        for request in sent {
+            let names = Set((request.allHTTPHeaderFields ?? [:]).keys.map { $0.lowercased() })
+            #expect(names == ["range", "accept-encoding"])
+        }
+        #expect(String(reflecting: authorization) == "AuthorizedRequest(redacted)")
+        #expect(Mirror(reflecting: authorization).children.isEmpty)
+    }
+
+    @Test(arguments: [Int64(0), -1, Int64.min])
+    func invalidOriginalSizesAreRejectedAtConstruction(bytes: Int64) {
+        let authorization = AuthorizedRequest(url: URL(string: "https://range-fixture.invalid/original")!,
+            headers: [:], expectedOriginalBytes: bytes, isCurrent: { true }, reject: { true })
+        #expect(throws: MusicError.invalidResponse) {
+            _ = try AuthorizedMediaLoader(authorization: authorization, transport: { _, _ in
+                Issue.record("Dispatched a request with an impossible size")
+                throw MusicError.invalidResponse
+            })
+        }
+    }
+
     @Test func equalLengthChangedValidatorNeverDeliversSplicedBytes() async throws {
         let transport = ScriptedRangeReplies([
             rangeReply(offset: 0, total: 8, tag: "\"edition-A\"", bytes: [1, 2, 3, 4]),

@@ -54,7 +54,7 @@ extension LibraryStore {
         try await client.validateVerifiedHomeEnrollment(enrollment)
         try Self.checkDownloadCancellation()
         try Self.validateMetadata(track)
-        guard track.id.account == enrollment.profileID, track.parts.first == part, !retentionID.isEmpty else {
+        guard track.id.account == enrollment.profileID, track.parts.first?.matchesOriginalPart(part) == true, !retentionID.isEmpty else {
             throw LibraryStoreError.invalidScope
         }
         guard !activeDownloads.contains(track.id) else { throw LibraryStoreError.downloadInProgress }
@@ -142,25 +142,28 @@ extension LibraryStore {
                           metadataInspector: @Sendable (URL) async throws -> AudioQuality) async throws -> OfflineTrack {
         try Self.checkDownloadCancellation()
         try Self.validateMetadata(track)
-        guard track.parts.contains(part), !retentionID.isEmpty else { throw LibraryStoreError.invalidScope }
+        guard let selected = track.selectingOriginal(part), !retentionID.isEmpty else { throw LibraryStoreError.invalidScope }
+        try checkDownloadCollection(track: selected, bytes: part.size, retentionID: retentionID)
         guard !activeDownloads.contains(track.id) else { throw LibraryStoreError.downloadInProgress }
         guard request.isCurrent else { throw MusicError.cancelled }
         guard request.url.scheme?.lowercased() == "https", request.url.host != nil,
               request.url.user == nil, request.url.password == nil, request.url.fragment == nil,
-              request.url.path == URLComponents(string: part.path)?.path else { throw MusicError.unsafeURL }
+              let path = URLComponents(string: part.path)?.percentEncodedPath,
+              let requested = URLComponents(url: request.url, resolvingAgainstBaseURL: false),
+              requested.percentEncodedPath == path else { throw MusicError.unsafeURL }
         guard maximumBytes > 0, minimumFreeBytes >= 0,
               part.size == nil || (part.size! > 0 && part.size! <= maximumBytes) else { throw LibraryStoreError.transferTooLarge }
         if let index = manifest.artifacts.firstIndex(where: {
             guard $0.item.id == track.id, !$0.retentionIDs.isEmpty,
                   let stored = $0.selectedOriginal?.parts.first else { return false }
             return stored.id.utf8.elementsEqual(part.id.utf8) && stored.path.utf8.elementsEqual(part.path.utf8)
-                && stored.size == part.size && stored.mediaVersionID == part.mediaVersionID
+                && stored.size == part.size && stored.sameOriginalVersion(as: part)
         }), (try? verifiedURL(manifest.artifacts[index])) != nil {
-            try checkDownloadCollection(track: track, retentionID: retentionID)
+            guard let item = manifest.artifacts[index].selectedItem else { throw LibraryStoreError.invalidManifest }
+            try checkDownloadCollection(track: item.track, bytes: item.bytes, retentionID: retentionID)
             var next = manifest
             retireAbandonedDownloadJobs(in: &next, trackID: track.id)
             next.artifacts[index].retentionIDs.insert(retentionID)
-            guard let item = next.artifacts[index].selectedItem else { throw LibraryStoreError.invalidManifest }
             next.jobs.append(DownloadJob(id: UUID(), track: track, retentionID: retentionID, state: .ready,
                 bytesReceived: 0, expectedBytes: part.size, createdAt: .now,
                 completedArtifactID: item.artifactID, completionKind: .reused))
@@ -245,9 +248,15 @@ extension LibraryStore {
         }
     }
 
-    private func checkDownloadCollection(track: Track, retentionID: String) throws {
+    func checkDownloadCollection(track: Track, bytes: Int64? = nil, retentionID: String) throws {
+        try requireCurrentManifest()
+        // Swift dictionary keys fold Unicode spelling. Never let two different
+        // resources alias a single active recording, including after suspension.
+        guard !manifest.artifacts.contains(where: {
+            $0.item.id == track.id && !$0.item.id.hasSameSource(as: track.id)
+        }) else { throw LibraryStoreError.invalidScope }
         if let collection = manifest.collections.first(where: { $0.account == track.id.account && $0.id == retentionID }),
-           !collection.tracks.contains(where: { $0.id == track.id }) { throw MusicError.cancelled }
+           !collection.protects(track, bytes: bytes) { throw MusicError.cancelled }
     }
 
     /// Keeps the established request, redirect, progress and session policy on the production path.
@@ -299,6 +308,7 @@ extension LibraryStore {
         guard values.isRegularFile == true, values.isSymbolicLink != true else { throw LibraryStoreError.corruptFile }
         let bytes = Int64(values.fileSize ?? 0)
         guard bytes > 0, part.size == nil || part.size == bytes else { throw LibraryStoreError.sizeMismatch }
+        try checkDownloadCollection(track: selected, bytes: bytes, retentionID: retentionID)
         let control = ManagedOriginalControl()
         let copied: ManagedOriginal
         do {
@@ -336,15 +346,16 @@ extension LibraryStore {
             // completion fence rechecks current enrollment through the actual commit.
             try Self.checkDownloadCancellation()
             guard retentionGenerations[retentionKey, default: 0] == retentionGeneration else { throw MusicError.cancelled }
-            try checkDownloadCollection(track: track, retentionID: retentionID)
+            try checkDownloadCollection(track: selected, bytes: copied.bytes, retentionID: retentionID)
             let hash = copied.sha256
             let verifiedDate = copied.modificationDate
             let item = OfflineTrack(artifactID: id, track: selected, bytes: copied.bytes, quality: .original, storedAudioQuality: storedQuality, addedAt: .now)
             // Actor reentrancy during AVFoundation inspection is safe: merge against current state.
             let previous = manifest.artifacts.filter { $0.item.id == track.id && !$0.retentionIDs.isEmpty }
             var retention = previous.reduce(into: Set([retentionID])) { $0.formUnion($1.retentionIDs) }
-            for collection in manifest.collections where collection.account == track.id.account && collection.tracks.contains(where: { $0.id == track.id }) {
-                retention.insert(collection.id)
+            for collection in manifest.collections where collection.account == track.id.account {
+                if collection.protects(selected, bytes: copied.bytes) { retention.insert(collection.id) }
+                else if collection.kind == .playlist { retention.remove(collection.id) }
             }
             var next = manifest
             for index in next.artifacts.indices where next.artifacts[index].item.id == track.id { next.artifacts[index].retentionIDs = [] }
