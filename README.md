@@ -17,7 +17,8 @@ A native player for your personal Plex collection and music files.</p>
 
 Your records, your queue, optional listening history. Pick an album and let its colours carry into Now Playing. Build a mix around a favourite track, or keep a verified original for offline listening.
 
-> **Private development source · no installable release yet.** The [recovered Swift apps](docs/IMPORT_STATUS_2026-12-26.md), portable core and Android and Windows studies are available for source review. Synthetic checks exercise selected playback and library paths; strict codec qualification and native device acceptance remain open. [Read the qualification status](docs/cloud/README.md) before using a build with a real library.
+> **Development source · no installable release yet.** The [recovered Swift apps](docs/IMPORT_STATUS_2026-12-26.md), portable core and Android and Windows studies are available for review.
+> [C81 results](docs/cloud/RELEASE_REVIEW.md) record 15 direct-seek and three forward-only codec failures. Native builds and audio output still need device testing. Start with the [synthetic checks](docs/cloud/README.md).
 
 <picture>
   <source media="(max-width: 600px)" srcset="docs/readme-assets/rev-flow-narrow.svg">
@@ -45,16 +46,17 @@ The Apple source keeps three listening journeys separate. Try them first with sy
 - **Audio Details** separates the source file, delivery, processing and output. A lossless file alone cannot establish what reached your headphones. The ten-band equalizer and transition engine have [measured synthetic checks](docs/cloud/CODECS.md). Continuous device output still needs testing.
 
 <details>
-<summary>Five original app icon choices</summary>
+<summary>Compare the six Mac app icons</summary>
 
 <p align="center">
+  <img src="apps/macos/Resources/IconChoices/icon-prism-pulse-preview.png" width="15%" alt="Prism Pulse">
   <img src="apps/macos/Resources/IconChoices/icon-midnight-preview.png" width="15%" alt="Midnight">
   <img src="apps/macos/Resources/IconChoices/icon-aurora-preview.png" width="15%" alt="Aurora">
   <img src="apps/macos/Resources/IconChoices/icon-electric-preview.png" width="15%" alt="Electric">
   <img src="apps/macos/Resources/IconChoices/icon-ember-preview.png" width="15%" alt="Ember">
   <img src="apps/macos/Resources/IconChoices/icon-pearl-preview.png" width="15%" alt="Pearl">
 </p>
-<p align="center"><sub>Midnight, Aurora, Electric, Ember and Pearl alongside Prism Pulse.</sub></p>
+<p align="center"><sub>Prism Pulse (default), Midnight, Aurora, Electric, Ember and Pearl.</sub></p>
 
 </details>
 
