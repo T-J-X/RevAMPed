@@ -10,6 +10,79 @@ struct RetainedOriginalSelectionTests {
         Track(id: id ?? self.id, title: "Synthetic", artist: "Study", album: "Session",
               parts: [.init(id: part, path: path ?? self.path, size: size)])
     }
+    @Test func playlistListingAllowsANoteButKeepsTheListenerAndOrder() {
+        let rows = [PlaylistEntry(id: "a", track: track()), PlaylistEntry(id: "b", track: track())]
+        let list = MusicPlaylist(id: id, title: "Morning", entries: rows, totalCount: 2)
+        var revised = list
+        revised.summary = "A new note"
+        #expect(list.hasSameListing(as: revised))
+        revised.title = "Evening"
+        #expect(!list.hasSameListing(as: revised))
+        revised = list
+        revised.entries.reverse()
+        #expect(!list.hasSameListing(as: revised))
+        revised = list
+        revised.totalCount = nil
+        #expect(!list.hasSameListing(as: revised))
+        revised = list
+        revised.isSmart.toggle()
+        #expect(!list.hasSameListing(as: revised))
+        let other = MediaID(account: "guest", server: id.server, library: id.library, key: id.key)
+        #expect(!list.hasSameListing(as: .init(id: other, title: list.title, entries: rows, totalCount: 2)))
+    }
+
+    @Test func playlistRequiresCompleteOccurrencesButCanSpanSectionsOfOneServer() {
+        let another = MediaID(account: id.account, server: id.server, library: "performances", key: "8")
+        let a = PlaylistEntry(id: "a", track: track())
+        let b = PlaylistEntry(id: "b", track: track(id: another))
+        let again = PlaylistEntry(id: "c", track: a.track)
+        let rows = [a, b, again]
+        var playlist = MusicPlaylist(id: id, title: "Trip", totalCount: 3)
+        #expect(playlist.matchesDisplayedEntries(rows, fetched: rows))
+        #expect(!playlist.matchesDisplayedEntries(rows, fetched: [again, b, a]))
+        #expect(!playlist.acceptsEntries([a, b]))
+        #expect(!playlist.acceptsEntries([a, b, a]))
+        #expect(!playlist.acceptsEntries([a, b, .init(id: "", track: a.track)]))
+        #expect(!playlist.acceptsEntries([]))
+        playlist.totalCount = 0
+        #expect(playlist.acceptsEntries([]))
+        #expect(!playlist.acceptsEntries(rows))
+        playlist.totalCount = nil
+        #expect(playlist.acceptsEntries([]))
+        #expect(playlist.acceptsEntries(rows))
+        #expect(!playlist.matchesDisplayedEntries(rows, fetched: [a, b]))
+        for wrong in [MediaID(account: "guest", server: id.server, library: id.library, key: id.key),
+                      MediaID(account: id.account, server: "changed", library: id.library, key: id.key),
+                      MediaID(account: id.account, server: id.server, library: "", key: id.key),
+                      MediaID(account: id.account, server: id.server, library: id.library, key: "")] {
+            #expect(!playlist.acceptsEntries([.init(id: "a", track: track(id: wrong))]))
+        }
+    }
+
+    @Test(arguments: ["row", "recording", "section", "part", "path", "version", "alternate", "artist", "title", "size"])
+    func playlistRechecksTheDisplayedSourceAndMetadata(_ change: String) {
+        let playlist = MusicPlaylist(id: id, title: "Playlist", totalCount: 1)
+        func row(_ updating: Bool) -> PlaylistEntry {
+            // The paired opaque strings are canonically equivalent as Swift text.
+            func value(_ field: String) -> String { updating && change == field ? "e\u{301}" : "é" }
+            var song = track(id: .init(account: id.account, server: id.server,
+                                       library: value("section"), key: value("recording")))
+            song.parts = [
+                .init(id: value("part"), path: "/\(value("path"))", size: updating && change == "size" ? 51 : 50,
+                      mediaVersionID: value("version")),
+                .init(id: value("alternate"), path: "/other")
+            ]
+            if updating && change == "artist" { song.artist = "Other" }
+            if updating && change == "title" { song.title = "Changed" }
+            return .init(id: value("row"), track: song)
+        }
+        let seen = [row(false)], fetched = [row(true)]
+        #expect(playlist.acceptsEntries(seen))
+        #expect(playlist.acceptsEntries(fetched))
+        #expect(playlist.matchesDisplayedEntries(seen, fetched: seen))
+        #expect(!playlist.matchesDisplayedEntries(seen, fetched: fetched))
+    }
+
     @Test func savedVersionSurvivesMeasuredEditionAndLegacyDecoding() throws {
         let old = Data(#"{"id":"1","path":"/library/parts/1/Original.wav","quality":{}}"#.utf8)
         let legacy = try JSONDecoder().decode(MediaPart.self, from: old)

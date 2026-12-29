@@ -223,6 +223,148 @@ struct DownloadedCollectionOccurrenceTests {
         #expect(await store.leases.isEmpty)
     }
 
+    @Test(arguments: ["same", "note", "partial", "legacy", "part", "path", "spelling", "length", "version", "mixed"])
+    func savedPlaylistProtectsOnlyAnAvailableEdition(_ variant: String) async throws {
+        let root = try directory(); defer { try? FileManager.default.removeItem(at: root) }
+        let source = try wave(at: root)
+        let bytes = Int64(try Data(contentsOf: source).count)
+        let store = try LibraryStore(root: root)
+        var local = track()
+        let part = MediaPart(id: "part", path: "/library/parts/1/Café.wav", mediaVersionID: "11")
+        local.parts = [part]
+        let copy = try await store.importOriginalFile(source, track: local, part: part, retentionID: "manual")
+        var request = local
+        request.parts = [.init(id: variant == "part" ? "other" : part.id,
+            path: variant == "path" ? "/library/parts/1/else.wav" : variant == "spelling"
+                ? "/library/parts/1/Cafe\u{301}.wav" : part.path,
+            size: variant == "length" ? bytes + 1 : bytes,
+            mediaVersionID: variant == "legacy" ? nil : ["version", "mixed"].contains(variant) ? "12" : "11")]
+        if variant == "note" { request.title = "Edited title" }
+        if variant == "partial" { request.parts = [] }
+        let matching = ["same", "note", "partial", "legacy"].contains(variant)
+        let rows = [DownloadedPlaylistOccurrence(track: request), .init(track: variant == "mixed" ? local : request)]
+        try await store.saveDownloadedPlaylistSnapshot(collectionID: "trip", account: account,
+            title: "Trip", occurrences: rows)
+        let listing = try #require(try await store.downloadedPlaylistSnapshots(account: account).first)
+        let expected = matching ? Set(rows.map(\.id)) : variant == "mixed" ? [rows[1].id] : Set<UUID>()
+        #expect(listing.availableOccurrenceIDs == expected)
+        let protected = try #require(await store.manifest.artifacts.first)
+        #expect(protected.retentionIDs.contains("trip") == !expected.isEmpty)
+        try await store.removeRetention("manual", account: account, matching: copy)
+        let reopened = try LibraryStore(root: root)
+        let remaining = await reopened.downloads(account: account)
+        #expect(remaining.map(\.artifactID) == (expected.isEmpty ? [] : [copy.artifactID]))
+        let again = try #require(try await reopened.downloadedPlaylistSnapshots(account: account).first)
+        #expect(again.occurrences == rows && again.availableOccurrenceIDs == expected)
+    }
+
+    @Test(arguments: ["path", "part", "version", "origin"])
+    func replayingASnapshotRequiresTheSameOpaqueResources(_ change: String) async throws {
+        let root = try directory(); defer { try? FileManager.default.removeItem(at: root) }
+        let store = try LibraryStore(root: root)
+        let row = UUID()
+        func capture(_ updated: Bool) async throws -> DownloadCollection {
+            func opaque(_ field: String) -> String { updated && field == change ? "e\u{301}" : "é" }
+            var a = track()
+            a.parts = [.init(id: opaque("part"), path: "/library/parts/7/\(opaque("path")).wav",
+                             mediaVersionID: opaque("version"))]
+            let origin = MediaID(account: account, server: a.id.server, library: a.id.library, key: opaque("origin"))
+            return try await store.saveDownloadedPlaylistSnapshot(collectionID: "trip", account: account,
+                title: "Trip", origin: .plex(origin), occurrences: [.init(id: row, track: a)])
+        }
+        let first = try await capture(false)
+        let published = try Data(contentsOf: manifestURL(root))
+        #expect(try await capture(false).savedAt == first.savedAt)
+        await #expect(throws: LibraryStoreError.invalidPlaylist) { try await capture(true) }
+        #expect(try Data(contentsOf: manifestURL(root)) == published)
+        #expect(try await store.downloadedPlaylistSnapshots(account: account).first?.occurrences.first?.id == row)
+    }
+
+    @Test(arguments: ["part", "path", "version", "list", "row"])
+    func remoteReviewDoesNotSurviveAChangedResourceSpelling(_ change: String) async throws {
+        let root = try directory(); defer { try? FileManager.default.removeItem(at: root) }
+        let store = try LibraryStore(root: root)
+        func snapshot(_ updated: Bool) -> PlaylistServerSnapshot {
+            func opaque(_ field: String) -> String { updated && field == change ? "e\u{301}" : "é" }
+            var a = track()
+            a.parts = [.init(id: opaque("part"), path: "/library/parts/1/\(opaque("path")).wav",
+                             mediaVersionID: opaque("version"))]
+            return .init(scope: .init(account: account, server: a.id.server, target: .playlist(opaque("list"))),
+                title: "Evening", entries: [.init(id: "first", track: a), .init(id: opaque("row"), track: a)],
+                evidence: .stableComplete)
+        }
+        let original = snapshot(false)
+        try await store.installPlaylistMutationSnapshot(original)
+        let first = try #require(await store.playlistMutationDocument(original.scope))
+        try await store.installPlaylistMutationSnapshot(original)
+        #expect(await store.playlistMutationDocument(original.scope)?.revision == first.revision)
+        if change == "list" || change == "row" {
+            let expected: PlaylistMutationError = change == "list" ? .invalidScope : .invalidSnapshot
+            await #expect(throws: expected) { try await store.installPlaylistMutationSnapshot(snapshot(true)) }
+            #expect(await store.playlistMutationDocument(original.scope)?.revision == first.revision)
+        } else {
+            try await store.installPlaylistMutationSnapshot(snapshot(true))
+            let revised = try #require(await store.playlistMutationDocument(original.scope))
+            #expect(revised.revision != first.revision)
+            #expect(revised.projection.entries.map(\.id) == first.projection.entries.map(\.id))
+            let resumed = try LibraryStore(root: root)
+            #expect(await resumed.playlistMutationDocument(original.scope)?.revision == revised.revision)
+        }
+    }
+
+    @Test func savingAPlaylistDoesNotReviveAReplacedLease() async throws {
+        let root = try directory(); defer { try? FileManager.default.removeItem(at: root) }
+        let file = try wave(at: root), a = track()
+        let store = try LibraryStore(root: root)
+        let first = try await store.importOriginalFile(file, track: a, part: a.parts[0], retentionID: "manual")
+        let held = try #require(await store.acquireOriginalPlaybackLease(matching: a, expectedArtifactID: first.artifactID))
+        let originalData = try Data(contentsOf: held.url)
+        try changeSample(at: file)
+        let current = try await store.importOriginalFile(file, track: a, part: a.parts[0], retentionID: "manual")
+        let rows = [DownloadedPlaylistOccurrence(track: a), .init(track: a)]
+        try await store.saveDownloadedPlaylistSnapshot(collectionID: "trip", account: account, title: "Trip", occurrences: rows)
+        let reasons = await store.manifest.artifacts.filter { $0.retentionIDs.contains("trip") }
+        #expect(reasons.map(\.item.artifactID) == [current.artifactID])
+        #expect(try Data(contentsOf: held.url) == originalData)
+        try await store.releasePlaybackLease(held.id)
+        #expect(await store.downloads(account: account).map(\.artifactID) == [current.artifactID])
+        let saved = try #require(try await store.downloadedPlaylistSnapshots(account: account).first)
+        #expect(saved.availableOccurrenceIDs == Set(rows.map(\.id)))
+        #expect(try await store.verifiedDownloadedPlaylist(saved, account: account) == [a, a])
+    }
+
+    @Test(arguments: [true, false])
+    func removingAnOwnerDropsOnlyProvenStalePlaylistReasons(exactRemoval: Bool) async throws {
+        let root = try directory(); defer { try? FileManager.default.removeItem(at: root) }
+        let source = try wave(at: root), a = track()
+        let store = try LibraryStore(root: root)
+        let original = try await store.importOriginalFile(source, track: a, part: a.parts[0], retentionID: "manual")
+        var other = a
+        other.parts = [.init(id: "second", path: "/library/parts/2/other.wav")]
+        try await store.saveDownloadedPlaylistSnapshot(collectionID: "other", account: account, title: "Different",
+            occurrences: [.init(track: other)])
+        try await store.saveDownloadedPlaylistSnapshot(collectionID: "matched", account: account, title: "Current",
+            occurrences: [.init(track: a)])
+        // Reproduce a stale reason persisted by a prior version. Startup preserves its owners.
+        var old = await store.manifest
+        old.artifacts[0].retentionIDs.insert("other")
+        let bytes = try JSONEncoder().encode(old)
+        try bytes.write(to: manifestURL(root), options: .atomic)
+        let reopened = try LibraryStore(root: root)
+        let restored = try #require(await reopened.manifest.artifacts.first)
+        #expect(restored.item.artifactID == original.artifactID)
+        #expect(restored.retentionIDs == ["manual", "other", "matched"])
+        if exactRemoval { try await reopened.removeRetention("manual", account: account, matching: original) }
+        else { try await reopened.removeRetention("manual", account: account) }
+        let protected = try #require(await reopened.manifest.artifacts.first)
+        #expect(protected.retentionIDs == ["matched"])
+        #expect(await reopened.downloads(account: account).map(\.artifactID) == [original.artifactID])
+        try await reopened.removeRetention("matched", account: account)
+        #expect(await reopened.downloads(account: account).isEmpty)
+        let stale = try #require(try await reopened.downloadedPlaylistSnapshots(account: account).first)
+        #expect(stale.id == "other" && stale.availableOccurrenceIDs.isEmpty)
+    }
+
     @Test func samePartReplacementBetweenSelectionAndLeaseCannotSatisfyTheOldChoice() async throws {
         let root = try directory(); defer { try? FileManager.default.removeItem(at: root) }
         let source = try wave(at: root)

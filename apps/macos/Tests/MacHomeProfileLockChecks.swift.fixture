@@ -427,7 +427,7 @@ struct MacHomeProfileLockChecks {
             f.model.download([f.track])
             #expect(!f.model.isTransferringDownloads)
             do {
-                _ = try await f.model.captureDownloadedPlaylist(playlist, expectedContext: context)
+                _ = try await f.model.captureDownloadedPlaylist(playlist, review: .loaded(UUID()), expectedContext: context)
                 Issue.record("Acquired playlist membership without eligibility")
             } catch PlexError.downloadEligibilityUnverified { }
             do {

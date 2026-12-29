@@ -26,6 +26,15 @@ public partial class MainWindow
             } : state.Queue;
 
     private readonly PlaybackSelection playbackSelection = new();
+    private CancellationToken PlaybackAuthority =>
+        connected == null ? lifetime.Token : service?.Lifetime ?? new CancellationToken(true);
+
+    private void FinishSelection()
+    {
+        if (playbackSelection.TakeEnd(state.Queue.CurrentID, PlaybackAuthority) && player.EntryID == null)
+            Step(1, completed: true);
+        else RefreshDock();
+    }
 
     // Prepare first. A refused source must not move the queue, invalidate
     // undo, clear a sleep timer or tear down an existing playback session.
@@ -35,10 +44,10 @@ public partial class MainWindow
         if (next.Current is not { } entry || !catalog.TryGetValue(entry.TrackID, out var track)) return;
         var before = state.Queue;
         var listener = connected;
-        var authority = listener == null ? lifetime.Token : service?.Lifetime ?? new CancellationToken(true);
+        var authority = PlaybackAuthority;
         bool Current() => !closed && ConnectedLibrary.SameView(listener, connected, authority) &&
             ReferenceEquals(before, state.Queue) && ReferenceEquals(track, catalog.GetValueOrDefault(entry.TrackID)) &&
-            (selection == null || selection.Current(state, catalog, verified));
+            (selection == null || selection.Current(state, catalog, verified, RankingScope, UtcToday, LocalEvidence));
 
         bool accepted = false;
         bool Start(Stream input, CancellationTokenSource operation)
@@ -61,7 +70,7 @@ public partial class MainWindow
             MarkUnavailable(selection?.Failed ?? track);
             Inform(refusal);
         }
-        RefreshDock();
+        FinishSelection();
     }
 
     private void MarkUnavailable(Track track)
@@ -93,7 +102,8 @@ public partial class MainWindow
         bool shouldStop = completed && (stopAtEnd == current.CurrentID || stopAtUtc <= DateTime.UtcNow);
         // An explicit selection can be waiting on disk or server access
         // when the outgoing track ends. Do not replace it with auto-advance.
-        if (completed && !shouldStop && playbackSelection.PendingPlay) { RefreshDock(); return; }
+        if (completed && !shouldStop && playbackSelection.DeferEnd(current.CurrentID, PlaybackAuthority))
+        { RefreshDock(); return; }
         var changed = shouldStop ? null : current.Advance(step, completed);
         if (changed != null) { _ = PlaySelection(changed, navigation: true); return; }
         if (!completed) return;
@@ -105,13 +115,14 @@ public partial class MainWindow
         QueueChanged();
     }
 
-    private void AddToQueue(IEnumerable<string> trackIDs, Placement placement, OfflineSet? whole = null)
+    private void AddToQueue(IEnumerable<string> trackIDs, Placement placement, OfflineSet? whole = null,
+        MixBatch? mix = null)
     {
         var ids = trackIDs.ToArray();
         if (ids.Length == 0) return;
         if (ids.Length > 100_000 - state.Queue.Entries.Length)
         { Inform("Up Next has room for fewer songs. Select a smaller group or remove songs from the queue."); return; }
-        var selection = QueueSelection.Capture(state, catalog, verified, ids, SearchScope(location), whole);
+        var selection = QueueSelection.Capture(state, catalog, verified, ids, SearchScope(location), whole, mix);
         if (selection == null) { Inform("The library changed. Choose the songs again."); return; }
         if (placement != Placement.Now)
         {
@@ -127,9 +138,9 @@ public partial class MainWindow
     private async Task AppendSelection(QueueSelection selection, Placement placement)
     {
         var listener = connected;
-        var authority = listener == null ? lifetime.Token : service?.Lifetime ?? new CancellationToken(true);
+        var authority = PlaybackAuthority;
         bool Current() => !closed && ConnectedLibrary.SameView(listener, connected, authority) &&
-            selection.Current(state, catalog, verified);
+            selection.Current(state, catalog, verified, RankingScope, UtcToday, LocalEvidence);
         void Commit()
         {
             // Keep the current position earned while the files were checked.
@@ -146,7 +157,7 @@ public partial class MainWindow
             if (selection.Failed is { } failed) MarkUnavailable(failed);
             Inform(refusal);
         }
-        RefreshDock();
+        FinishSelection();
     }
 
     private bool SaveQueue(ListeningQueue next, bool navigation)

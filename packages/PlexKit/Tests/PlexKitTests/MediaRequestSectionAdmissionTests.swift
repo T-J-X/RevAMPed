@@ -243,6 +243,30 @@ struct MediaRequestSectionAdmissionTests {
         #expect(try context.credentials.read() == saved)
     }
 
+    @Test func cancelledPlaybackCanStillObserveAConfirmedHomeLockWithoutAnotherRequest() async throws {
+        let context = try await MediaAdmissionFixture.context(home: true)
+        let client = context.client, track = context.track
+        let before = await context.transport.paths
+        try await client.requireHomeProfileSelection()
+        // The transport work was retired, but UI recovery still needs the
+        // selected person's lock. Exercise the real client on a cancelled task.
+        let observed = Task { () -> Bool in
+            withUnsafeCurrentTask { $0?.cancel() }
+            guard Task.isCancelled else { return false }
+            do {
+                _ = try await client.mediaRequest(track: track, download: false)
+                return false
+            } catch PlexError.homeProfileSelectionRequired {
+                return (try? await client.homeSelectionRequired()) == true
+            } catch {
+                return false
+            }
+        }
+        #expect(await observed.value)
+        #expect(await client.activeProfileSession() == nil)
+        #expect(await context.transport.paths == before)
+    }
+
     @Test(arguments: HeldMediaObservation.all)
     private func heldMetadataCannotEscapeCancellationOrProfileEpoch(observation: HeldMediaObservation) async throws {
         let retirement = observation.retirement

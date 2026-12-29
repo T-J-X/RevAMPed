@@ -157,7 +157,6 @@ final class SystemPlaybackAdapter {
 }
 
 extension AppModel {
-  enum IntegrationError: Error { case playbackUnavailable }
   var audioSessionAdmission: (() -> Bool)? { nil }
   func artworkData(for track: Track, pixels: Int) async -> Data? { nil }
   func deliverResume() throws { try intentResume() }

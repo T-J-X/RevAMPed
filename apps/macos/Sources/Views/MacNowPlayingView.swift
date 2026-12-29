@@ -223,8 +223,14 @@ private struct MacNowPlayingDetails: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline, spacing: 16) {
                 VStack(alignment: .leading, spacing: 2) {
-                    MacNowPlayingIdentity(transport: model.transport, isDemo: model.isDemo,
-                                          isCompact: isCompact, showsPlaybackState: showsPlaybackState)
+                    if model.transport.currentTrack == nil, model.pendingSavedPlayID != nil {
+                        Text(model.pendingSavedPlayTitle)
+                            .font(.system(size: isCompact ? 24 : 30, weight: .bold))
+                            .accessibilityAddTraits(.isHeader)
+                    } else {
+                        MacNowPlayingIdentity(transport: model.transport, isDemo: model.isDemo,
+                                              isCompact: isCompact, showsPlaybackState: showsPlaybackState)
+                    }
                     if let track = model.transport.currentTrack { MacSongLabelLine(model: model, track: track, onPlayer: true) }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -327,11 +333,16 @@ private struct MacNowPlayingTransportFooter: View {
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
                     .glassEffect(.regular, in: .capsule)
-                MacPlaybackTimeline(model: model, usesVividBackdrop: true)
-                    .fontWeight(.medium)
-                    .padding(12)
-                    .frame(maxWidth: .infinity)
-                    .glassEffect(.regular, in: .rect(cornerRadius: 14))
+                VStack(spacing: 0) {
+                    if let request = model.pendingSavedPlayID {
+                        MacSavedPlayProgress(model: model, request: request)
+                    }
+                    MacPlaybackTimeline(model: model, usesVividBackdrop: true)
+                }
+                .fontWeight(.medium)
+                .padding(12)
+                .frame(maxWidth: .infinity)
+                .glassEffect(.regular, in: .rect(cornerRadius: 14))
             }
             .frame(maxWidth: 960)
             .padding(.horizontal, 24)

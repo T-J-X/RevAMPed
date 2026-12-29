@@ -10,13 +10,25 @@
     var deviceMusicProjection: DeviceMusicProjection?
     let deviceCollection: MacDeviceCollectionModel
     var playbackLeaseIDs = Set<UUID>()
-    let sourceGeneration = UUID(), profileOperationID = UUID()
+    var sourceGeneration = UUID(), profileOperationID = UUID()
+    var authorizationAccountID: String? = "parent"
+    var isHomeProfileLocked = false
+    var serviceError: String?
+    var simulatePlayback: (@MainActor () async throws -> AuthorizedRequest)?
+    var confirmProfileLock: (@MainActor () -> Bool)?
+    var simulatedPlaybackRequests = 0, profileLockChecks = 0, scopeRetirements = 0
     let deviceReceiverSourceOperation = UUID()
     var localCatalogGeneration = UUID()
     var contextID = UUID()
     var playbackTask: Task<Void, Never>?
     var savedPlayCheck: Task<Void, Never>?
-    var musicIntentCommands = MacMusicIntentCommandFence()
+    var savedPlaylistCheck: Task<(entries: [QueueEntry], originals: [UUID: UUID]), any Error>?
+    var pendingSavedQueueAddition = false
+    // INSERT var pendingSavedPlayTitle:
+    var savedPlayAdmission: MacQueueCommand?
+    var pendingSavedPlayID: UUID?
+    // INSERT Songs private var musicIntentCommands = MacMusicIntentCommandFence()
+    var commandID: UUID { musicIntentCommands.current }
     var retainedMusic = MacRetainedMusic.empty {
         didSet { catalogRevision = UUID() }
     }
@@ -45,6 +57,7 @@
     var personalPlaylistContext: PersonalPlaylistContext?
     @MainActor final class TestPlayer {
         var model = PlaybackQueue()
+        let phase = PlaybackController.Phase.playing
         var queue: [QueueEntry] { model.snapshot.entries }
         var snapshot: QueueSnapshot { model.snapshot }
         var isPersonalQueue: Bool { model.isPersonalQueue }
@@ -52,6 +65,10 @@
         var currentEntryID: UUID? { model.snapshot.currentID }
         var pauses = 0
         func pause() { pauses += 1 }
+        var repeatMode: RepeatMode = .off
+        func next() async {
+            if let id = model.following(repeatMode: repeatMode) { model.select(id) }
+        }
         func selectedOriginalID(for entry: QueueEntry) -> UUID? { model.selectedOriginalID(for: entry) }
         func restore(entries: QueueSnapshot, acquisitionResolver: PlaybackQueueEntryAcquisitionResolver) {
             _ = model.restore(entries)
@@ -62,10 +79,10 @@
     }
     var playback = TestPlayer()
     func apply(_ prior: QueueSnapshot) -> Bool { restoreOrdinaryQueue(prior, in: contextID) }
-    init(_ host: MacPersonalListening, _ store: LibraryStore) {
+    init(_ host: MacPersonalListening, _ store: LibraryStore, afterCommit: (@Sendable () async -> Void)? = nil) {
         personal = host
         self.store = store
-        deviceCollection = MacDeviceCollectionModel(store: store)
+        deviceCollection = MacDeviceCollectionModel(store: store, afterCommit: afterCommit)
     }
     static func safeMessage(for error: any Error) -> String { "Save failed" }
     func notify() { saveQueue() }
@@ -103,15 +120,17 @@ extension ReviewHost.TestPlayer {
 extension ReviewHost {
     var signedIn: Bool { true }
     var isRestoringAccount: Bool { false }
-    var isHomeProfileLocked: Bool { false }
     var currentProfileID: String? { accountID }
-    var authorizationAccountID: String? { "parent" }
     var localPlaylists: [LocalPlaylist] { [] }
     var libraryPresentationID: UUID { get { contextID } set { contextID = newValue } }
     var downloadedIDs: Set<MediaID> { retainedMusic.ids }
     var retainedOriginals: [MediaID: Track] { retainedMusic.editions }
     var musicSearchScope: MacMusicSearchScope {
-        .init(
+        if let deviceLibraryID {
+            return .init(presentation: contextID, revision: catalogRevision,
+                         access: .device(deviceLibraryID, session: deviceCollection.librarySessionID))
+        }
+        return .init(
             presentation: contextID, revision: catalogRevision,
             access: .server(person: "person", server: "fixture", library: "music", savedSession: downloadedPlaylistEpoch))
     }
@@ -508,6 +527,8 @@ extension MacPersonalJourney {
     var serviceError: String?
     var connectionStage: MacConnectionStage = .connected
     // INSERT private var musicIntentCommands = MacMusicIntentCommandFence()
+    var savedPlayAdmission: MacQueueCommand?
+    func retireSavedPlayCheck() {}
     @discardableResult
     func reserveCommand() -> UUID { musicIntentCommands.admit() }
     func stateTick() { playbackStateChanged() }

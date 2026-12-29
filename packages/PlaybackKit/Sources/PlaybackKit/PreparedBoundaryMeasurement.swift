@@ -34,8 +34,7 @@ struct PreparedBoundaryMeasurement: Sendable {
     @concurrent static func inspect(_ window: PreparedPCMWindow) async throws -> Self? {
         try Task.checkCancellation()
         guard window.qualifiesPostTrimTimeline, window.windowStartFrame == 0,
-              let frames = UInt32(exactly: window.windowFrames), frames > 0,
-              (1...256).contains(window.chunks.count) else { return nil }
+              let frames = UInt32(exactly: window.windowFrames), frames > 0 else { return nil }
         let sourceFrames: UInt64?
         switch window.length {
         case .unknown: sourceFrames = nil
@@ -48,31 +47,16 @@ struct PreparedBoundaryMeasurement: Sendable {
         var head = REVPCMEdgeMeter(), tail = REVPCMEdgeMeter()
         guard REVPCMStartEdge(&head, &format, frames, REVPCMIncomingHead) == REVPCMOK else { return nil }
         if coversTail && REVPCMStartEdge(&tail, &format, frames, REVPCMOutgoingTail) != REVPCMOK { return nil }
-        // Split long chunks for bounded cancellation and memory residency.
-        let stride = Int(window.format.bytesPerFrame)
-        var next: UInt32 = 0
-        for chunk in window.chunks {
-            guard chunk.startFrame == UInt64(next), let count = UInt32(exactly: chunk.frames),
-                  count > 0, count <= frames - next, chunk.bytes.count == Int(count) * stride else { return nil }
-            let valid = try chunk.bytes.withUnsafeBytes { (samples: UnsafeRawBufferPointer) throws -> Bool in
-                guard let base = samples.baseAddress else { return false }
-                var offset: UInt32 = 0
-                while offset < count {
-                    try Task.checkCancellation()
-                    let n = min(count - offset, 4_096)
-                    let bytes = UInt32(Int(n) * stride)
-                    let data = base.advanced(by: Int(offset) * stride)
-                    guard REVPCMAppendEdge(&head, next, data, bytes) == REVPCMOK else { return false }
-                    if coversTail && REVPCMAppendEdge(&tail, next, data, bytes) != REVPCMOK { return false }
-                    next += n
-                    offset += n
-                }
-                return true
-            }
-            guard valid else { return nil }
+        let valid = PCMFrameReader.visit(chunks: window.chunks, frames: window.windowFrames,
+                                         bytesPerFrame: window.format.bytesPerFrame,
+                                         start: 0, count: window.windowFrames) { offset, samples in
+            guard let data = samples.baseAddress else { return false }
+            let bytes = UInt32(samples.count)
+            guard REVPCMAppendEdge(&head, offset, data, bytes) == REVPCMOK else { return false }
+            return !coversTail || REVPCMAppendEdge(&tail, offset, data, bytes) == REVPCMOK
         }
         try Task.checkCancellation()
-        guard next == frames else { return nil }
+        guard valid else { return nil }
         let intro = REVPCMFinishEdge(&head)
         let exit = coversTail ? REVPCMFinishEdge(&tail) : nil
         let expectedVersion = UInt32(REVPCMAnalysisVersion)

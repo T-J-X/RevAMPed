@@ -1,5 +1,9 @@
 # Discovery and library review
 
+## Keeping the reason for a pick current · C82
+
+The [Windows mix](../../apps/windows/Listening/MixBatch.cs) checks whether the original reason for each pick still holds when it changes Up Next. A daily mix stays with its listener and day. A Song Mix stays with the song that inspired it. A source removed from **Saved only** can invalidate a mix even if every recommendation remains saved. Keeping a second saved reference to the same recording preserves the choice. The [Windows replay](WINDOWS_REVIEW.md#checking-a-mix-before-play) also covers later local files and the original song ending during the check.
+
 ## Saved songs as mix sources · C70
 
 A track in Plex can lack a declared file size. After saving the original, the library knows its measured length. Previously that difference alone could remove current-song picks on iOS and macOS and prevent starting a Mac Song Mix. A synthetic 8,864-byte copy reproduced all four failed expectations across the two hosts.

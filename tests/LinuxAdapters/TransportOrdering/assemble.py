@@ -80,7 +80,7 @@ def controller():
         "Controller", transport="\n".join(transport),
         routeSuspension=playback("            controller.macOutputRouteGeneration = UUID()",
                                  "\n        }"),
-        routeStart=playback("        guard macOutputRouteAvailable else {\n            phase =",
+        routeStart=playback("        guard macOutputRouteAvailable else {\n",
                             "        #endif"),
         interruptedLoad=playback(
             "            guard sourceTicket.isCurrent(generation: generation, entry: model.current) else { return }\n"
@@ -129,7 +129,8 @@ def assemble():
     replace("  func reconcileSleepTimer(", "  func publishQueue()")
     replace("  func loadCurrent(autoplay:", "  var isPersonalQueue:", controller())
     replace("  var systemPlayback: PositionOnly?", "\n", "  var systemPlayback: SystemPlaybackAdapter?")
-    replace("  func observePendingPlayback()", "  private func recoverLockedHomeProfile(", "\n".join([
+    # Retain the real playlist reader and CarPlay model callbacks after audio admission.
+    replace("  func observePendingPlayback()", "  private func requireCurrentPlayback(", "\n".join([
         app("    private func observePendingPlayback()"),
         app("    private func prepareAudioSession()"),
         app("    var isPlaying: Bool", "\n"),

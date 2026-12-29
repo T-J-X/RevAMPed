@@ -72,7 +72,7 @@ private final class PlaylistWriter: Sendable {
 }
 
 private actor PlaylistTransport: SyntheticOriginalTransport {
-    enum Membership: Equatable, Sendable { case normal, changedTotal, duplicateID, malformed, deniedLast, empty }
+    enum Membership: Equatable, Sendable { case normal, changedTotal, duplicateID, malformed, deniedLast, empty, becameEmpty, short, changedMember, swappedRepeats }
     private var membership: Membership = .normal
     private var selectedPerson = "2"
     private var metadataGates: [String: PlaylistGate] = [:]
@@ -104,28 +104,36 @@ private actor PlaylistTransport: SyntheticOriginalTransport {
             wire = #"{"MediaContainer":{"size":2,"Directory":[{"key":"7","type":"artist","title":"Fixture section A"},{"key":"8","type":"artist","title":"Fixture section B"}]}}"#
         case "/library/sections/7/all", "/library/sections/8/all":
             let section = url.path.contains("/8/") ? "8" : "7"
-            wire = Self.page([Self.row("A", section: section), Self.row("C", section: section)], start: 0, total: 2)
+            wire = Self.page([Self.row("301", section: section), Self.row("303", section: section)], start: 0, total: 2)
         case "/playlists":
-            wire = #"{"MediaContainer":{"size":1,"Metadata":[{"ratingKey":"90","title":"Fixture repeated playlist","leafCount":4}]}}"#
+            let count = membership == .empty ? 0 : 4
+            wire = #"{"MediaContainer":{"size":1,"Metadata":[{"ratingKey":"90","title":"Fixture repeated playlist","leafCount":\#(count)}]}}"#
         case "/playlists/90/items":
             playlistReads += 1
             let start = Int(request.value(forHTTPHeaderField: "X-Plex-Container-Start") ?? "0") ?? -1
             switch membership {
-            case .empty: wire = Self.page([], start: 0, total: 0)
-            case .normal, .changedTotal, .duplicateID, .malformed, .deniedLast:
+            case .empty, .becameEmpty: wire = Self.page([], start: 0, total: 0)
+            case .short:
+                let rows = [Self.row("301", occurrence: "101"), Self.row("301", occurrence: "102")]
+                wire = #"{"MediaContainer":{"size":2,"Metadata":[\#(rows.joined(separator: ","))]}}"#
+            case .normal, .changedTotal, .duplicateID, .malformed, .deniedLast, .changedMember, .swappedRepeats:
                 if start == 0 {
-                    wire = Self.page([Self.row("A", occurrence: "101"), Self.row("A", occurrence: "102")], start: 0, total: 4)
+                    let ids = membership == .swappedRepeats ? ["102", "101"] : ["101", "102"]
+                    wire = Self.page(ids.map { Self.row("301", occurrence: $0) }, start: 0, total: 4)
                 } else {
                     if membership == .deniedLast { throw URLError(.timedOut) }
-                    let first = membership == .malformed ? "{\"playlistItemID\":\"103\"}" : Self.row("B", section: "8", occurrence: membership == .duplicateID ? "101" : "103")
-                    wire = Self.page([first, Self.row("M", occurrence: "104", playable: false)], start: 2, total: membership == .changedTotal ? 5 : 4)
+                    let first: String
+                    if membership == .malformed { first = "{\"playlistItemID\":\"103\"}" }
+                    else if membership == .changedMember { first = Self.row("303", occurrence: "103") }
+                    else { first = Self.row("302", section: "8", occurrence: membership == .duplicateID ? "101" : "103") }
+                    wire = Self.page([first, Self.row("304", occurrence: "104", playable: false)], start: 2, total: membership == .changedTotal ? 5 : 4)
                 }
             }
-        case "/library/metadata/A", "/library/metadata/B", "/library/metadata/C":
+        case "/library/metadata/301", "/library/metadata/302", "/library/metadata/303":
             let key = url.lastPathComponent
             mediaMetadataKeys.append(key)
             await metadataGates[key]?.wait()
-            wire = Self.page([Self.row(key, section: key == "B" ? "8" : "7")], start: 0, total: 1)
+            wire = Self.page([Self.row(key, section: key == "302" ? "8" : "7")], start: 0, total: 1)
         default:
             // No media bytes, image download, progress, transcode or real HTTP are permitted.
             unexpected += 1; throw PlaylistFixtureFailure.boundary
@@ -138,7 +146,7 @@ private actor PlaylistTransport: SyntheticOriginalTransport {
         "{\"MediaContainer\":{\"offset\":\(start),\"size\":\(rows.count),\"totalSize\":\(total),\"Metadata\":[\(rows.joined(separator: ","))]}}"
     }
     static func row(_ key: String, section: String = "7", occurrence: String? = nil, playable: Bool = true) -> String {
-        let media = playable ? ",\"Media\":[{\"audioCodec\":\"pcm\",\"container\":\"wav\",\"Part\":[{\"id\":\"part-\(key)\",\"key\":\"/library/parts/\(key)/file.wav\",\"size\":8864}]}]" : ""
+        let media = playable ? ",\"Media\":[{\"audioCodec\":\"pcm\",\"container\":\"wav\",\"Part\":[{\"id\":\"\(key)\",\"key\":\"/library/parts/\(key)/file.wav\",\"size\":8864}]}]" : ""
         return "{\"ratingKey\":\"\(key)\",\"librarySectionID\":\"\(section)\",\"title\":\"Fixture track \(key)\",\"grandparentTitle\":\"Fixture artist\",\"parentTitle\":\"Fixture album\"\(media)\(occurrence.map { ",\"playlistItemID\":\"\($0)\"" } ?? "")}"
     }
 }
@@ -155,6 +163,10 @@ private actor PlaylistAcquisition {
     func gateInspection(_ key: String, gate: PlaylistGate) { metadataGates[key] = gate }
     func acquire(store: LibraryStore, track: Track, part: MediaPart, request: AuthorizedRequest,
                  retention: String, progress: (@Sendable (Int64, Int64?) -> Void)?) async throws -> OfflineTrack {
+        guard request.purpose == .syntheticOriginal, request.isCurrent,
+              request.url.path == part.path, request.url.query == "download=1" else {
+            throw PlaylistFixtureFailure.boundary
+        }
         calls.append(track.id)
         let transferGate = transferGates[track.id.key], inspectionGate = metadataGates[track.id.key], root = root
         return try await store.downloadOriginal(track: track, part: part, request: request, retentionID: retention,
@@ -207,6 +219,7 @@ private func playlistWave() -> Data {
     private var gates: [PlaylistGate] = []
     private var leases: Set<UUID> = []
     var queueBaseline: QueueSnapshot?
+    private var displayed: AppModel.PlaylistPage?
     var actualAudioAdmissions: Int { audioCounter() }
 
     init(root: URL, suite: String) throws {
@@ -238,7 +251,10 @@ private func playlistWave() -> Data {
         if model.selectedLibrary?.id != library.id { await model.chooseLibrary(library) }
         try playlistRequire(model.canUseSelectedLibrary && model.downloadsContext != nil && !model.playlists.isEmpty, "genuine public Home/server/section setup")
         if model === self.model {
-            guard let track = model.tracks.first else { throw PlaylistFixtureFailure.boundary }
+            guard case .loaded(let page) = await model.loadPlaylist(playlist),
+                  page.playlist.id == playlist.id, page.entries.count == playlist.totalCount,
+                  let track = model.tracks.first else { throw PlaylistFixtureFailure.boundary }
+            displayed = page
             let a = QueueEntry(track: track, playbackPolicy: .downloadedOnly), b = QueueEntry(track: track, playbackPolicy: .automatic)
             let queue = QueueSnapshot(entries: [a, b], currentID: b.id, position: 0.04)
             model.playback.restore(queue) { _ in throw MusicError.unsupportedMedia }
@@ -249,7 +265,10 @@ private func playlistWave() -> Data {
     }
     var playlist: MusicPlaylist { model.playlists.first! }
     var context: AppModel.DownloadsContext { model.downloadsContext! }
-    func capture() async { await model.captureDownloadedPlaylist(playlist, context: context) }
+    func capture() async {
+        guard let displayed else { preconditionFailure("Missing loaded playlist fixture") }
+        await model.captureDownloadedPlaylist(page: displayed, context: context)
+    }
     func saved() async throws -> [DownloadedPlaylistSnapshot] { try await store.downloadedPlaylistSnapshots(account: "2") }
     func checkQueue() async throws {
         let persisted = await store.queue(account: "2")
@@ -258,7 +277,7 @@ private func playlistWave() -> Data {
         try playlistRequire(await transport.unexpected == 0, "scripted transport has no unexpected/HTTP route")
     }
     func seedA(reason: String) async throws -> OfflineTrack {
-        let track = model.tracks.first { $0.id.key == "A" }!
+        let track = model.tracks.first { $0.id.key == "301" }!
         let input = root.appending(path: "seed-\(UUID().uuidString).wav")
         try playlistWave().write(to: input, options: .withoutOverwriting)
         return try await store.importOriginalFile(input, track: track, part: track.parts[0], retentionID: reason)
@@ -285,9 +304,9 @@ private func playlistWave() -> Data {
     }
 }
 
-@MainActor enum DownloadedPlaylistModelChecks {
+@main @MainActor enum DownloadedPlaylistModelChecks {
     static let cases = ["complete", "pagination", "publication", "sharing", "requestCancellation", "transactionCancellation", "nextItem", "contextABA", "removalFailures", "projection"]
-    static func run() async throws {
+    static func main() async throws {
         guard ProcessInfo.processInfo.environment["REVAMPED_APP_MODEL_FIXTURE_EXECUTION"] == "1",
               ProcessInfo.processInfo.environment["REVAMPED_DOWNLOADED_PLAYLIST_FIXTURE_EXECUTION"] == "1" else {
             throw PlaylistFixtureFailure.boundary
@@ -302,15 +321,14 @@ private func playlistWave() -> Data {
               try URL(fileURLWithPath: admitted).resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink != true else {
             throw PlaylistFixtureFailure.boundary
         }
-        let requested = ProcessInfo.processInfo.environment["REVAMPED_DOWNLOADED_PLAYLIST_CASE"]
-        try playlistRequire(requested == nil || cases.contains(requested!), "exact named fixture case")
-        for name in cases where requested == nil || requested == name {
-            try await runCase(name)
-            print("PASS: actual downloaded-playlist model case \(name)")
-        }
+        guard let requested = ProcessInfo.processInfo.environment["REVAMPED_DOWNLOADED_PLAYLIST_CASE"],
+              cases.contains(requested) else { throw PlaylistFixtureFailure.boundary }
+        try await runCase(requested)
+        print("PASS: actual downloaded-playlist model case \(requested)")
+        print("PASS: selected downloaded-playlist fixture with synthetic originals and no audio admission")
     }
 
-    private static func withFixture(_ body: @MainActor (PlaylistFixture) async throws -> Void) async throws {
+    private static func withFixture(membership: PlaylistTransport.Membership = .normal, _ body: @MainActor (PlaylistFixture) async throws -> Void) async throws {
         let run = UUID().uuidString
         let root = FileManager.default.temporaryDirectory.appending(path: "revamped-playlist-model-" + run)
         let suite = "dev.revamped.playlist.model.fixture." + run
@@ -325,6 +343,7 @@ private func playlistWave() -> Data {
         }
         let fixture = try PlaylistFixture(root: root, suite: suite)
         do {
+            await fixture.transport.setMembership(membership)
             try await fixture.setup()
             try await body(fixture)
         }
@@ -361,29 +380,37 @@ private func playlistWave() -> Data {
             let saved = try await f.saved()
             try playlistRequire(saved.count == 1, "one genuine durable capture")
             let snapshot = saved[0]
-            try playlistRequire(snapshot.occurrences.map { $0.track.id.key } == ["A", "A", "B", "M"] && Set(snapshot.occurrences.map(\.id)).count == 4,
+            try playlistRequire(snapshot.occurrences.map { $0.track.id.key } == ["301", "301", "302", "304"] && Set(snapshot.occurrences.map(\.id)).count == 4,
                 "complete multi-page duplicate order and four stable occurrence IDs")
             try playlistRequire(snapshot.occurrences[2].track.id.library == "8" && snapshot.availableOccurrenceCount == 3,
                 "reported cross-section member and genuine partial availability")
-            try playlistRequire(await f.acquisition.calls.map(\.key) == ["A", "B"] && f.model.downloadedPlaylistOperation?.phase == .partial,
+            try playlistRequire(await f.acquisition.calls.map(\.key) == ["301", "302"] && f.model.downloadedPlaylistOperation?.phase == .partial,
                 "one Original per distinct playable MediaID; missing member preserved unavailable")
             try await f.checkQueue()
         }
     }
 
     private static func pagination() async throws {
-        for variant in [PlaylistTransport.Membership.changedTotal, .duplicateID, .malformed, .deniedLast, .empty] {
+        try await withFixture(membership: .empty) { f in
+            try playlistRequire(f.playlist.totalCount == 0, "zero declared before presentation")
+            await f.capture()
+            let saved = try await f.saved()
+            try playlistRequire(saved.count == 1 && saved[0].occurrences.isEmpty && f.model.downloadedPlaylistOperation?.phase == .complete,
+                "confirmed empty capture differs from failed read")
+            try playlistRequire(await f.acquisition.calls.isEmpty, "no acquisition for empty capture")
+            try await f.checkQueue()
+        }
+        for variant in [PlaylistTransport.Membership.changedTotal, .duplicateID, .malformed, .deniedLast,
+                        .becameEmpty, .short, .changedMember, .swappedRepeats] {
             try await withFixture { f in
+                try playlistRequire(f.playlist.totalCount == 4, "a nonempty playlist was displayed")
+                let reads = await f.transport.playlistReads
                 await f.transport.setMembership(variant)
                 await f.capture()
                 let saved = try await f.saved()
-                if variant == .empty {
-                    try playlistRequire(saved.count == 1 && saved[0].occurrences.isEmpty && f.model.downloadedPlaylistOperation?.phase == .complete,
-                        "actual complete empty capture differs from failed read")
-                } else {
-                    try playlistRequire(saved.isEmpty && f.model.downloadedPlaylistOperation?.phase == .failed,
-                        "changing/repeated/malformed/denied final page creates no partial capture")
-                }
+                try playlistRequire(await f.transport.playlistReads > reads, "capture performed its own membership check")
+                try playlistRequire(saved.isEmpty && f.model.downloadedPlaylistOperation?.phase == .failed,
+                    "changed, incomplete or rejected membership creates no snapshot")
                 try playlistRequire(await f.acquisition.calls.isEmpty, "no acquisition before full successful membership")
                 try await f.checkQueue()
             }
@@ -425,7 +452,7 @@ private func playlistWave() -> Data {
 
     private static func sharing() async throws {
         try await withFixture { f in
-            let manualTrack = f.model.tracks.first { $0.id.key == "A" }!
+            let manualTrack = f.model.tracks.first { $0.id.key == "301" }!
             await f.model.download(manualTrack)
             guard let original = await f.store.downloads(account: "2").first(where: { $0.id == manualTrack.id }) else { throw PlaylistFixtureFailure.boundary }
             let a = original.track
@@ -438,7 +465,7 @@ private func playlistWave() -> Data {
             let saved = try await f.saved().first { $0.id.hasPrefix("downloaded-playlist:") }!
             let firstIDs = saved.collection.playlistOccurrenceIDs
             let requests = await f.transport.mediaMetadataKeys, calls = await f.acquisition.calls
-            try playlistRequire(requests == manualRequests + ["B"] && calls == manualCalls + [saved.occurrences[2].track.id],
+            try playlistRequire(requests == manualRequests + ["302"] && calls == manualCalls + [saved.occurrences[2].track.id],
                 "verified A reuse commits collection reason before mediaRequest or acquisition")
             await f.model.retryDownloadedPlaylist(collectionID: saved.id, context: f.context)
             let again = try await f.saved().first { $0.id == saved.id }!
@@ -453,7 +480,7 @@ private func playlistWave() -> Data {
     private static func requestCancellation() async throws {
         try await withFixture { f in
             let gate = PlaylistGate()
-            await f.transport.gateMetadata("A", gate: gate)
+            await f.transport.gateMetadata("301", gate: gate)
             let capture = Task { await f.capture() }
             f.keep(capture, gate: gate)
             defer { gate.release(); capture.cancel() }
@@ -472,7 +499,7 @@ private func playlistWave() -> Data {
             try await f.checkQueue()
         }
         try await withFixture { f in
-            let gate = PlaylistGate(); await f.transport.gateMetadata("A", gate: gate)
+            let gate = PlaylistGate(); await f.transport.gateMetadata("301", gate: gate)
             let capture = Task { await f.capture() }; f.keep(capture, gate: gate)
             defer { gate.release(); capture.cancel() }
             try await playlistWait("cancel control before Store child") { gate.entered }
@@ -491,8 +518,8 @@ private func playlistWave() -> Data {
         for inspection in [false, true] {
             try await withFixture { f in
                 let gate = PlaylistGate()
-                if inspection { await f.acquisition.gateInspection("A", gate: gate) }
-                else { await f.acquisition.gateTransfer("A", gate: gate) }
+                if inspection { await f.acquisition.gateInspection("301", gate: gate) }
+                else { await f.acquisition.gateTransfer("301", gate: gate) }
                 let capture = Task { await f.capture() }
                 f.keep(capture, gate: gate)
                 defer { gate.release(); capture.cancel() }
@@ -505,7 +532,7 @@ private func playlistWave() -> Data {
                 try playlistRequire((try await f.saved()).contains(where: { $0.id == saved.id }), "retention removal does not outrun transaction settlement")
                 gate.release(); await capture.value; await removal.value
                 let afterRemoval = try await f.saved(), calls = await f.acquisition.calls
-                try playlistRequire(afterRemoval.isEmpty && calls.map(\.key) == ["A"], "cancelled transaction never dispatches B")
+                try playlistRequire(afterRemoval.isEmpty && calls.map(\.key) == ["301"], "cancelled transaction never dispatches B")
                 let artifactReasons = await f.store.manifest.artifacts.flatMap { $0.retentionIDs }
                 try playlistRequire(!artifactReasons.contains(saved.id), "removed reason absent after actual metadata/copy completion")
                 try await f.checkQueue()
@@ -523,10 +550,11 @@ private func playlistWave() -> Data {
             let artwork = ArtworkStore(root: f.root.appending(path: "FixtureArtwork"), maxMemoryBytes: 1_048_576,
                 maxDiskBytes: 1_048_576, maxRetainedBytes: 1_048_576, loader: { _, _ in await gate.wait(); return image })
             // Candidate-only same-file setter; no production Artwork authority is replaced by default.
-            f.model.fixtureUseDownloadedPlaylistArtwork(artwork)
+            try playlistRequire(f.model.fixtureUseDownloadedPlaylistArtwork(artwork),
+                "only the isolated synthetic fixture may supply its test artwork loader")
             let track = f.model.tracks.first!
             let withArtwork = Track(id: track.id, title: track.title, artist: track.artist, album: track.album,
-                artworkPath: "/library/metadata/A/thumb/1", parts: track.parts)
+                artworkPath: "/library/metadata/301/thumb/1", parts: track.parts)
             _ = try await f.store.saveDownloadedPlaylistSnapshot(collectionID: "downloaded-playlist:artwork-fixture", account: "2",
                 title: "Genuine artwork gate", origin: .plex(f.playlist.id), occurrences: [.init(track: withArtwork)])
             let context = f.context
@@ -547,7 +575,7 @@ private func playlistWave() -> Data {
 
     private static func nextItem() async throws {
         try await withFixture { f in
-            let gate = PlaylistGate(); await f.acquisition.gateInspection("A", gate: gate)
+            let gate = PlaylistGate(); await f.acquisition.gateInspection("301", gate: gate)
             let capture = Task { await f.capture() }; defer { gate.release(); capture.cancel() }
             f.keep(capture, gate: gate)
             try await playlistWait("first item metadata") { gate.entered }
@@ -557,7 +585,7 @@ private func playlistWave() -> Data {
             defer { gate.release(); removal.cancel() }
             try await playlistWait("next-item tombstone before completion") { f.model.downloadedPlaylistOperation?.phase == .removing }
             gate.release(); await capture.value; await removal.value
-            try playlistRequire(await f.acquisition.calls.map(\.key) == ["A"], "old batch never takes a fresh Store generation for B")
+            try playlistRequire(await f.acquisition.calls.map(\.key) == ["301"], "old batch never takes a fresh Store generation for B")
             await f.model.refreshDownloads(context: context)
             for job in f.model.downloadsSnapshot?.jobs.filter({ $0.retentionID == saved.id }) ?? [] {
                 try playlistRequire(!f.model.canRetryDownload(jobID: job.id, context: context), "removed producer job is not manual retry")
@@ -573,7 +601,7 @@ private func playlistWave() -> Data {
 
     private static func contextABA() async throws {
         try await withFixture { f in
-            let gate = PlaylistGate(); await f.transport.gateMetadata("A", gate: gate)
+            let gate = PlaylistGate(); await f.transport.gateMetadata("301", gate: gate)
             let originalContext = f.context
             let capture = Task { await f.capture() }; defer { gate.release(); capture.cancel() }
             f.keep(capture, gate: gate)
@@ -608,7 +636,7 @@ private func playlistWave() -> Data {
         }
         for switchLibrary in [true, false] {
             try await withFixture { f in
-                let gate = PlaylistGate(); await f.transport.gateMetadata("A", gate: gate)
+                let gate = PlaylistGate(); await f.transport.gateMetadata("301", gate: gate)
                 let originalContext = f.context
                 let capture = Task { await f.capture() }; f.keep(capture, gate: gate)
                 defer { gate.release(); capture.cancel() }
@@ -684,13 +712,13 @@ private func playlistWave() -> Data {
             let snapshot = presentation.snapshots[0]
             let missing = snapshot.occurrences.last!.track
             let declaredArtwork = Track(id: missing.id, title: missing.title, artist: missing.artist, album: missing.album,
-                artworkPath: "/library/metadata/M/thumb/1", parts: missing.parts)
+                artworkPath: "/library/metadata/304/thumb/1", parts: missing.parts)
             let beforeArtwork = await f.transport.paths
             let cached = await f.model.downloadedPlaylistArtworkData(for: declaredArtwork, context: context)
             let afterArtwork = await f.transport.paths
             try playlistRequire(cached == nil && beforeArtwork == afterArtwork, "unavailable saved cover cache miss issues zero Plex/HTTP request")
             let first = snapshot.makeAvailableQueueEntries(), second = snapshot.makeAvailableQueueEntries()
-            try playlistRequire(first.map { $0.track.id.key } == ["A", "A", "B"] && first.allSatisfy { $0.playbackPolicy == .downloadedOnly },
+            try playlistRequire(first.map { $0.track.id.key } == ["301", "301", "302"] && first.allSatisfy { $0.playbackPolicy == .downloadedOnly },
                 "offline queue projection preserves repeated order with downloadedOnly intent")
             try playlistRequire(Set(first.map(\.id)).isDisjoint(with: Set(second.map(\.id))) && Set(first.map(\.id)).count == 3,
                 "queue occurrence UUIDs are fresh and separate from saved occurrence UUIDs")

@@ -330,6 +330,7 @@ final class IntegrationBridge {
         // bounded value snapshots and share storage with the page. Scope equality
         // identifies the session, while selection checks the individual row.
         fileprivate var displayed: BrowseRows?
+        fileprivate var displayLayout: CarPlayNavigation?
 
         static func == (lhs: Self, rhs: Self) -> Bool {
             lhs.configuration == rhs.configuration && lhs.presentation == rhs.presentation
@@ -418,15 +419,32 @@ final class IntegrationBridge {
         fileprivate let choice: CarPlayNavigation.Choice
         fileprivate let scope: BrowseScope
         fileprivate let revision: UUID?
+        fileprivate let currentPage: (@MainActor @Sendable () -> BrowsePage?)?
     }
 
     func captureSelection(_ choice: CarPlayNavigation.Choice, in scope: BrowseScope) -> CarPlaySelection {
-        .init(choice: choice, scope: scope, revision: configuration?.commandRevision?())
+        .init(choice: choice, scope: scope, revision: configuration?.commandRevision?(), currentPage: nil)
     }
 
-    private func checkPending(_ selection: CarPlaySelection) throws {
+    /// Reject a delayed event from a replaced template before it can cancel
+    /// another tap. Keep handlers for unchanged lists valid across refreshes.
+    func captureDisplayedSelection(_ choice: CarPlayNavigation.Choice, in scope: BrowseScope,
+                                   currentPage: @escaping @MainActor @Sendable () -> BrowsePage?) -> CarPlaySelection? {
+        guard choice.isEnabled, choice != .nowPlaying, let layout = scope.displayLayout,
+              scope.displayed?.contains(choice) == true, let page = currentPage(),
+              page.scope == scope, page.scope.displayLayout == layout, page.rows.contains(choice) else { return nil }
+        return .init(choice: choice, scope: scope, revision: configuration?.commandRevision?(), currentPage: currentPage)
+    }
+
+    @discardableResult
+    private func checkPending(_ selection: CarPlaySelection) throws -> CarPlayNavigation? {
         guard configuration?.commandRevision?() == selection.revision else { throw CancellationError() }
         try validateBrowser(selection.scope)
+        guard let currentPage = selection.currentPage else { return selection.scope.displayLayout }
+        // An accepted tap survives a resize if its exact choice is still on screen.
+        guard let page = currentPage(), page.scope == selection.scope, let layout = page.scope.displayLayout,
+              page.rows.contains(selection.choice) else { throw CancellationError() }
+        return layout
     }
 
     func playSelection(_ selection: CarPlaySelection) async throws {
@@ -436,10 +454,16 @@ final class IntegrationBridge {
               scope.displayed?.contains(choice) != false else { throw IntegrationError.contentUnavailable }
         do { try await prepare() }
         catch { try checkPending(selection); throw error }
-        try checkPending(selection)
+        let layout = try checkPending(selection)
         let configuration = try authorizedConfiguration()
         let expectedID = configurationID
-        let page = browse(limit: Self.browseLimit)
+        // A restore can move the chosen row outside the visible slots while
+        // keeping its identity in the same account's bounded catalogue.
+        let page = if let layout {
+            layout.displayPage(from: self)
+        } else {
+            browse(limit: Self.browseLimit)
+        }
         try checkPending(selection)
         guard let page, page.scope == scope, page.rows.contains(choice) else {
             throw IntegrationError.contentUnavailable
@@ -728,6 +752,41 @@ struct CarPlayNavigation: Equatable, Sendable {
         tabs = Array([Tab.listen, .downloads, .playlists, .nowPlaying].prefix(max(1, maximumTabs)))
         self.maximumItems = max(0, min(maximumItems, IntegrationBridge.browseLimit))
         self.maximumSections = max(0, maximumSections)
+    }
+
+    /// Apply the vehicle limit after sharing slots among actionable rows.
+    /// A candidate outside the rendered sections must never authorize a tap.
+    @MainActor func displayPage(from bridge: IntegrationBridge) -> IntegrationBridge.BrowsePage? {
+        guard maximumItems > 0, maximumSections > 0,
+              let candidates = bridge.browse(limit: IntegrationBridge.browseLimit) else { return nil }
+        var rows = IntegrationBridge.BrowseRows()
+        for tab in tabs {
+            for section in sections(for: tab, page: candidates) {
+                for choice in section.choices {
+                    switch choice {
+                    case .song(let row, .library): rows.tracks.append(row)
+                    case .song(let row, .recent): rows.recent.append(row)
+                    case .song(let row, .favourites): rows.favourites.append(row)
+                    case .song(let row, .offline): rows.offline.append(row)
+                    case .saved(let row): rows.saved.append(row)
+                    case .playlist(let row): rows.playlists.append(row)
+                    case .nowPlaying: break
+                    }
+                }
+            }
+        }
+        var scope = candidates.scope
+        scope.displayed = rows
+        scope.displayLayout = self
+        return .init(scope: scope, rows: rows, hasQueue: candidates.hasQueue)
+    }
+
+    func firstMusicTab(in page: IntegrationBridge.BrowsePage?) -> Tab? {
+        tabs.first { tab in
+            sections(for: tab, page: page).contains { section in
+                section.choices.contains { $0.isEnabled && $0 != .nowPlaying }
+            }
+        }
     }
 
     func sections(for tab: Tab, page: IntegrationBridge.BrowsePage?) -> [Section] {

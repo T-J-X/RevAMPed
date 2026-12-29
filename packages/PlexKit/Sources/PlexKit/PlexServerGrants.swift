@@ -82,9 +82,10 @@ final class PlexServerGrants: Sendable {
     }
 
     func request(server: String, url: URL, headers: [String: String],
-                 purpose: AuthorizedRequest.Purpose) throws -> AuthorizedRequest {
+                 purpose: AuthorizedRequest.Purpose, expectedOriginalBytes: Int64? = nil) throws -> AuthorizedRequest {
         guard let grant = id(for: server) else { throw CancellationError() }
-        return AuthorizedRequest(url: url, headers: headers, purpose: purpose, isCurrent: { [self] in
+        return AuthorizedRequest(url: url, headers: headers, purpose: purpose,
+                                 expectedOriginalBytes: expectedOriginalBytes, isCurrent: { [self] in
             id(for: server) == grant
         }, reject: { [self] in
             reject(server: server, grant: grant)

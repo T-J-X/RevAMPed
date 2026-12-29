@@ -66,9 +66,9 @@ Do not end at a plan or repeatedly ask permission for normal reversible implemen
 2. Read root `AGENTS.md`, root `skills.md`, `apps/ios/AGENTS.md`, and `apps/ios/skills.md`.
 3. Read `docs/ARCHITECTURE.md`, `docs/DESIGN_DIRECTION.md`, `docs/ACCEPTANCE.md`, `docs/TOOLCHAIN_BASELINE.md`, `docs/PLEX_AND_AUDIO_RESEARCH.md`, `docs/UI_GUI_RESEARCH.md`, `docs/CODEC_DEPENDENCY_AUDIT.md`, `docs/SETTINGS_AND_PLAYBACK_SPEC.md`, and `docs/FEATURES_AND_OPTIONS.md`.
 4. Read `docs/WORK_PACKETS.md` and locate the current shared-core owner and integration owner.
-5. Run `python3 scripts/bootstrap_skills.py --check` from the repository root.
-6. Restore missing skills with `python3 scripts/bootstrap_skills.py`; it must preserve edited trees and locked provenance, not silently accept drift.
-7. Load `swift-development` from `.agents/skills/swift-best-practices/SKILL.md` and task-specific skills before source changes.
+5. Run `python3 -B scripts/bootstrap_skills.py --check-project` from the repository root.
+6. Verify the historical bundle offline when the original archive is available. See [the cloud inventory](../skills.md#active-cloud-inventory). Leave missing third-party trees and the original lock unchanged.
+7. Read the authored guides for this task. Use `swift-development` and other historical guides only if available. Confirm Apple APIs against the selected SDK.
 8. Capture `xcode-select -p`, `xcodebuild -version`, `xcrun swift --version`, and `xcodebuild -showsdks`.
 9. Discover available simulator devices/runtimes, physical devices, build schemes, and Xcode/MCP capabilities.
 10. Determine whether app scaffolding exists; extend it rather than generating a second competing project.

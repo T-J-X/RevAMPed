@@ -225,13 +225,15 @@ extension LibraryStore {
     /// takes ownership. A projected media identifier is insufficient.
     public func acquireLocalOriginalPlaybackLease(for id: LocalMusicID, in library: DeviceLibraryID) throws -> OriginalPlaybackLease? {
         try requireCurrentManifest()
+        try Self.checkDownloadCancellation()
         guard validateDeviceLibrary(library), id.libraryID == library else { throw LocalMusicImportError.invalidLibrary }
         guard let state = manifest.deviceMusic, let record = state.records.first(where: { $0.id == id && $0.availability != .removed }),
               let original = state.originals.first(where: { $0.artifactID == record.artifactID && $0.retained }) else { return nil }
         guard original.recordingID == id, record.bytes == original.bytes,
               record.originalSHA256 == original.sha256 else { throw LocalMusicImportError.corruptOriginal }
-        let url = try verifiedLocalMusicURL(original)
+        let url = try verifiedLocalMusicURL(original, verification: .cancellable)
         let content = try VerifiedOriginalContentID(sha256: original.sha256, bytes: original.bytes)
+        try Self.checkDownloadCancellation()
         leases[original.artifactID, default: 0] += 1
         return OriginalPlaybackLease(id: original.artifactID, url: url, content: content)
     }
@@ -284,13 +286,18 @@ extension LibraryStore {
         guard let url = try? safeMediaURL(original.filename), url == original.url else { return }
         try? FileManager.default.removeItem(at: url)
     }
-    private func verifiedLocalMusicURL(_ original: DeviceOriginalRecord) throws -> URL {
+    private func verifiedLocalMusicURL(_ original: DeviceOriginalRecord,
+                                       verification: OriginalVerification = .complete) throws -> URL {
+        try verification.check()
         do {
             let url = try safeMediaURL(original.filename)
             let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
             guard values.isRegularFile == true, values.isSymbolicLink != true, Int64(values.fileSize ?? -1) == original.bytes,
-                  try Self.digest(url) == original.sha256 else { throw LocalMusicImportError.corruptOriginal }
+                  try Self.digest(url, verification: verification) == original.sha256 else { throw LocalMusicImportError.corruptOriginal }
+            try verification.check()
             return url
+        } catch MusicError.cancelled {
+            throw MusicError.cancelled
         } catch { throw LocalMusicImportError.corruptOriginal }
     }
     func listedLocalMusicURL(_ original: DeviceOriginalRecord) throws -> URL {

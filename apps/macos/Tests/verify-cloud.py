@@ -57,7 +57,10 @@ def source_checks(text):
     capture = model.partition("func captureDownloadedPlaylist(_ playlist:")[2].partition("let entries = try await")[0]
     read = model.partition("func refreshDownloadedPlaylists(")[2].partition("func downloadedPlaylistArtworkData(")[0]
     admission = model.partition("func downloadedPlaylistQueueEntries(")[2].partition("func playDownloadedPlaylist(")[0]
+    reservation = admission.partition("func reserveSavedPlaylistCheck(")[2].partition("func prepareDownloadedPlaylist(")[0]
     song = model.partition("func play(_ selection: MacQueueSelection)")[2].partition("func playNext(_ tracks:")[0]
+    status = player.partition("struct MacSavedPlayProgress: View")[2].partition("struct MacPlayerBar:")[0]
+    cancel = model.partition("func cancelSavedPlayCheck(")[2].partition("func play(_ selection:")[0]
     authorization = re.compile(r"\bmodel\.(?:connect|disconnectPlex|selectServer|selectLibrary|"
                                r"presentProfilePicker|selectHomeProfile|reloadHomeProfiles)\(")
     allowed = {"Views/MacSettingsView.swift", "Views/MacPlexProfileFlow.swift"}
@@ -119,11 +122,24 @@ def source_checks(text):
             and 0 <= capture.find("guard canRequestOfflineOriginals") < capture.find("startDownloadOperation(.capture,")
             and all(model.count("startDownloadOperation(." + k + ",") == 1 for k in ["capture", "retry", "originals"])
             and model.count("startDownloadOperation(.removal,") == 2,
-        "providerControls": "if model.canRequestOfflineOriginals, let context" in albums
+        "providerControls": "if model.canRequestOfflineOriginals, model.captureDownloadedPlaylistContext() != nil" in albums
             and "if model.canRequestOfflineOriginals, case .playlist" in remote
             and playlists.count("if needsRetry && model.canRequestOfflineOriginals") == 2
             and "if model.canDownload, selection.policy != .downloadedOnly" in collections
             and 'connected-services-add-local-music' in services and 'openWindow(id: "music-import")' in services,
+        "reviewedPlaylistSave": "MacDownloadedPlaylistCaptureButton(" not in albums
+            and 'Button("Review for Download"' in albums and "review: .loaded(read)" in library
+            and "review: .editor(context, revision: displayedRevision, publication: publication)" in remote
+            and "review: .readOnly(read, context: context, publication: publication)" in remote
+            and model.count("visible.savePublication == publication") == 2
+            and "model.captureDownloadedPlaylist(playlist, review: review, expectedContext: context)" in playlists
+            and "playlist.matchesDisplayedEntries(playlist.entries, fetched: entries)" in model
+            and "playlist.matchesDisplayedEntries(rows, fetched: entries)" in model
+            and "summary.hasSameListing(as: fresh)" in model
+            and "playlist.acceptsEntries(entries)" in model
+            and "previous.matchesDisplayedTrack(entry.track)" in model
+            and model.count("self.reviewedPlaylistDocument(playlist, review: review)") == 3
+            and 0 <= model.find("try await Self.reviewedOccurrences(") < model.find("store.saveDownloadedPlaylistSnapshot("),
         "savedScopeIndependent": "try checkDownloadedPlaylistContext(context)" in read
             and "try checkDownloadedPlaylistContext(context)" in admission
             and "playbackPolicy: .downloadedOnly" in admission
@@ -232,6 +248,20 @@ def source_checks(text):
             and "selected.allSatisfy({ projection.canPlay($0, in: library) })" in model
             and model.count("self.deviceMusicProjection == projection") == 2
             and "inventory.projection?.generation == catalog.projectionID" in lookup,
+        "devicePlaylistDispatch": all(key in device for key in [
+            "play: { submit(snapshot, ids: nil, enqueue: false) }",
+            "play: { submit(snapshot, ids: $0, enqueue: false) }",
+            "enqueue: { submit(snapshot, ids: $0, enqueue: true) }",
+            "MacDevicePlaylistAdmission(snapshot, session: context.session, selecting: ids)",
+            "guard playlistIsCurrent, let selected =", "target.selection(presentation: context.presentation)",
+            "if enqueue { model.append(request) }", "else { model.play(request) }"])
+            and "model.play(selected.map" not in device and "model.enqueue(selected.map" not in device
+            and all(key in queue for key in ["devicePlaylist: selection.devicePlaylist", "devicePlaylist.session == session",
+                "collection.playlist(playlist.id) == playlist", "collection.editingPlaylistID == playlist.id",
+                "devicePlaylist.state(in: deviceCollection) == .ready"])
+            and model.count("projection: deviceMusicProjection, deviceCollection: deviceCollection)") == 3
+            and model.count("musicIntentCommands.isCurrent(command), canDispatchQueueAction(dispatch)") == 2
+            and device_model.count("expectedSessionID: expectedSessionID, editing: id)") == 2,
         "sharedDeviceProjection": "await projection.discoveryCatalog()" in discovery
             and "await projection.favouriteIDs(favourites)" in discovery
             and "PersonalDiscovery.songMix(around: mixAnchor, in: catalog" in discovery
@@ -243,7 +273,8 @@ def source_checks(text):
 
         "searchDispatch": all(key in queue for key in ["struct MacQueueDispatch:",
             "guard selection.accepts(scope: scope", "self.scope == scope && playlist == currentPlaylist",
-            "choice.accepts(scope: scope, ready: ready, originals: originals, projection: projection)"])
+            "choice.accepts(scope: scope, ready: ready, originals: originals, projection: projection,",
+            "deviceCollection: deviceCollection)"])
             and model.count("let (dispatch, originals) = admitQueueAction(selection)") == 2
             and song.count("canDispatchQueueAction(dispatch)") == 3
             and "await playback.play(entries: dispatch.entries, selectedOriginals: originals" in song,
@@ -263,6 +294,40 @@ def source_checks(text):
             and "if await hideRetiredDownloads(in: store) { throw error }" in read
             and 'accessibilityIdentifier("downloads-reopen-library")' in library
             and 0 <= library.find("if model.downloadsRequireReopen") < library.find("No matching downloads"),
+        "savedPlayProgress": player.count("MacSavedPlayProgress(model: model, request: request)") == 2
+            and stage.count("MacSavedPlayProgress(model: model, request: request)") == 1
+            and all(key in status for key in ['Button("Cancel") { model.cancelSavedPlayCheck(request) }',
+                '.accessibilityLabel("Cancel saved music check")', '.help("Cancel saved music check (⌥⌘.)")',
+                '.accessibilityIdentifier("saved-play-status")', 'if reduceMotion', 'ProgressView()',
+                '.task(id: request)', 'model.pendingSavedPlayID == request', 'visibleRequest == request'])
+            and all(key in app for key in ['if let request = model.pendingSavedPlayID',
+                'Button("Cancel Saved Music Check") { model.cancelSavedPlayCheck(request) }',
+                '.keyboardShortcut(".", modifiers: [.command, .option])'])
+            and '.keyboardShortcut(' not in status
+            and "pendingSavedPlayID = request" in song and "defer { self.finishSavedPlayCheck(request) }" in song,
+        "savedPlayTransport": "guard pendingSavedPlayID == request" in cancel
+            and "savedPlayAdmission = capture" in song and "savedPlayAdmission = nil" in cancel
+            and "if let savedPlayAdmission, savedPlayAdmission != queueCommand { retireSavedPlayCheck() }" in model
+            and "savedPlayCheck?.cancel()" in cancel and "pendingSavedPlayID = nil" in cancel
+            and "savedPlaylistCheck?.cancel()" in cancel and "savedPlaylistCheck = nil" in cancel
+            and "savedPlaylistCheck = check" in admission and "defer { finishSavedPlayCheck(request) }" in admission
+            and "pendingSavedPlayID == request" in admission and "onCancel: { check.cancel() }" in admission
+            and playlists.count("actions.runQueue(model: model, context: context, snapshot: snapshot,") == 4
+            and playlists.count("stamp: stamp, reservation: request") == 4
+            and 0 <= playlists.find("model.reserveSavedPlaylistCheck(snapshot, in: context") < playlists.find("reportCancellation: false")
+            and "revision: requested.revision, allIDs: display?.allIDs ?? []" in playlists
+            and "revision: display.request.revision, allIDs: display.allIDs" in playlists
+            and 0 <= reservation.find("guard !removedDownloadedPlaylists.contains(key)") <
+                reservation.find("guard revision == downloadedPlaylistRevision") <
+                reservation.find("selected.isSubset(of:") < reservation.find("retireSavedPlayCheck()")
+            and "request == downloadedPlaylistPlaybackRequest, pendingSavedPlayID == nil" in admission
+            and 0 <= admission.find("let matches = await Self.sameDownloadedPlaylist(") <
+                admission.find("if let queueRequest, pendingSavedPlayID != queueRequest") <
+                admission.find("guard matches, refreshed == downloadedPlaylistRevision")
+            and player.count("model.pendingSavedPlayTitle") == 2 and "model.pendingSavedPlayTitle" in stage
+            and all(key not in cancel for key in ["playbackTask", "playback.", "transport.", "musicIntentCommands.admit"])
+            and "private var showsPause: Bool { model.transport.playbackRequested }" in player
+            and "var isPreparing: Bool { controller.phase == .preparing }" in transport,
         "discoveryFallback": 0 <= discovery.find("PersonalDiscovery.acceptsHistorySignal(") <
                 discovery.find("let preferences = rank([], basis: basis)") <
                 discovery.find("let fromCurrent = rank([current.id], basis: .current)") <
@@ -450,6 +515,8 @@ def main():
             "Connected Services disclosure lifecycle and stale-clear handling",
             "Mac library, playlist, Command Search and App Intent interactions",
             "saved search actions through queue and post-refresh lease admission",
+            "Playback menu and Option-Command-period after Command Search closes the last window, sheet cancellation and automatic advancement during a check",
+            "slow saved Play in Library, Mini Player and Now Playing with empty and active queues, pointer, VoiceOver, Reduce Motion and stale Cancel",
             "C18 actions with saved music, VoiceOver, keyboard and pending playlist filtering",
             "Settings storage confirmation, active playback, cancellation and migration",
             "Audio Details on-demand head levels, navigation and queue changes",

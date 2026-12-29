@@ -61,13 +61,13 @@ Never globally switch toolchains, install OS updates, or alter machine audio pol
 
 ## 4. Skills are executable dependencies
 
-Run `python3 scripts/bootstrap_skills.py --check` from the repository root before substantial implementation.
-If skills are missing, use the documented bootstrap workflow to install the pinned project-local set and re-run the check.
+Run `python3 -B scripts/bootstrap_skills.py --check-project` from the repository root. Verify historical trees against the private recovery archive when it is available. Keep the checkout and original lock unchanged.
+The [active inventory](../skills.md#active-cloud-inventory) lists the five authored guides. The external references below describe the historical bundle. Apply them only when available.
 Use `.agents/skills/` and `.agents/skills.lock.json` as the shared skill source for both app orchestrators.
 Read `apps/macos/skills.md` for the mandatory and conditional skill routing; do not install unrelated skills for their own sake.
 Preserve source attribution, license notices, supporting references, and scripts when a skill is installed.
 Announce the first use of a skill in the session, then read the relevant `SKILL.md` and required references.
-For Swift work, always activate `swift-development`; for relevant SwiftUI work, consult `swiftui-specialist` and `swiftui-whats-new-27`.
+For Swift work, check actor isolation, SDK availability and the actual build. Consult `swift-development`, `swiftui-specialist` and `swiftui-whats-new-27` when their locked copies are present.
 For Liquid Glass, load `liquid-glass`, its availability firewall, `apple-swiftui-custom-liquid-glass`, and the official-article reference.
 For motion, additionally load `liquid-glass-motion` and `apple-motion-feel`; choose semantic tokens rather than arbitrary per-view springs.
 Use the project-specific Plex integration, audio fidelity, and playlist synchronization skills before implementing those domains.

@@ -269,6 +269,142 @@ extension QueueLifetime {
     check(tag + "audible-intent", c.player.playPositions.count == (shouldAdvance ? 2 : 1))
   }
 
+  enum EndDelivery: String, CaseIterable { case direct, deferred, delayed }
+  enum EndStatus: String, CaseIterable { case ready, reported, pending }
+
+  // The item can fail before its main-actor status callback runs. A captured
+  // end can be direct, deferred during a scrub, or delivered after it settles.
+  static func endStatus(_ w: World, delivery: EndDelivery, status: EndStatus, sleep: Bool) async throws {
+    let tag = "end.status.\(delivery.rawValue).\(status.rawValue)." + (sleep ? "sleep." : "advance.")
+    let c = w.model.playback, output = c.player
+    let adapter = try await start(w)
+    #if REPLAY_MAC_OUTPUT
+    _ = adapter
+    #endif
+    let item = try unwrap(output.currentItem)
+    let rows = c.queue, generation = c.generation, revision = c.queueRevisionID
+    item.duration = CMTime(value: 3_000, timescale: 48_000)
+    item.elapsed = CMTime(value: 1_500, timescale: 48_000)
+    c.publishItemTime()
+    let position = delivery == .direct ? item.elapsed.seconds : item.duration.seconds
+    if sleep, !c.setSleepTimer(endOfTrack: true) { throw FixtureError.setup }
+    let timer = c.sleepTimer.revision
+    var finishes = 0
+    c.listeningObserver = { if case .finished = $0 { finishes += 1 } }
+    if delivery == .direct {
+      output.reachEnd()
+    } else {
+      output.holdScrub = true
+      #if REPLAY_MAC_OUTPUT
+      c.seek(to: position)
+      #else
+      QueueFixture(model: w.model).captureScrub(position)()
+      #endif
+      guard output.heldSeeks == 1 else { throw FixtureError.setup }
+    }
+    let end = try unwrap(c.captureEndCompletion())
+    let cycle = c.completionCycle
+    if delivery == .deferred { await end() }
+    check(tag + "before", c.currentEntryID == rows[0].id && c.snapshot.position == position &&
+          c.phase == .playing && c.history.isEmpty && finishes == 0 && output.playPositions == [0])
+    if status != .ready { item.status = .failed }
+    if status == .reported { c.deliverStatusFailure() }
+    if delivery != .direct {
+      output.finishScrub(accepted: true)
+      output.holdScrub = false
+      try await c.settleSeek()
+    }
+    if status == .ready {
+      if delivery != .deferred { await end() }
+      await end()
+      check(tag + "accepted", finishes == 1 && c.history.count == 1 && !c.sleepTimer.isActive &&
+            c.currentEntryID == rows[sleep ? 0 : 1].id && output.playPositions.count == (sleep ? 1 : 2))
+      return
+    }
+    // A queued tick sees a newer native time. Do not stamp that movement
+    // onto a failed occurrence or deliver its late observer to a successor.
+    if delivery != .direct { item.elapsed = CMTime(value: 3_001, timescale: 48_000) }
+    if output.currentItem === item { c.publishItemTime() }
+    check(tag + "tick", output.currentItem === item && c.playhead.elapsed == position)
+    if delivery != .deferred { await end() }
+    if status == .pending, c.generation == generation { c.deliverStatusFailure() }
+    await end()
+    check(tag + "selection", c.queue == rows && c.currentEntryID == rows[0].id && c.queueRevisionID == revision)
+    check(tag + "position", c.playhead.elapsed == position && c.snapshot.position == position)
+    check(tag + "history", c.history.isEmpty && finishes == 0 && c.consumedCompletionCycle != cycle)
+    check(tag + "timer", c.sleepTimer.isActive == sleep && c.sleepTimer.revision == timer)
+    check(tag + "failed", c.phase == .failed && c.error != nil && !c.playbackRequested &&
+          c.starts == 1 && output.playPositions == [0])
+    await w.model.persistQueue()
+    let saved = try await w.store.listeningSession(owner: w.context.owner, in: w.access)
+    check(tag + "durable", saved?.currentID == rows[0].id && saved?.position == position)
+    #if REPLAY_MAC_OUTPUT
+    c.resume()
+    #else
+    await adapter.receive(.play)
+    #endif
+    await c.preparationTask?.value
+    await end()
+    check(tag + "retry", c.currentEntryID == rows[0].id && c.queue == rows && c.history.isEmpty &&
+          c.starts == 2 && output.playPositions == [0, position] && c.playbackRequested && c.error == nil)
+  }
+
+  enum PlayFailure: String, CaseIterable { case ready, before, between, notified, reported }
+
+  // The status and failed-to-play-to-end observers both clear playback intent
+  // on their captured generation. Play may arrive before or between deliveries.
+  static func playFailure(_ w: World, event: PlayFailure) async throws {
+    let tag = "end.playfailure.\(event.rawValue)."
+    let c = w.model.playback, output = c.player
+    let adapter = try await start(w)
+    let item = try unwrap(output.currentItem)
+    let rows = c.queue, revision = c.queueRevisionID, expected = c.generation
+    let position = CMTime(value: 1_500, timescale: 48_000).seconds
+    c.seek(to: position)
+    try await c.settleSeek()
+    #if REPLAY_MAC_OUTPUT
+    c.pause()
+    #else
+    await adapter.receive(.pause)
+    #endif
+    guard c.setSleepTimer(endOfTrack: true) else { throw FixtureError.setup }
+    let timer = c.sleepTimer.revision
+    check(tag + "initial", c.phase == .paused && !c.playbackRequested && c.starts == 1 &&
+          output.currentItem === item && output.playPositions == [0] && output.position == position)
+
+    // Use the observer's generation check before the fixture's failure body.
+    // A failure notification can also precede the live status transition.
+    if event == .before || event == .between || event == .reported { item.status = .failed }
+    if event == .between || event == .notified || event == .reported {
+      if c.generation == expected { c.deliverStatusFailure() }
+    }
+    #if REPLAY_MAC_OUTPUT
+    _ = adapter
+    c.resume()
+    #else
+    await adapter.receive(.play)
+    #endif
+    let healthy = event == .ready
+    check(tag + "dispatch", c.starts == 1 && output.playPositions == (healthy ? [0, position] : [0]))
+    // Deliver in this same turn, before any queued source resolution can run.
+    if event == .notified { item.status = .failed }
+    if !healthy && event != .reported && c.generation == expected { c.deliverStatusFailure() }
+    check(tag + "intent", c.playbackRequested)
+    await c.preparationTask?.value
+    check(tag + "item", output.currentItem?.status == .readyToPlay &&
+          (output.currentItem === item) == healthy && c.starts == (healthy ? 1 : 2))
+    check(tag + "position", c.playhead.elapsed == position && c.snapshot.position == position &&
+          output.position == position)
+    check(tag + "selection", c.currentEntryID == rows[0].id && c.queue == rows &&
+          c.queueRevisionID == revision && c.history.isEmpty)
+    check(tag + "timer", c.sleepTimer.isActive && c.sleepTimer.revision == timer)
+    check(tag + "retry", c.playbackRequested && c.isPlaying && c.error == nil &&
+          output.playPositions == [0, position])
+    await w.model.persistQueue()
+    let saved = try await w.store.listeningSession(owner: w.context.owner, in: w.access)
+    check(tag + "durable", saved?.currentID == rows[0].id && saved?.position == position)
+  }
+
   // A normal item is already playing and has never reached its end. Pause
   // either side of a scrub, then request playback before the native reply.
   static func pausedScrub(_ w: World, during: Bool, accepted: Bool) async throws {
@@ -465,6 +601,18 @@ extension QueueLifetime {
     await run("end.scrub-undo") { try await undoEnd($0, scrub: true) }
     await run("end.library", ordinaryEnd)
     await run("end.queued", queuedEnd)
+    for event in PlayFailure.allCases {
+      await run("end.playfailure." + event.rawValue) { try await playFailure($0, event: event) }
+    }
+    for delivery in EndDelivery.allCases {
+      for status in EndStatus.allCases {
+        for sleep in [false, true] {
+          await run("end.status.\(delivery.rawValue).\(status.rawValue).\(sleep)") {
+            try await endStatus($0, delivery: delivery, status: status, sleep: sleep)
+          }
+        }
+      }
+    }
     await run("end.boundary") { try await pendingEnd($0, atEnd: true) }
     await run("end.earlier") { try await pendingEnd($0, atEnd: false) }
     await run("end.epoch") { try await pendingEnd($0, atEnd: true, sameEpoch: false) }

@@ -4,9 +4,11 @@ using System.Text;
 namespace RevAMPed;
 
 public sealed record Suggestion(Track Track, string Reason, Track Evidence);
+internal enum MixBasis { Song, Personal, Playlists }
 public sealed record Mix(Suggestion[] Items, string? Problem = null)
 {
     internal string Summary { get; init; } = "";
+    internal MixBasis Basis { get; init; }
 }
 
 // A song request retains the actual recording, never just a name or a track
@@ -253,14 +255,16 @@ public static class Discovery
         }
 
         if (request.Song is { } explicitSong) return Pass([explicitSong.Id], $"Inspired by {EvidenceTitle(explicitSong)}");
-        if (playlist != null) return Pass(playlist.Entries.Select(x => x.TrackID).ToHashSet(), $"From “{playlist.Name}”");
+        if (playlist != null)
+            return Pass(playlist.Entries.Select(x => x.TrackID).ToHashSet(), $"From “{playlist.Name}”")
+                with { Basis = MixBasis.Playlists };
         if (hasLikes || hasRatings || hasHistory)
         {
             string signals = hasLikes && hasRatings ? "favourites and ratings" : hasLikes ? "favourites" : "ratings";
             string source = !hasHistory ? signals : hasLikes && hasRatings ? "listening history, favourites and ratings"
                 : hasLikes || hasRatings ? $"listening history and {signals}" : "listening history";
             var personal = Pass(null, "Based on your " + source);
-            if (personal.Items.Length > 0 || personal.Problem != null) return personal;
+            if (personal.Items.Length > 0 || personal.Problem != null) return personal with { Basis = MixBasis.Personal };
         }
         if (!request.DailyFallbacks) return new([]);
         if (library.Queue.Current is { } current && unique.TryGetValue(current.TrackID, out var playing))
@@ -269,6 +273,7 @@ public static class Discovery
             if (around.Items.Length > 0 || around.Problem != null) return around;
         }
         var membership = library.Playlists.SelectMany(x => x.Entries).Select(x => x.TrackID).ToHashSet();
-        return membership.Count == 0 ? new([]) : Pass(membership, "Based on your playlists");
+        return membership.Count == 0 ? new([]) :
+            Pass(membership, "Based on your playlists") with { Basis = MixBasis.Playlists };
     }
 }

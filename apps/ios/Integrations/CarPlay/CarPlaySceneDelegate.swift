@@ -90,22 +90,23 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         let next = CarPlayNavigation(maximumTabs: singleListRoot ? 1 : CPTabBarTemplate.maximumTabCount,
                                      maximumItems: CPListTemplate.maximumItemCount,
                                      maximumSections: CPListTemplate.maximumSectionCount)
-        let page = bridge.browse(limit: next.maximumItems)
+        let page = next.displayPage(from: bridge)
         guard cachedPage != page || navigation != next else { return }
-        let scopeChanged = cachedPage?.scope != page?.scope
+        let scopeChanged = cachedPage?.scope != page?.scope || navigation != next
         cachedPage = page
         navigation = next
         if let tabs = activeTabs {
             let nextTemplates = next.tabs.compactMap { templates[$0] }
             if tabs.templates.count != nextTemplates.count { tabs.updateTemplates(nextTemplates) }
         }
+        let musicTab = next.firstMusicTab(in: page)
         for (tab, list) in templates {
             let sections = next.sections(for: tab, page: page)
-            let empty = emptyMessage(for: tab, page: page)
+            let empty = emptyMessage(for: tab, page: page, musicTab: musicTab)
             list.emptyViewTitleVariants = [empty.title]
             list.emptyViewSubtitleVariants = [empty.hint]
             // Preserve focus when only a different list changed. Even equal
-            // titles need new handlers when the user or session changes.
+            // titles need new handlers when the session or vehicle limits change.
             guard scopeChanged || displayedSections[tab] != sections else { continue }
             displayedSections[tab] = sections
             guard let scope = page?.scope else {
@@ -123,25 +124,28 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         }
     }
 
-    private func emptyMessage(for tab: CarPlayNavigation.Tab,
-                              page: IntegrationBridge.BrowsePage?) -> (title: String, hint: String) {
+    private func emptyMessage(for tab: CarPlayNavigation.Tab, page: IntegrationBridge.BrowsePage?,
+                              musicTab: CarPlayNavigation.Tab?) -> (title: String, hint: String) {
         let parked = String(localized: "Check your library when safely parked.")
         guard page != nil else { return (String(localized: "Library unavailable"), parked) }
+        let hint = switch musicTab {
+        case .listen: String(localized: "Choose music in Listen.")
+        case .downloads: String(localized: "Choose music in Downloads.")
+        case .playlists: String(localized: "Choose music in Playlists.")
+        case .nowPlaying, nil: parked
+        }
         switch tab {
         case .listen:
-            if navigation?.tabs.contains(.downloads) == true, hasDownloads {
-                return (String(localized: "No songs available"), String(localized: "Choose music in Downloads."))
-            }
-            return (String(localized: "No songs available"), parked)
+            return (String(localized: "No songs available"), hint)
         case .downloads:
             if bridge.selectedDeviceContextID != nil {
-                return (String(localized: "Your music is on this device"), String(localized: "Choose a song in Listen."))
+                return (String(localized: "Your music is on this device"), hint)
             }
-            return (String(localized: "No downloads available"), parked)
+            return (String(localized: "No downloads available"), hint)
         case .playlists:
-            return (String(localized: "No playlists available"), String(localized: "Choose a song in Listen."))
+            return (String(localized: "No playlists available"), hint)
         case .nowPlaying:
-            return (String(localized: "Nothing playing"), String(localized: "Choose a song to start listening."))
+            return (String(localized: "Nothing playing"), hint)
         }
     }
 
@@ -212,7 +216,13 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     private func runSelection(_ choice: CarPlayNavigation.Choice, in scope: IntegrationBridge.BrowseScope,
                               completion: @escaping () -> Void) {
         let connection = sceneID
-        let selection = bridge.captureSelection(choice, in: scope)
+        guard let selection = bridge.captureDisplayedSelection(choice, in: scope, currentPage: { [weak self] in
+            guard let self, self.sceneID == connection else { return nil }
+            return self.cachedPage
+        }) else {
+            completion()
+            return
+        }
         selectionTask?.cancel()
         selectionTask = Task { [weak self, bridge] in
             defer { completion() }

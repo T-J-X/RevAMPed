@@ -1,6 +1,6 @@
 # CarPlay · RevAMPed first release
 
-**Cloud verification · 26–27 December 2026 · Linux x86-64 · Swift 6.4.4**
+**Cloud verification · 26–28 December 2026 · Linux x86-64 · Swift 6.4.4**
 
 CarPlay remains a required first-release surface. The portable bridge and offline eligibility checks pass. **C01 is blocked** and the native portions of C02–C07 remain open. This report describes the [scene](../../apps/ios/Integrations/CarPlay/CarPlaySceneDelegate.swift), [bridge](../../apps/ios/Integrations/IntegrationBridge.swift) and [phone playback owner](../../apps/ios/Composition/AppModel.swift) after the earlier design review. Earlier SDK results in the restored project belong to their original snapshots.
 
@@ -53,9 +53,10 @@ A separate check reproduced a pending tap overtaking Pause during preparation. T
 The [menu tests](../../tests/ListeningBridgeTests/CarPlayLibraryTests.swift), [browser tests](../../tests/ListeningBridgeTests/BrowserSelectionTests.swift) and [command tests](../../tests/ListeningBridgeTests/MusicCommandRevisionTests.swift) run from the root package. Use the same scratch directory for the package and [adapter runner](../../scripts/verify-apple-adapters.py).
 
 ```sh
-swift test --no-parallel --filter 'CarPlayLibraryTests|BrowserSelectionTests|MusicCommandRevisionTests'
-swift test --filter 'CarPlayLibraryTests|BrowserSelectionTests|MusicCommandRevisionTests'
-python3 scripts/verify-apple-adapters.py --scratch-path .build
+carplay_build="$(mktemp -d)"
+swift test --scratch-path "$carplay_build" --disable-netrc --force-resolved-versions --no-parallel --filter 'CarPlayLibraryTests|BrowserSelectionTests|MusicCommandRevisionTests'
+swift test --scratch-path "$carplay_build" --disable-netrc --force-resolved-versions --filter 'CarPlayLibraryTests|BrowserSelectionTests|MusicCommandRevisionTests'
+python3 -B scripts/verify-apple-adapters.py --scratch-path "$carplay_build"
 ```
 
 For further waves record the source digest, platform, OS and SDK versions, build mode, vehicle or simulator class, test-case ID, expected result, observed result, count and disposition. Keep fixture labels synthetic. Omit account and media identifiers, server addresses, library names, listening details, paths, tokens, headers and signed URLs.
@@ -63,6 +64,14 @@ For further waves record the source digest, platform, OS and SDK versions, build
 ### C80 · Replacing a saved original
 
 A synthetic test changed one sample and imported a second valid file under the same recording, part and byte count. The earlier menu could dispatch a stale saved playlist. The [regression](../../tests/ListeningBridgeTests/CarPlayLibraryTests.swift) now refuses the old song and playlist before the phone refreshes, then accepts a fresh choice. It covers a repeated first song and a later song. The [queue replay](LIBRARY.md#playing-a-saved-playlist) separately checks replacement after dispatch. These are Linux checks of the bridge, Store and command paths. Confirm template updates, spoken errors and real output on the native route.
+
+### C82 · When a list changes during a tap
+
+The menu keeps playable playlists within reach when disabled entries come first. An empty tab directs the driver only to a tab with a playable choice. When there is none, the driver is reminded to check the library while parked. The scene checks the displayed row before cancelling another tap. Once the phone has restored its session, the bridge checks that the row still fits the current head unit. A smaller list can keep a visible choice and withdraw a hidden one.
+
+The [phone callback replay](../../tests/LinuxAdapters/QueueLifetime/CarPlay.swift) covers library songs and playlists, downloaded songs and saved playlists. A list can cross music sections on one server and include the same song twice. Losing a row during paging, switching servers, renaming the list or changing its count prevents playback. A new note or a change to another list leaves the selection usable. If the chosen song disappears or its displayed title, artist or media part changes during audio activation, its old row cannot start playback. A later Pause takes precedence without reporting a missing download.
+
+The templates and phone callback are separate checks. On Linux, 3,600 synthetic layouts and a nine-case replay of the item handler exercised constrained lists, delayed restoration and stale selections. An old hidden selection previously stopped a newer valid tap. Repeat those cases with real CPListItem callbacks, disconnection, rotary focus and VoiceOver on each approved display. Check Now Playing only opens for the accepted selection.
 
 ## Remaining qualification
 

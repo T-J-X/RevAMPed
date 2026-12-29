@@ -13,6 +13,7 @@ import math
 import os
 import platform
 import re
+import runpy
 import shutil
 import struct
 import subprocess
@@ -26,6 +27,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 DSP = ROOT / "packages/PlaybackKit/Sources/AudioDSP"
 HARNESS = ROOT / "tests/NativeCodecs/BoundaryProbe.c"
+SWIFT_READER = DSP.parent / "PlaybackKit/PCMFrameReader.swift"
+WINDOW_PROBE = HARNESS.with_name("PCMWindowProbe.swift")
+RECOVERY_SOURCE = HARNESS.with_name("seek_recovery.py")
+RECOVERY = runpy.run_path(str(RECOVERY_SOURCE))
+PARITY_SOURCE = HARNESS.with_name("transport_parity.py")
+PARITY = runpy.run_path(str(PARITY_SOURCE))
 RATES = (44100, 48000, 88200, 96000, 192000)
 LENGTHS = (8191, 11027)  # Neither side aligns to decoder or render block sizes.
 TITLE = "RevAMPed Ω"
@@ -43,9 +50,9 @@ def require(ok, code):
         raise Failure(code)
 
 
-def run(*args, data=b"", allow_rejection=False):
+def run(*args, data=b"", allow_rejection=False, timeout=30):
     try:
-        process = subprocess.run(args, input=data, capture_output=True, timeout=30,
+        process = subprocess.run(args, input=data, capture_output=True, timeout=timeout,
                                  env=CHILD_ENV, check=False)
     except subprocess.TimeoutExpired:
         raise Failure("timeout") from None
@@ -175,7 +182,11 @@ def inspect(case, path):
     frames = int(stream["duration_ts"]) * Fraction(stream["time_base"]) * case.rate
     require(frames.denominator == 1, "fractional-presentation")
     side = [x for p in meta["packets"] for x in p.get("side_data_list", [])]
-    return {"sampleFormat": stream["sample_fmt"], "bits": bits or None, "layout": layout,
+    # Preserve the container probe's own byte count. The subsequent read
+    # must agree with both the count and the separately captured file hash.
+    size = int(fmt["size"])
+    require(size == path.stat().st_size and size > 0, "container-extent")
+    return {"encodedBytes": size, "sampleFormat": stream["sample_fmt"], "bits": bits or None, "layout": layout,
             "profile": stream.get("profile"),
             "duration": int(frames), "skip": sum(x.get("skip_samples", 0) for x in side),
             "discard": sum(x.get("discard_padding", 0) for x in side)}
@@ -268,12 +279,11 @@ def controls():
     return len(checks)
 
 
-def lossy_seek(case, path, reference, sequential_raw):
+def lossy_seek(case, result, reference, sequential_raw):
     """Observe raw input seeks independently of verified sequential playback."""
     stride = case.channels * 4
     position = (case.rate // 25) * stride
     expected = reference[position:]
-    result = decode(path, seek=0.04, allow_rejection=True)
     facts = {"status": "FAILED", "targetFrames": len(expected) // stride}
     if result is None:
         facts["reason"] = "rejected"
@@ -300,12 +310,11 @@ def lossy_seek(case, path, reference, sequential_raw):
     return facts
 
 
-def forward_only(case, path, raw, timing):
+def forward_only(case, path, raw, timing, piped):
     """Read again without random access. Preserve any trim or open failure."""
     encoded = path.read_bytes()
     short = decode(data=encoded[:len(encoded)//2], allow_rejection=True)
     require(short is None or len(short) < len(raw), "truncation-undetected")
-    piped = decode(data=encoded, allow_rejection=True)
     facts = {"truncated": "rejected" if short is None else "incomplete",
              "pipe": "PASS" if piped == raw else "FAILED"}
     if piped != raw:
@@ -331,10 +340,9 @@ def edge_positions(case):
     return ()
 
 
-def lossless_seek(case, path, source, reference):
+def lossless_seek(case, path, source, reference, result):
     stride = 4 * case.channels
     expected = reference[(case.rate // 25) * stride:]
-    result = decode(path, seek=0.04, allow_rejection=True)
     facts = {"seek40ms": "PASS" if result == expected else "FAILED"}
     target = path
     if case.container == "flac":
@@ -395,7 +403,7 @@ def sample_controls(case, index, reference):
     }
 
 
-def sample_seek(case, index, path, reference, presented):
+def sample_seek(case, index, path, reference, presented, raw):
     """Only generated, bounded, seekable originals. Never infer trim from silence or a pipe."""
     start, end = case.rate // 25, LENGTHS[index]
     stride = case.channels * 4
@@ -407,6 +415,14 @@ def sample_seek(case, index, path, reference, presented):
     require(matches(suffix, start), "sample-seek-mismatch")
     fidelity(case, reference[start * stride:], suffix)
     result = {"startFrame": start, "frames": len(suffix) // stride, "suffixSHA256": sha(suffix)}
+    if not case.lossless:
+        # A lossy decode cannot use the encoder input as its byte oracle.
+        # Independently replay the entire raw output, including decoder tail,
+        # then bind the presentation and raw suffix to these exact bytes.
+        origin = decode_samples(path, 0, len(raw) // stride)
+        require(origin == raw and origin[start * stride:end * stride] == suffix, "lossy-origin")
+        result["origin"] = {"rawSHA256": sha(origin), "suffixSHA256": sha(origin[start * stride:]),
+                            "presentationSHA256": sha(origin[:end * stride])}
     if edges := sample_edges(case, index):
         result["edgeSHA256"] = []
         for position in edges:
@@ -445,7 +461,31 @@ def render(exe, rate, channels, joined, lengths=LENGTHS):
     return receipt
 
 
-def verify_pair(case, directory, exe):
+def recovery_support():
+    return dict(require=require, sha=sha, LENGTHS=LENGTHS, Failure=Failure, decode=decode,
+                presentation=presentation, fidelity=fidelity, run=run, valid_hash=valid_hash,
+                sample_edges=sample_edges)
+
+
+def recovery_report(rows):
+    # Bind every request to the independently measured presentation and the
+    # encoded original. An MP3 pair can account for two different raw failures.
+    affected = {key: row for key, row in rows.items() if RECOVERY["kinds"](row)}
+    inputs = {key: [row["decodedSHA256"], [
+        [p["encodedSHA256"], p["encodedBytes"], p["sampleSeek"], p["sequentialWindowsSHA256"],
+         p["recovery"]] for p in row["parts"]
+    ]] for key, row in affected.items()}
+    parts = [part["recovery"] for row in affected.values() for part in row["parts"]]
+    return {
+        "status": "PASS", "method": "verified-origin-swift-pcm-v1",
+        "requires": "same-authorized-seekable-original", "byteLimit": RECOVERY["CAP"],
+        "failedPaths": sum(len(RECOVERY["kinds"](row)) for row in affected.values()),
+        "pairs": len(affected), "parts": len(parts), "reads": sum(len(p["windowSHA256"]) for p in parts),
+        "evidenceSHA256": sha(json.dumps(inputs, sort_keys=True, separators=(",", ":")).encode()),
+    }
+
+
+def verify_pair(case, directory, exe, window_probe):
     source, canonical = signal(case.depth, case.channels)
     row = {"codec": case.codec, "container": case.container, "encoder": case.encoder or case.codec,
            "sourceBits": case.depth, "channels": case.channels, "rate": case.rate,
@@ -465,21 +505,47 @@ def verify_pair(case, directory, exe):
         snr = fidelity(case, reference, decoded)
         if snr is not None:
             facts["minimumSNRdB"] = snr
+        # Keep the original signal/length observations and also require
+        # exact transport parity for both lengths, using the very same bytes.
+        direct = decode(path, seek=0.04, allow_rejection=True)
+        pipe = decode(data=path.read_bytes(), allow_rejection=True)
+        facts["parity"] = PARITY["measure"](raw, direct, pipe, case.rate // 25, length, case.channels * 4, require)
         if index == 0:
-            row["transport"] = forward_only(case, path, raw, facts)
-            if not case.lossless:
-                row["lossySeek"] = lossy_seek(case, path, reference, raw)
+            row["transport"] = forward_only(case, path, raw, facts, pipe)
+            if case.lossless:
+                row["losslessSeek"] = lossless_seek(case, path, pcm, reference, direct)
             else:
-                row["losslessSeek"] = lossless_seek(case, path, pcm, reference)
+                row["lossySeek"] = lossy_seek(case, direct, reference, raw)
         # Keep the raw transport evidence even if the separate replay fails.
         try:
-            facts["sampleSeek"] = sample_seek(case, index, path, reference, decoded)
+            facts["sampleSeek"] = sample_seek(case, index, path, reference, decoded, raw)
             require(sha(path.read_bytes()) == facts["encodedSHA256"], "sample-source-changed")
         except Failure as error:
             facts["sampleSeek"] = {"error": str(error)}
         row["parts"].append(facts)
         joined.extend(decoded)
         start = stop
+
+    # A discrepancy in either part requires a verified replay of the pair.
+    # Fingerprint both initial presentations before reopening either file.
+    if paths := RECOVERY["kinds"](row):
+        stride = case.channels * 4
+        for index, facts in enumerate(row["parts"]):
+            start = sum(LENGTHS[:index]) * stride
+            stop = start + LENGTHS[index] * stride
+            facts["sequentialWindowsSHA256"] = RECOVERY["reference_digest"](
+                case, LENGTHS[index], joined[start:stop], sha)
+        for index, facts in enumerate(row["parts"]):
+            path = directory / f"generated-{index}.bin"
+            start = sum(LENGTHS[:index]) * stride
+            stop = start + LENGTHS[index] * stride
+            decoded = bytes(joined[start:stop])
+            reference = canonical[start:stop]
+            try:
+                facts["recovery"] = RECOVERY["run_case"](case, index, path, reference, decoded, facts,
+                                                         paths, window_probe, recovery_support())
+            except Failure as error:
+                facts["recovery"] = {"error": str(error)}
     row["decodedSHA256"] = sha(joined)
     row["render"] = render(exe, case.rate, case.channels, joined)
     return row, bytes(joined)
@@ -530,7 +596,8 @@ def summarize(rows, special):
 
 
 def source_hashes():
-    files = (Path(__file__).resolve(), HARNESS, DSP / "AudioDSP.c", DSP / "include/AudioDSP.h")
+    files = (Path(__file__).resolve(), HARNESS, DSP / "AudioDSP.c", DSP / "include/AudioDSP.h",
+             SWIFT_READER, WINDOW_PROBE, RECOVERY_SOURCE, PARITY_SOURCE)
     return {str(p.relative_to(ROOT)): sha(p.read_bytes()) for p in files}
 
 
@@ -589,6 +656,11 @@ def check_sample_seek(case, index, measured, reference):
     require(valid_hash(suffix) and suffix != sha(b""), "sample-suffix")
     if case.lossless:
         require(suffix == sha(reference[start * stride:]), "sample-canonical")
+    else:
+        keys.add("origin")
+        origin = measured["origin"]
+        require(isinstance(origin, dict) and set(origin) == {"rawSHA256", "suffixSHA256", "presentationSHA256"}
+                and all(valid_hash(h) and h != sha(b"") for h in origin.values()), "sample-origin")
     if positions := sample_edges(case, index):
         keys.add("edgeSHA256")
         hashes = measured["edgeSHA256"]
@@ -598,6 +670,8 @@ def check_sample_seek(case, index, measured, reference):
                     and (digest == suffix) == (position == start), "sample-edge")
             if case.lossless:
                 require(digest == sha(reference[position * stride:]), "sample-edge-canonical")
+            elif position == 0:
+                require(digest == origin["presentationSHA256"], "sample-origin-edge")
     if variants := sample_controls(case, index, reference):
         keys.add("controlSHA256")
         expected = {key: sha(values[-1]) for key, values in variants.items()}
@@ -619,7 +693,11 @@ def check_pair(case, row):
     stride = case.channels * 4
     for index, (part, length) in enumerate(zip(parts, LENGTHS)):
         offset = sum(LENGTHS[:index])
-        check_sample_seek(case, index, part["sampleSeek"], canonical[offset * stride:(offset + length) * stride])
+        reference = canonical[offset * stride:(offset + length) * stride]
+        check_sample_seek(case, index, part["sampleSeek"], reference)
+        require(type(part["encodedBytes"]) is int and part["encodedBytes"] > len(TITLE.encode()), "container-extent")
+        PARITY["check"](case, index, part, reference, row, recovery_support())
+        RECOVERY["check_case"](case, index, part, reference, RECOVERY["kinds"](row), recovery_support())
         require(valid_hash(part["encodedSHA256"]) and part["sampleFormat"]
                 and part["layout"] in (None, "mono" if case.channels == 1 else "stereo"), "stream-facts")
         require(all(type(part[key]) is int and part[key] >= 0
@@ -676,7 +754,7 @@ def validate_receipt(data):
         require(data["fixture"] == {"generator": "filtered-noise-impulses-v1", "sourceFrames": list(LENGTHS),
                                     "canonical": "left-aligned s32le", "render": "interleaved float64"}, "fixture")
         require(data["sources"] == source_hashes(), "source-version")
-        for tool in ("ffmpeg", "ffprobe", "cc"):
+        for tool in ("ffmpeg", "ffprobe", "cc", "swiftc"):
             facts = data["tools"][tool]
             require(facts["version"] and valid_hash(facts["versionReportSHA256"]), "tool-facts")
         require(data["negativeControls"] == 11 and set(data["eq"]) == {str(rate) for rate in RATES}, "controls")
@@ -705,10 +783,17 @@ def validate_receipt(data):
                 and data["sampleSeek"] == measured
                 and all(type(data["sampleSeek"][k]) is type(v) for k, v in measured.items()), "sample-summary")
         bad_seek = summary["losslessInputSeekFailed"] + summary["lossyInputSeekFailed"]
+        parity = PARITY["report"](rows)
+        require(data["parity"] == parity and parity["parts"] == measured["parts"]
+                and all(type(data["parity"][k]) is type(v) for k, v in parity.items()), "parity-summary")
+        recovery = recovery_report(rows)
+        require(recovery["failedPaths"] == bad_seek + summary["pipeFailed"] + parity["additionalPaths"]
+                and data["recovery"] == recovery
+                and all(type(data["recovery"][k]) is type(v) for k, v in recovery.items()), "recovery-summary")
         require(data["directSeek"] == ("FAILED" if bad_seek else "PASS")
                 and data["forwardOnly"] == ("FAILED" if summary["pipeFailed"] else "PASS"), "path-status")
         require(type(data["requireAllPaths"]) is bool
-                and not (data["requireAllPaths"] and (bad_seek or summary["pipeFailed"])), "strict-status")
+                and not (data["requireAllPaths"] and (bad_seek or summary["pipeFailed"] or parity["status"] != "PASS")), "strict-status")
     except (Failure, KeyError, IndexError, TypeError, AttributeError, OverflowError) as error:
         raise ValueError("Incomplete or inconsistent codec receipt") from error
 
@@ -716,11 +801,19 @@ def validate_receipt(data):
 def check(report, directory):
     missing = [tool for tool in ("cc", "ffmpeg", "ffprobe")
                if shutil.which(tool, path=CHILD_ENV["PATH"]) is None]
+    swiftc = shutil.which("swiftc")
+    if not swiftc:
+        missing.append("swiftc")
     if missing:
         report.update(status="BLOCKED", missing=missing)
         return
     report["tools"] = {name: tool_facts(name) for name in ("cc", "ffmpeg", "ffprobe")}
+    report["tools"]["swiftc"] = tool_facts(swiftc)
     report["sources"] = source_hashes()
+    window_probe = directory / "pcm-window"
+    run(os.path.abspath(swiftc), "-swift-version", "6", "-parse-as-library", "-strict-concurrency=complete",
+        "-warnings-as-errors", "-j", "1", "-module-cache-path", directory / "modules",
+        "-o", window_probe, WINDOW_PROBE, SWIFT_READER, timeout=180)
     exe = directory / "boundary-probe"
     run("cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-I", DSP / "include",
         HARNESS, DSP / "AudioDSP.c", "-lm", "-o", exe)
@@ -730,7 +823,7 @@ def check(report, directory):
     for case in matrix():
         with tempfile.TemporaryDirectory(dir=directory) as work:
             try:
-                rows[case.name], decoded[case] = verify_pair(case, Path(work), exe)
+                rows[case.name], decoded[case] = verify_pair(case, Path(work), exe, window_probe)
             except Failure as error:
                 failed[case.name] = str(error)
     report.update(pairs=rows, failures=failed)
@@ -750,8 +843,16 @@ def check(report, directory):
         report["sampleSeek"] = {"status": "FAILED" if sample_failures else "NOT RUN", "failures": sample_failures}
     else:
         report["sampleSeek"] = sample_report(rows, summary)
+        report["parity"] = PARITY["report"](rows)
+    recovery_failures = {f"{key}:{i}": p["recovery"]["error"] for key, row in rows.items()
+                         for i, p in enumerate(row["parts"]) if "error" in p.get("recovery", {})}
+    if recovery_failures or sample_failures or failed:
+        report["recovery"] = {"status": "FAILED" if recovery_failures else "NOT RUN",
+                              "failures": recovery_failures}
+    else:
+        report["recovery"] = recovery_report(rows)
     require(source_hashes() == report["sources"], "source-changed-during-run")
-    report["status"] = "FAILED" if failed or sample_failures else "PASS"
+    report["status"] = "FAILED" if failed or sample_failures or recovery_failures else "PASS"
 
 
 def main():
@@ -775,14 +876,18 @@ def main():
         report.update(status="FAILED", error=str(error))
     except (OSError, ValueError, KeyError, TypeError, IndexError) as error:
         report.update(status="FAILED", error=type(error).__name__)
-    report["requireAllPaths"] = args.require_all_paths
-    if args.require_all_paths and (report.get("directSeek") == "FAILED" or report.get("forwardOnly") == "FAILED"):
-        report["status"] = "FAILED"
+    # Validate every complete measurement before applying the stricter exit
+    # policy. A known seek failure must never mask a malformed receipt.
+    report["requireAllPaths"] = False
     if report["status"] == "PASS":
         try:
             validate_receipt(report)
         except ValueError:
             report.update(status="FAILED", error="invalid-receipt")
+    report["requireAllPaths"] = args.require_all_paths
+    if args.require_all_paths and (report.get("directSeek") == "FAILED" or report.get("forwardOnly") == "FAILED"
+                                   or report.get("parity", {}).get("status") == "FAILED"):
+        report["status"] = "FAILED"
     if args.json:
         try:
             # Never follow an existing output symlink or leave a partial receipt.
@@ -802,9 +907,13 @@ def main():
         print(json.dumps(report["failures"], sort_keys=True))
     if report.get("sampleSeek"):
         print("Sample-index replay requires the same authorized seekable original", json.dumps(report["sampleSeek"]))
+    if report.get("parity"):
+        print("Exact input seek and pipe comparison", json.dumps(report["parity"]))
+    if report.get("recovery"):
+        print("Swift frame reads from verified local originals", json.dumps(report["recovery"]))
     if report.get("directSeek"):
-        print(f"{report['directSeek']} complete input-side seek coverage")
-        print(f"{report['forwardOnly']} complete forward-only parity")
+        print(f"{report['directSeek']} first-part seek length and signal checks")
+        print(f"{report['forwardOnly']} first-part forward-only parity")
     print("NOT RUN native app decoders, live services and physical audio output")
     return {"PASS": 0, "FAILED": 1, "BLOCKED": 2}[report["status"]]
 

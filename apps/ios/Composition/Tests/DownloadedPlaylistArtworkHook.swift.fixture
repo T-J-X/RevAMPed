@@ -1,0 +1,15 @@
+
+#if DEBUG
+// Append only to the isolated AppModel.swift COPY for DownloadedPlaylistModelChecks.
+extension AppModel {
+    func fixtureUseDownloadedPlaylistArtwork(_ injected: ArtworkStore) -> Bool {
+        let options = ProcessInfo.processInfo.environment
+        guard options["REVAMPED_APP_MODEL_FIXTURE_EXECUTION"] == "1",
+              options["REVAMPED_DOWNLOADED_PLAYLIST_FIXTURE_EXECUTION"] == "1",
+              options["REVAMPED_DOWNLOADED_PLAYLIST_CASE"] == "transactionCancellation",
+              canRequestOfflineOriginals, activeDownloadID == nil else { return false }
+        artwork = injected
+        return true
+    }
+}
+#endif

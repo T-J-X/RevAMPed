@@ -170,6 +170,12 @@ struct MacPlaybackCommands: Commands {
                 .keyboardShortcut("n", modifiers: [.command, .option])
             MacCommandMenuButton(command: .previous, model: model)
                 .keyboardShortcut("b", modifiers: [.command, .option])
+            // Command Search can close the last window while its Play is pending.
+            // Leave Escape and Command-period to dialogs and sheets.
+            if let request = model.pendingSavedPlayID {
+                Button("Cancel Saved Music Check") { model.cancelSavedPlayCheck(request) }
+                    .keyboardShortcut(".", modifiers: [.command, .option])
+            }
         }
         CommandGroup(after: .windowArrangement) {
             MacCommandMenuButton(command: .miniPlayer, model: model)

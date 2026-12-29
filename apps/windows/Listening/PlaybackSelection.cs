@@ -27,25 +27,29 @@ internal sealed class QueueSelection
     private readonly ListeningQueue before;
     private readonly bool savedOnly;
     private readonly OfflineSet? snapshot;
+    private readonly MixBatch? mix;
     private readonly string[]? order;
     private readonly bool whole;
     internal string[] IDs { get; }
     internal Track[] Editions { get; }
     internal Track? Failed { get; private set; }
 
-    private QueueSelection(Library library, string[] ids, Track[] editions, bool saved, OfflineSet? set, bool all)
+    private QueueSelection(Library library, string[] ids, Track[] editions, bool saved, OfflineSet? set, bool all,
+        MixBatch? suggestions)
     {
         before = library.Queue;
         IDs = ids;
         Editions = editions;
         savedOnly = saved;
         snapshot = set;
+        mix = suggestions;
         order = set?.TrackIDs.ToArray();
         whole = all;
     }
 
     internal static QueueSelection? Capture(Library library, IReadOnlyDictionary<string, Track> catalog,
-        IReadOnlySet<string> verified, IEnumerable<string> selection, MusicScope scope, OfflineSet? whole = null)
+        IReadOnlySet<string> verified, IEnumerable<string> selection, MusicScope scope, OfflineSet? whole = null,
+        MixBatch? mix = null)
     {
         var ids = selection.ToArray();
         if (ids.Length == 0 || ids.Length > 100_000 - library.Queue.Entries.Length) return null;
@@ -68,7 +72,11 @@ internal sealed class QueueSelection
                 (scope.SavedOnly && track.Remote)) return null;
             editions.TryAdd(id, track);
         }
-        var result = new QueueSelection(library, ids, [.. editions.Values], scope.SavedOnly, set, whole != null);
+        if (mix != null && (mix.Request.SavedOnly != scope.SavedOnly || set != null ||
+            editions.Count != ids.Length || ids.Length > mix.Selection.Items.Length))
+            return null;
+        var ordered = mix == null ? editions.Values.ToArray() : ids.Select(id => editions[id]).ToArray();
+        var result = new QueueSelection(library, ids, ordered, scope.SavedOnly, set, whole != null, mix);
         return result.StillSaved(library, verified) ? result : null;
     }
 
@@ -80,12 +88,17 @@ internal sealed class QueueSelection
                 snapshot.TrackIDs.SequenceEqual(order!) &&
                 (!whole || snapshot.TrackIDs.Where(verified.Contains).SequenceEqual(IDs));
         var pinned = library.Saved.SelectMany(set => set.TrackIDs).ToHashSet(StringComparer.Ordinal);
-        return Editions.All(song => pinned.Contains(song.Id));
+        return Editions.All(song => pinned.Contains(song.Id)) && (mix == null ||
+            mix.Selection.Items.All(item => !IDs.Contains(item.Track.Id) || pinned.Contains(item.Evidence.Id)));
     }
 
-    internal bool Current(Library library, IReadOnlyDictionary<string, Track> catalog, IReadOnlySet<string> verified) =>
-        ReferenceEquals(before, library.Queue) && StillSaved(library, verified) &&
-        Editions.All(track => ReferenceEquals(track, catalog.GetValueOrDefault(track.Id)));
+    internal bool Current(Library library, IReadOnlyDictionary<string, Track> catalog, IReadOnlySet<string> verified,
+        string? connected = null, DateOnly today = default,
+        Func<IReadOnlyDictionary<string, ListeningEvidence>>? readHistory = null) =>
+        ReferenceEquals(before, library.Queue) &&
+        Editions.All(track => ReferenceEquals(track, catalog.GetValueOrDefault(track.Id))) &&
+        (mix == null ? StillSaved(library, verified)
+            : mix.CanCommit(library, catalog, connected, verified, today, Editions, readHistory));
 
     // Do not retain an unbounded number of handles. The starting file is
     // opened separately for handoff. Later playback always reacquires a lease.
@@ -94,7 +107,8 @@ internal sealed class QueueSelection
         Failed = null;
         // Play all in the main library may cover the entire catalogue. It
         // promises playback of the first song, not a verified offline set.
-        if (start != null && !savedOnly) return true;
+        // A ranked group is bounded, so recheck its later local picks too.
+        if (start != null && !savedOnly && mix == null) return true;
         foreach (var track in Editions)
         {
             token.ThrowIfCancellationRequested();
@@ -117,6 +131,7 @@ internal sealed class PlaybackSelection
 
     private CancellationTokenSource? pending;
     private QueueSelection? batch;
+    private (Guid Occurrence, CancellationToken Authority)? deferredEnd;
     internal bool Pending => pending != null;
     internal bool PendingPlay { get; private set; }
     // Each check owns a fresh linked token. A delayed click on an old
@@ -132,10 +147,39 @@ internal sealed class PlaybackSelection
 
     internal void SavedChanged(Library library, IReadOnlySet<string> verified)
     {
-        if (batch != null && !batch.StillSaved(library, verified)) Cancel();
+        if (batch != null && !batch.StillSaved(library, verified)) RetirePending();
+    }
+
+    // WinRT stops the outgoing occurrence and reports its end only once.
+    // A replacement Play gets first refusal. If it fails, advance from the
+    // same occurrence in the live queue, including intervening order edits.
+    internal bool DeferEnd(Guid? current, CancellationToken authority)
+    {
+        if (!PendingPlay || current is not Guid id) return false;
+        deferredEnd = (id, authority);
+        return true;
+    }
+
+    internal bool TakeEnd(Guid? current, CancellationToken authority)
+    {
+        if (Pending || deferredEnd is not { } ended) return false;
+        deferredEnd = null;
+        return ended.Occurrence == current && ended.Authority == authority && !authority.IsCancellationRequested;
+    }
+
+    internal void QueueChanged(Guid? current)
+    {
+        if (deferredEnd?.Occurrence != current) deferredEnd = null;
+        RetirePending();
     }
 
     internal void Cancel()
+    {
+        deferredEnd = null;
+        RetirePending();
+    }
+
+    private void RetirePending()
     {
         var current = pending;
         pending = null;
@@ -156,7 +200,7 @@ internal sealed class PlaybackSelection
     private async Task<string?> Prepare(Vault vault, CancellationToken authority, Func<bool> current,
         QueueSelection? selection, Play? play, Action? append)
     {
-        Cancel();
+        RetirePending();
         if (authority.IsCancellationRequested) return null;
         var work = pending = CancellationTokenSource.CreateLinkedTokenSource(authority);
         batch = selection;
@@ -222,11 +266,12 @@ internal sealed class PlaybackSelection
             batch = null;
             PendingPlay = false;
             transferred = play.Commit(input, work);
+            if (transferred) deferredEnd = null;
             return null;
         }
         finally
         {
-            if (pending == work) Cancel();
+            if (pending == work) RetirePending();
             if (!transferred)
             {
                 work.Cancel();

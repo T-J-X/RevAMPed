@@ -62,6 +62,82 @@ internal static class MixChecks
         var noTags = Song(6);
         var collection = Registry(seed, artist, album, genre, unrelated, noTags);
         var around = new MixRequest(Song: seed);
+        await check("mix.commit.saved-anchor-and-live-pin", () =>
+        {
+            var library = collection.Pin("Source", [seed.Id]).Pin("Picks", [artist.Id]);
+            var ready = Verified(library);
+            var catalog = library.Tracks.ToDictionary(t => t.Id);
+            using var lifetime = new CancellationTokenSource();
+            var mix = new MixBatch(library, null, ready, Day, new Dictionary<string, ListeningEvidence>(),
+                around with { SavedOnly = true }, lifetime.Token);
+            Require(mix.CanUse(library, null, ready, Day, [artist], true));
+            var scope = new MusicScope(MusicArea.Library, SavedOnly: true);
+            QueueSelection? Capture(MusicScope area, params string[] ids) =>
+                QueueSelection.Capture(library, catalog, ready, ids, area, mix: mix);
+            Require(Capture(default, artist.Id) == null && Capture(scope, artist.Id, artist.Id) == null);
+            var selection = Capture(scope, artist.Id)!;
+            bool Valid(Library active) => selection.Current(active, catalog, ready, null, Day);
+            Require(Valid(library) && !Valid(library.Unpin(library.Saved[0].Id)));
+            var unpinned = library.Unpin(library.Saved[1].Id);
+            Require(!selection.StillSaved(unpinned, ready) && !Valid(unpinned));
+            Require(Valid(library.Pin("Another source", [seed.Id]).Unpin(library.Saved[1].Id)));
+            Require(!selection.Current(library, catalog, ready, null, Day.AddDays(1)));
+            Require(!selection.Current(library, catalog, ready, new string('a', 64), Day));
+            ready.Remove(seed.Id);
+            Require(!Valid(library));
+            ready.Add(seed.Id);
+            catalog[seed.Id] = seed with { };
+            Require(!Valid(library));
+            catalog[seed.Id] = seed;
+            lifetime.Cancel();
+            Require(!Valid(library));
+        });
+        await check("mix.commit.personal-picks-keep-only-relevant-signals", () =>
+        {
+            var library = collection.Favourite(seed.Id);
+            var ready = Verified(library);
+            var mix = new MixBatch(library, null, ready, Day, new Dictionary<string, ListeningEvidence>(), new(), default);
+            Require(mix.CanUse(library, null, ready, Day, [artist], true));
+            var tap = QueueSelection.Capture(library, library.Tracks.ToDictionary(t => t.Id), ready,
+                [artist.Id], default, mix: mix)!;
+            bool Valid(Library active) => tap.Current(active, active.Tracks.ToDictionary(t => t.Id), ready, null, Day);
+            Require(Valid(library) && !Valid(library.Favourite(seed.Id)) && !Valid(library.Rate(artist.Id, 1)));
+            Require(!Valid(library with { Queue = library.Queue.Enqueue([artist.Id], Placement.End) }));
+            var edited = library.Pin("Elsewhere", [album.Id]).Favourite(unrelated.Id).Rate(noTags.Id, 3)
+                .Save(Playlist.New("Unrelated"));
+            Require(Valid(edited with { Tracks = [.. edited.Tracks, Song(99)] }));
+            Require(!Valid(edited with { Tracks = [seed with { }, .. edited.Tracks.Skip(1)] }));
+        });
+        await check("mix.commit.history-retirement", () =>
+        {
+            var files = Verified(collection);
+            var catalog = collection.Tracks.ToDictionary(t => t.Id);
+            var history = new Dictionary<string, ListeningEvidence> { [seed.Id] = new(2, 45) };
+            var mix = new MixBatch(collection, null, files, Day, history, new(), default);
+            var choice = QueueSelection.Capture(collection, catalog, files, [artist.Id], default, mix: mix)!;
+            bool Valid() => choice.Current(collection, catalog, files, null, Day, () => history);
+            Require(Valid());
+            history[unrelated.Id] = new(1, 0);
+            Require(Valid());
+            history.Clear();
+            Require(!Valid());
+        });
+        foreach (bool explicitList in new[] { true, false })
+            await check("mix.commit." + (explicitList ? "playlist" : "playlist-fallback"), () =>
+            {
+                var source = Playlist.New("Source").Add([seed.Id], Duplicates.Keep);
+                var library = collection.Save(source);
+                var ready = Verified(library);
+                var catalog = library.Tracks.ToDictionary(t => t.Id);
+                var mix = new MixBatch(library, null, ready, Day, new Dictionary<string, ListeningEvidence>(),
+                    new(PlaylistID: explicitList ? source.Id : null), default);
+                var choice = QueueSelection.Capture(library, catalog, ready, [artist.Id], default, mix: mix)!;
+                bool Valid(Library active) => choice.Current(active, catalog, ready, null, Day);
+                Require(Valid(library) && Valid(library.Save(source with { Name = "Renamed" })));
+                Require(!Valid(library.Save(source with { Entries = [] })));
+                Require(!Valid(library.Save(source.Add([artist.Id], Duplicates.Keep))));
+                Require(Valid(library.Save(Playlist.New("Elsewhere").Add([artist.Id], Duplicates.Keep))) == explicitList);
+            });
         await check("mix.song.relationships-only-with-known-reasons", () =>
         {
             var library = collection.Favourite(unrelated.Id).Rate(noTags.Id, 10).Rate(seed.Id, 1);

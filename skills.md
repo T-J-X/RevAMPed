@@ -57,13 +57,13 @@ python3 scripts/bootstrap_skills.py --refresh-lock
 
 The bootstrap stages a recovery, validates its recorded hash, then installs it. A missing downloaded skill is recovered from its immutable GitHub archive using a standard-library downloader; a missing locally reused skill is recovered only if its recorded original installation still exists and matches the lock. A missing custom skill or unavailable original local source must be recovered from the repository/version control. Existing edited or incomplete trees are reported, not overwritten. `--refresh-lock` refuses vendor changes and updates only registered project-authored skills. New third-party versions require deliberate provenance review and a new pin, not a hash refresh that silently accepts drift.
 
-The bundle is available for explicit reads immediately. Depending on the host's project-skill discovery, newly provisioned skills may enter automatic discovery on a subsequent turn; root/platform instructions therefore name explicit project-local paths and do not depend on an assumed cache reload. These scripts do not install MCP servers, grant macOS permissions, enable CarPlay entitlements, or make unavailable tools appear.
+The five authored guides are available at their project paths. Checking the archive does not install additional trees. Host discovery can differ from the historical inventory. These scripts do not install MCP servers, grant macOS permissions, enable CarPlay entitlements, or make unavailable tools appear.
 
 ## Shared Swift, UI, and motion skills
 
 | Entrypoint | Use in RevAMPed |
 | --- | --- |
-| [swift-best-practices](.agents/skills/swift-best-practices/SKILL.md) | Required for Swift work. Its frontmatter name is **`swift-development`**; folder/name difference is intentional and locked. |
+| [swift-best-practices](.agents/skills/swift-best-practices/SKILL.md) | Historical Swift guide named **`swift-development`**. It is absent from the portable checkout. Use it only when its locked contents are available. |
 | [swiftui-specialist](.agents/skills/swiftui-specialist/SKILL.md) | Apple-oriented SwiftUI correctness, Observation, collection identity, invalidation, and relevant API references. |
 | [swiftui-whats-new-27](.agents/skills/swiftui-whats-new-27/SKILL.md) | Candidate OS 27 migrations/API changes, always checked against the installed SDK. |
 | [swift-concurrency-expert](.agents/skills/swift-concurrency-expert/SKILL.md) | Actor ownership, `Sendable`, cancellation, playback/download tasks, and Swift concurrency errors. |
@@ -118,7 +118,7 @@ The [iOS orchestrator](prompts/IOS_ORCHESTRATOR.md), [macOS orchestrator](prompt
 
 ## Production polish routing — 2026-09-30
 
-Start with [the handover](docs/PRODUCTION_POLISH_HANDOVER.md), [the active queue](docs/POLISH_WORK_QUEUE.md), and the role's [orchestrator](prompts/PRODUCTION_POLISH_ORCHESTRATOR.md) or [worker](prompts/PRODUCTION_POLISH_WORKER.md) launch brief. Multi-agent settings and reusable roles live in `.codex/`; they do not automatically load skill entrypoints or create user-owned chats.
+Start with [the handover](docs/PRODUCTION_POLISH_HANDOVER.md), [the active queue](docs/POLISH_WORK_QUEUE.md), and the role's [orchestrator](prompts/PRODUCTION_POLISH_ORCHESTRATOR.md) or [worker](prompts/PRODUCTION_POLISH_WORKER.md) launch brief. The recovered checkout omits the old `.codex/` role files. The current [agent contract](AGENTS.md) describes which roles are active and who owns shared files.
 
 The table preserves the original routing by topic. Apply the active cloud inventory above and the [current role instructions](AGENTS.md) for available skills, model preference and tool access.
 

@@ -13,11 +13,34 @@ Use the [active board](POLISH_WORK_QUEUE.md) and [reproduction guide](cloud/READ
 | Connectors | The GitHub connector returned the branch and open reviews. The GitHub CLI confirmed the signed commit and tree. Git fetched that exact commit into the existing repository. Private Drive supplied the archive. Library accepts the owner handoff. Use current public provider documentation for capability review. No authorized live Plex connection. A design helper or browser does not provide a native SDK. |
 | Skills and workers | [Five authored skills](../skills.md) checked offline. The curated repository contains no active `.codex` role pack. Use actual host capacity, observed here as the lead plus three concurrent workers, and rotate independent tasks. |
 
+On 29 December the GitHub and Library connectors were available. No Xcode or FFmpeg MCP was exposed. Use the [project audio skill](../.agents/skills/revamped-audio-fidelity/SKILL.md), installed CLI help and [official FFmpeg references](cloud/CODECS.md#exact-transport-comparison) for the portable matrix. SwiftUI, AVFoundation and physical routes still need an authorized Apple host.
+
+The preinstalled Swift toolchain is outside the default Linux `PATH` here. Set `SWIFT_BIN` to its approved executable directory for this shell, then check the commands the runner will inherit.
+
+```sh
+case "$SWIFT_BIN" in
+    /*) test -x "$SWIFT_BIN/swift" || exit 1 ;;
+    *) echo "Set SWIFT_BIN to an absolute toolchain bin directory." >&2; exit 1 ;;
+esac
+export PATH="$SWIFT_BIN:$PATH"
+for tool in swift swiftc clang plutil gcc python3 git ffmpeg ffprobe; do
+    command -v "$tool" || exit 1
+done
+```
+
 Run `swift --version`, `clang --version`, `gcc --version`, `python3 --version` and `python3 -B scripts/bootstrap_skills.py --check-project` before a portable wave. Keep the full historical failure counts in private evidence. Missing packages or permission to a provider must not trigger an unreviewed install, sign-in or paid fallback.
 
 ### Native acceptance on a suitable authorized cloud host
 
-Check `xcodebuild -version`, `xcodebuild -showsdks` and `xcrun simctl list devices available` first. Set `REVAMPED_SIMULATOR_ID` explicitly to the selected installed runtime's device. Never rely on a prior machine's default. Run `scripts/build-ios.sh build` and `scripts/build-ios.sh test` on the provisional scheme and `scripts/build_macos.sh Provisional27` for the ARM Mac. Check that the UI tests actually executed. Keep distribution signing, 27.2 qualification, audio hardware, Lock Screen, VoiceOver and CarPlay entitlement and vehicle tests separate. See [acceptance](ACCEPTANCE.md).
+Run `xcodebuild -version`, `xcodebuild -showsdks` and `xcrun simctl list devices available`. Set `REVAMPED_SIMULATOR_ID` to the selected installed simulator UUID. Use one private configuration per test target. The build scripts print a new DerivedData directory outside the checkout for each invocation. To choose its parent, set `REVAMPED_DERIVED_DATA_ROOT` to an existing absolute directory outside the checkout.
+
+| Journey | Entry point and evidence |
+| --- | --- |
+| iPhone and iPad | Run `scripts/build-ios.sh build` and `scripts/build-ios.sh test` with the provisional 27.0 scheme on each selected simulator. Inspect `Test.xcresult` in the printed test directory. Check the executed cases against the [navigation suite](../apps/ios/Tests/NavigationTests.swift), currently 15 methods. A filtered repeat such as `scripts/build-ios.sh test -only-testing:RevAMPedUITests/NavigationTests/testUnauthenticatedDestinationsRemainReachable` covers only that case. |
+| Mac | Run `scripts/build_macos.sh Provisional27` on ARM. Quit any running copy of RevAMPed, including a process with no open windows. Paste the single `export REVAMPED_MAC_DERIVED_DATA=…` line from the successful build into Bash and run `scripts/run_macos.sh Provisional27`. Verify the running executable belongs to that directory. Check the [desktop journeys](cloud/MACOS.md#native-gates-remain-open). The Mac scheme has no testables. Record the build and observed behavior separately. |
+| CarPlay and audio | Use the [CarPlay checks](cloud/CARPLAY.md) and [boundary tests](cloud/BOUNDARY_REVIEW.md). Keep entitlement, scene, physical vehicle, Lock Screen, VoiceOver and captured audio evidence separate. The 27.2 build, signing and distribution gates remain open. |
+
+`python3 -B tests/verify-native-launchers.py` checks arguments and output isolation with stand-ins for `xcodebuild` and `open`. No Apple SDK or hardware is used. See [acceptance](ACCEPTANCE.md).
 
 ## Historical Mac host · September 2026
 

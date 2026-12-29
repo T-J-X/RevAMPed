@@ -12,6 +12,14 @@ public struct MediaID: Codable, Hashable, Sendable, Identifiable {
     }
 }
 
+public extension MediaID {
+    /// Provider identifiers are opaque. Equivalent Unicode spellings may name different resources.
+    func hasSameSource(as other: MediaID) -> Bool {
+        account.utf8.elementsEqual(other.account.utf8) && server.utf8.elementsEqual(other.server.utf8) &&
+            library.utf8.elementsEqual(other.library.utf8) && key.utf8.elementsEqual(other.key.utf8)
+    }
+}
+
 /// Metadata as reported by a source; unknown fields remain nil.
 public struct AudioQuality: Codable, Hashable, Sendable {
     public var codec: String?
@@ -68,6 +76,17 @@ public struct Track: Codable, Hashable, Sendable, Identifiable {
 }
 
 public extension Track {
+    /// Recheck a displayed or saved choice, including every alternative part.
+    /// This does not grant permission to transfer or open the recording.
+    func matchesDisplayedTrack(_ other: Track) -> Bool {
+        guard self == other, id.hasSameSource(as: other.id) else { return false }
+        for (lhs, rhs) in zip(parts, other.parts) {
+            guard lhs.id.utf8.elementsEqual(rhs.id.utf8), lhs.path.utf8.elementsEqual(rhs.path.utf8) else { return false }
+            if let x = lhs.mediaVersionID, let y = rhs.mediaVersionID, !x.utf8.elementsEqual(y.utf8) { return false }
+        }
+        return true
+    }
+
     /// Bind a read-only matching copy to the measured length of a verified
     /// original. The server's stored metadata and optional declaration stay
     /// untouched. Never repair a conflicting or incomplete part here.
@@ -88,7 +107,7 @@ public extension Track {
     /// verified bytes. Do not infer or copy a missing version from the other row.
     /// Callers must still verify the file and acquire its playback lease.
     func matchesRetainedOriginal(_ retained: Track, bytes: Int64? = nil) -> Bool {
-        guard id == retained.id, let local = retained.parts.first,
+        guard id.hasSameSource(as: retained.id), let local = retained.parts.first,
               !local.id.isEmpty, !local.path.isEmpty else { return false }
         if let bytes, bytes <= 0 { return false }
         if let size = local.size, size <= 0 || bytes.map({ $0 != size }) == true { return false }
@@ -207,6 +226,43 @@ public struct MusicPlaylist: Codable, Hashable, Sendable, Identifiable {
     }
 }
 
+public extension MusicPlaylist {
+    /// A changed note does not revoke a choice. A renamed or replaced list does.
+    /// Embedded rows may be incomplete until the client finishes paging.
+    func hasSameListing(as other: MusicPlaylist) -> Bool {
+        id.hasSameSource(as: other.id) && title == other.title && isSmart == other.isSmart &&
+            totalCount == other.totalCount && Self.sameRows(entries, other.entries)
+    }
+
+    /// A Plex playlist can cross music sections, but not listeners or servers.
+    /// A missing total is distinct from a confirmed empty list.
+    func acceptsEntries(_ rows: [PlaylistEntry]) -> Bool {
+        guard !id.account.isEmpty, !id.server.isEmpty, !id.library.isEmpty, !id.key.isEmpty,
+              totalCount == nil || totalCount == rows.count else { return false }
+        var seen = Set<String>(minimumCapacity: rows.count)
+        for row in rows {
+            let track = row.track.id
+            guard !row.id.isEmpty, seen.insert(row.id).inserted,
+                  track.account.utf8.elementsEqual(id.account.utf8),
+                  track.server.utf8.elementsEqual(id.server.utf8),
+                  !track.library.isEmpty, !track.key.isEmpty else { return false }
+        }
+        return true
+    }
+
+    /// Compare exactly the occurrences the listener chose. Successful comparison
+    /// is independent of permission to transfer a file or use an existing copy.
+    func matchesDisplayedEntries(_ displayed: [PlaylistEntry], fetched: [PlaylistEntry]) -> Bool {
+        acceptsEntries(fetched) && Self.sameRows(displayed, fetched)
+    }
+
+    private static func sameRows(_ lhs: [PlaylistEntry], _ rhs: [PlaylistEntry]) -> Bool {
+        lhs.count == rhs.count && zip(lhs, rhs).allSatisfy { left, right in
+            left.id.utf8.elementsEqual(right.id.utf8) && left.track.matchesDisplayedTrack(right.track)
+        }
+    }
+}
+
 /// Public server metadata. Tokens live in a credential store, not this value.
 public struct PlexServer: Codable, Hashable, Sendable, Identifiable {
     public let id: String
@@ -238,6 +294,9 @@ public struct AuthorizedRequest: Sendable, CustomStringConvertible, CustomDebugS
     /// type alone is never evidence of server permission or ownership.
     public enum Purpose: Sendable, Equatable { case read, originalDownload, syntheticOriginal }
     public let purpose: Purpose
+    /// Known byte count for the selected direct-play representation. This
+    /// in-memory check grants no rights and is never sent as a request header.
+    public let expectedOriginalBytes: Int64?
     private let current: @Sendable () -> Bool
     private let reject: @Sendable () -> Bool
 
@@ -248,11 +307,13 @@ public struct AuthorizedRequest: Sendable, CustomStringConvertible, CustomDebugS
     /// Nonsecret lifetime callbacks travel with the request, including copies
     /// handed to independent artwork and audio loaders.
     public init(url: URL, headers: [String: String], purpose: Purpose = .read,
+                expectedOriginalBytes: Int64? = nil,
                 isCurrent: @escaping @Sendable () -> Bool,
                 reject: @escaping @Sendable () -> Bool) {
         self.url = url
         self.headers = headers
         self.purpose = purpose
+        self.expectedOriginalBytes = expectedOriginalBytes
         self.current = isCurrent
         self.reject = reject
     }

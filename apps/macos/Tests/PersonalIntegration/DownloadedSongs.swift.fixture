@@ -5,6 +5,30 @@
 // INSERT struct MacDownloadedPlaylistOperationState:
 // INSERT enum MacDownloadedPlaylistError:
 // INSERT enum MacPlaybackActionError:
+/// Capture the same request as one window's rendered Cancel button.
+@MainActor private final class ReviewSavedPlayProgress {
+    let model: ReviewHost
+    let request: UUID
+    var visibleRequest: UUID?
+
+    init(_ model: ReviewHost, request: UUID) {
+        self.model = model
+        self.request = request
+    }
+
+    func cancel() {
+        // INSERT SavedPlayCancel
+    }
+
+    func cancelFromMenu() {
+        // INSERT SavedPlayMenuCancel
+    }
+
+    func showWhenSlow() async {
+        // INSERT SavedPlayDelay
+    }
+}
+
 extension ReviewHost {
     // INSERT Songs var personalQueueStamp:
     // INSERT Songs private var queueCommand:
@@ -18,9 +42,23 @@ extension ReviewHost {
     // INSERT private func publishRetainedFiles(
     // INSERT func refreshDownloadedPlaylists(
     // INSERT private func canDispatchQueueAction(
+    // INSERT func cancelSavedPlayCheck(
+    // INSERT private func retireSavedPlayCheck()
+    // INSERT private func finishSavedPlayCheck(
     // INSERT func play(_ selection:
     // INSERT private func startQueuePlay(
     // INSERT func intentPause()
+    // INSERT func intentNext(
+    // INSERT private static func checkedDownloadedPlaylist(
+    // INSERT private func downloadedPlaylistPlayback(
+    // INSERT @concurrent private static func sameDownloadedPlaylist(
+    // INSERT func reserveSavedPlaylistCheck(
+    // INSERT private func prepareDownloadedPlaylist(
+    // INSERT func playDownloadedPlaylist(
+    // INSERT func enqueueDownloadedPlaylist(
+    // INSERT Songs private func playbackStateChanged()
+
+    func publishPlayback() { playbackStateChanged() }
 
     func deliverOlderRead(_ saved: MacSavedMusicInventory, context: MacDownloadedPlaylistContext) {
         publishDownloadedPlaylists(saved.playlists, context: context)
@@ -170,7 +208,7 @@ extension MacPersonalJourney {
                 try bytes.write(to: url, options: .atomic)
             }
         }
-        let command = app.musicIntentCommands.current
+        let command = app.commandID
         try #require(app.play(choice))
         switch before {
         case .pause: try await app.intentPause()
@@ -189,7 +227,7 @@ extension MacPersonalJourney {
         #expect(app.playback.snapshot == old)
         if before != .edit { #expect(app.playback.queueRevisionID == revision) }
         if before == .pause { #expect(app.playback.pauses == 1) }
-        else { #expect(app.musicIntentCommands.current == command) }
+        else { #expect(app.commandID == command) }
         if before == .newListing { #expect(app.message != nil) }
         if before == .newerSavedPlaylist { #expect(app.message == nil) }
         if before == .unconfirmedWrite {
@@ -222,6 +260,95 @@ extension MacPersonalJourney {
         #expect(app.playback.queue.count == 1 && current.playbackPolicy == .automatic)
         #expect(app.playback.selectedOriginalID(for: current) == nil)
         #expect(app.message == nil)
+    }
+
+    private enum CheckAction: CaseIterable { case cancel, staleCancel, playAnother, pause }
+
+    @Test(arguments: [true, false], CheckAction.allCases)
+    private func savedCheckKeepsTransportIndependent(empty: Bool, action: CheckAction) async throws {
+        let app = try await songHost()
+        if empty { app.playback.clear() }
+        let prior = app.playback.snapshot, revision = app.playback.queueRevisionID
+        let command = app.commandID
+        let choice = try await songChoice(.album, app: app, window: MacMusicSearchSession())
+        try #require(app.play(choice))
+        let first = try #require(app.pendingSavedPlayID)
+        let control = ReviewSavedPlayProgress(app, request: first)
+        let checking = try #require(app.savedPlayCheck)
+        #expect(first == app.downloadedPlaylistPlaybackRequest)
+        #expect(app.playback.snapshot == prior && app.commandID == command && app.playbackTask == nil)
+        #expect(app.message == nil)
+        switch action {
+        case .cancel:
+            if empty { control.cancelFromMenu() } else { control.cancel() }
+            control.cancel()
+            await control.showWhenSlow()
+            #expect(control.visibleRequest == nil)
+        case .staleCancel:
+            try #require(app.play(choice))
+            let next = try #require(app.pendingSavedPlayID)
+            try #require(next != first)
+            control.cancelFromMenu()
+            control.cancel()
+            #expect(app.pendingSavedPlayID == next && app.savedPlayCheck?.isCancelled == false)
+        case .playAnother:
+            let ordinary = MacQueueSelection(tracks: [retained.track], policy: .automatic, presentation: app.contextID)
+            try #require(app.play(ordinary))
+            control.cancel()
+            #expect(app.pendingSavedPlayID == nil)
+        case .pause:
+            if empty {
+                do {
+                    try await app.intentPause()
+                    Issue.record("Pause requires an active track")
+                } catch MacPlaybackActionError.noCurrentTrack {}
+                #expect(app.pendingSavedPlayID == first)
+                control.cancel()
+            } else {
+                try await app.intentPause()
+                #expect(app.pendingSavedPlayID == nil)
+            }
+        }
+        #expect(checking.isCancelled)
+        await checking.value
+        await app.settleSong()
+        #expect(app.pendingSavedPlayID == nil && app.savedPlayCheck == nil)
+        #expect(app.playback.pauses == ((!empty && action == .pause) ? 1 : 0))
+        switch action {
+        case .cancel, .pause:
+            #expect(app.playback.snapshot == prior && app.playback.queueRevisionID == revision)
+            if action == .cancel || empty { #expect(app.commandID == command) }
+        case .staleCancel:
+            #expect(app.playback.queue.count == 2)
+            #expect(app.playback.queue.allSatisfy { app.playback.selectedOriginalID(for: $0) == retained.artifactID })
+        case .playAnother:
+            #expect(app.playback.queue.count == 1 && app.playback.queue.first?.playbackPolicy == .automatic)
+        }
+        #expect(app.message == nil && app.playbackLeaseIDs.isEmpty)
+        #expect(await store.leases.isEmpty)
+    }
+
+    @Test func naturalEndRetiresSavedPlayButPositionDoesNot() async throws {
+        let app = try await songHost()
+        let saved = try await songChoice(.album, app: app, window: MacMusicSearchSession())
+        let next = try #require(app.playback.queue.last)
+        let command = app.commandID, revision = app.playback.queueRevisionID
+        try #require(app.play(saved))
+        let checking = try #require(app.savedPlayCheck)
+        let request = try #require(app.pendingSavedPlayID)
+        app.playback.model.setPosition(0.03)
+        app.publishPlayback()
+        #expect(!checking.isCancelled && app.pendingSavedPlayID == request)
+        #expect(app.playback.queueRevisionID == revision && app.commandID == command)
+        // PlaybackController.didEnd selects the next occurrence without issuing a user command.
+        app.playback.model.select(next.id)
+        app.publishPlayback()
+        #expect(app.playback.queueRevisionID != revision && app.commandID == command)
+        #expect(checking.isCancelled && app.pendingSavedPlayID == nil && app.savedPlayCheck == nil)
+        await checking.value
+        await app.queueSaveTask?.value
+        #expect(app.playback.currentEntryID == next.id && app.playback.pauses == 0)
+        #expect(app.message == nil && app.playbackTask == nil)
     }
 
     private enum RetiredDiscovery: CaseIterable { case play, refresh, saveQueue, acquire }

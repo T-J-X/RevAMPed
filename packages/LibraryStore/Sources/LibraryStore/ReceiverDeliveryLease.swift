@@ -86,6 +86,7 @@ extension LibraryStore {
         do { return try acquireReceiverDeliveryReference(for: selection) }
         catch let error as ReceiverDeliveryLeaseError { throw error }
         catch is CancellationError { throw CancellationError() }
+        catch MusicError.cancelled { throw CancellationError() }
         catch { throw ReceiverDeliveryLeaseError.originalUnavailable }
     }
 

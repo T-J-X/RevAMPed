@@ -60,12 +60,6 @@ struct PreparedPCMFormat: Equatable, Sendable {
     }
 }
 
-struct PreparedPCMChunk: Sendable {
-    let startFrame: UInt64
-    let frames: UInt64
-    let bytes: Data
-}
-
 /// Retains copied PCM and its shared residency reservation together. A copied
 /// window never releases its memory budget merely because its source was closed.
 struct PreparedPCMWindow: Sendable {

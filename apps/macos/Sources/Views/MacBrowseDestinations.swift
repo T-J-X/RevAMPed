@@ -743,8 +743,11 @@ private struct MacPlexPlaylistGalleryCard: View {
                     .disabled(!model.canEditLocalPlaylists || model.isEditingLocalPlaylists)
                 }
             }
-            if model.canRequestOfflineOriginals, let context = model.captureDownloadedPlaylistContext() {
-                MacDownloadedPlaylistCaptureButton(model: model, playlist: playlist, context: context)
+            if model.canRequestOfflineOriginals, model.captureDownloadedPlaylistContext() != nil {
+                Button("Review for Download", systemImage: "music.note.list", action: open)
+                    .buttonStyle(.glass)
+                    .help("Review the playlist before saving a copy in Downloads.")
+                    .accessibilityLabel("Review \(playlist.title) for download")
             }
         }
     }

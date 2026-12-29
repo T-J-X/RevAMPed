@@ -50,12 +50,14 @@ def assemble():
     view = (VIEWS / "MacPersonalPlaylistsView.swift").read_text()
     library = (VIEWS / "MacLibraryView.swift").read_text()
     search = (VIEWS / "MacCommandSearchView.swift").read_text()
+    saved_progress = declaration((VIEWS / "MacPlayerViews.swift").read_text(), "struct MacSavedPlayProgress:")
+    saved_view = (VIEWS / "MacDownloadedPlaylistViews.swift").read_text()
     catalog = (MAC / "Sources/Integrations/MacMusicIntentCatalog.swift").read_text()
     base = (HERE / "MacPersonalJourney.swift").read_text()
     setup = base[:base.index("    @Test ")] + "}\n"
     scenarios = "\n".join((HERE / name).read_text() for name in
                           ("HostScenarios.swift.fixture", "OriginalOpen.swift.fixture", "DeviceQueue.swift.fixture",
-                           "DownloadedSongs.swift.fixture"))
+                           "DownloadedSongs.swift.fixture", "SavedPlaylistChecks.swift.fixture"))
     factory = (MAC.parents[1] / "packages/PlaybackKit/Sources/PlaybackKit/PreparedPlaybackAsset.swift").read_text()
     if not factory.startswith("import AVFoundation\n"):
         raise ValueError("Missing native asset factory import")
@@ -66,9 +68,26 @@ def assemble():
         if mark in markers:
             raise ValueError(f"Repeated marker {mark}")
         markers.add(mark)
+        if mark in ("func play(_ selection:", "func append(_ selection:"):
+            # Keep each attribute with its declaration. The Swift parser also
+            # checks the unexpanded fixtures, where only comments remain.
+            return declaration(host, "@discardableResult\n    " + mark)
         if mark == "Back":
             button = declaration(library, 'Button("Back", systemImage: "chevron.left")')
             return button[button.index("{") + 1:button.rindex("}")]
+        if mark == "SavedPlayMenuCancel":
+            action = declaration((APP / "RevAMPedMacApp.swift").read_text(), 'Button("Cancel Saved Music Check")')
+            return action[action.index("{") + 1:action.rindex("}")]
+        if mark in ("SavedPlayCancel", "SavedPlayDelay"):
+            prefix = 'Button("Cancel")' if mark == "SavedPlayCancel" else ".task(id: request)"
+            action = declaration(saved_progress, prefix)
+            return action[action.index("{") + 1:action.rindex("}")]
+        if mark == "SavedPlaylistHeaderPlay":
+            start = 'Button(selection == nil ? "Play Available" : "Play Selected", systemImage: "play.fill") {'
+            _, play = saved_view.split(start)
+            return play[:play.index("                }.buttonStyle(.glassProminent)")].rstrip()
+        if mark.startswith("SavedPlaylist "):
+            return declaration(saved_view, mark.removeprefix("SavedPlaylist "))
         if mark == "DeviceDeparture":
             # Capture the final device write, teardown and synchronous presentation
             # change together. Stop before initializing the incoming account.
@@ -87,6 +106,9 @@ def assemble():
             perform = declaration(search, "private func perform(_ result:")
             start = perform.index("        let request = UUID(), expected = result.scope")
             return perform[start:perform.rindex("}")].rstrip()
+        if mark.startswith("Device "):
+            detail = (VIEWS / "MacDevicePlaylistViews.swift").read_text()
+            return declaration(detail, mark.removeprefix("Device ")).replace("MacAppModel", "ReviewHost")
         if mark.startswith("Search "):
             return declaration(search, mark.removeprefix("Search "))
         if mark.startswith("Catalog "):

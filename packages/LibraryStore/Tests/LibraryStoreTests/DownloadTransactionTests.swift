@@ -510,6 +510,168 @@ struct DownloadTransactionTests {
         if let staged = await gate.url { #expect(!FileManager.default.fileExists(atPath: staged.path)) }
     }
 
+    @Test(arguments: ["accent", "escaped", "slash"])
+    func differentEncodedPathNeverStartsAnOriginalTransfer(_ variant: String) async throws {
+        let f = try DownloadTransactionFixture(); defer { f.remove() }
+        let prefix = "/library/parts/7/"
+        let path = variant == "accent" ? "Café.bin" : variant == "slash" ? "folder/file.bin" : "file.bin"
+        let alternate = variant == "accent" ? "Cafe\u{301}.bin" : variant == "slash" ? "folder%2Ffile.bin" : "%66ile.bin"
+        var selected = f.track
+        let part = MediaPart(id: "7", path: prefix + path, size: f.part.size)
+        selected.parts = [part]
+        let url = try #require(URL(string: "https://fixture.invalid" + prefix + alternate + "?download=1"))
+        let request = AuthorizedRequest(url: url, headers: [:])
+        await #expect(throws: MusicError.unsafeURL) {
+            try await f.store.downloadOriginal(track: selected, part: part, request: request,
+                retentionID: "manual", maximumBytes: 1_024, minimumFreeBytes: 0,
+                transfer: f.transfer(), metadataInspector: { _ in AudioQuality() })
+        }
+        #expect(f.transfers.withLock { $0 } == 0)
+        let state = try await f.snapshot()
+        #expect(state.jobs.isEmpty && state.offlineTracks.isEmpty)
+    }
+
+    @Test(arguments: ["before", "during"])
+    func byteDistinctLibraryCannotBorrowOrReplaceAnOriginal(_ timing: String) async throws {
+        let f = try DownloadTransactionFixture(); defer { f.remove() }
+        let account = f.track.id.account, part = f.part
+        func row(_ library: String) -> Track {
+            Track(id: .init(account: account, server: "s", library: library, key: "7"),
+                  title: "Same", artist: "Artist", album: "Record", parts: [part])
+        }
+        let a = row("Café"), b = row("Cafe\u{301}")
+        let file = f.root.appendingPathComponent("test.bin")
+        try f.bytes.write(to: file)
+        let gate = DownloadTransactionGate()
+        let delayed = timing == "during" ? Task {
+            try await f.store.importOriginalFile(file, track: b, part: part, retentionID: "second",
+                metadataInspector: { url in await gate.hold(url); return AudioQuality() })
+        } : nil
+        if delayed != nil { await gate.wait() }
+        let old = try await f.store.importOriginalFile(file, track: a, part: part, retentionID: "first",
+            metadataInspector: { _ in AudioQuality() })
+        if let delayed {
+            await gate.release()
+            await #expect(throws: LibraryStoreError.invalidScope) { try await delayed.value }
+        }
+        try await f.store.saveDownloadCollection(.init(id: "album", account: account, title: "Other", kind: .album, tracks: [b]))
+        await #expect(throws: LibraryStoreError.corruptFile) {
+            try await f.store.retain(trackID: b.id, retentionID: "wrong")
+        }
+        #expect(try await f.store.localURL(for: b.id) == nil)
+        #expect(try await f.store.acquirePlaybackLease(for: b.id) == nil)
+        await #expect(throws: LibraryStoreError.invalidScope) {
+            try await f.store.downloadOriginal(track: b, part: part, request: f.request, retentionID: "other",
+                maximumBytes: 1_024, minimumFreeBytes: 0, transfer: f.transfer(), metadataInspector: { _ in AudioQuality() })
+        }
+        #expect(f.transfers.withLock { $0 } == 0)
+        let state = await f.store.manifest
+        #expect(state.artifacts.count == 1 && state.artifacts.first?.retentionIDs == ["first"])
+        #expect(state.artifacts.first?.item.artifactID == old.artifactID && state.jobs.isEmpty)
+    }
+
+    @Test(arguments: ["retain", "exact", "reuse", "publication", "new"])
+    func incompatiblePlaylistCannotClaimAnOriginal(_ route: String) async throws {
+        let f = try DownloadTransactionFixture(); defer { f.remove() }
+        var other = f.track
+        other.parts = [.init(id: "alternate", path: "/library/parts/2/alternate.bin", size: f.part.size)]
+        try await f.store.saveDownloadedPlaylistSnapshot(collectionID: "trip", account: f.track.id.account,
+            title: "Trip", occurrences: [.init(track: other)])
+        if route == "new" {
+            await #expect(throws: MusicError.cancelled) { try await f.download(retention: "trip") }
+            #expect(f.transfers.withLock { $0 } == 0)
+            let state = try await f.snapshot()
+            #expect(state.jobs.isEmpty && state.offlineTracks.isEmpty)
+            return
+        }
+        let old = try await f.seed()
+        let prior = try Data(contentsOf: f.manifestURL)
+        switch route {
+        case "retain":
+            await #expect(throws: MusicError.cancelled) {
+                try await f.store.retain(trackID: f.track.id, retentionID: "trip")
+            }
+        case "exact":
+            await #expect(throws: MusicError.cancelled) {
+                try await f.store.retain(original: old, retentionID: "trip")
+            }
+        case "reuse":
+            await #expect(throws: MusicError.cancelled) { try await f.download(retention: "trip") }
+        default:
+            await #expect(throws: MusicError.cancelled) { try await f.seed(retention: "trip") }
+        }
+        #expect(try Data(contentsOf: f.manifestURL) == prior)
+        let state = await f.store.manifest
+        #expect(state.artifacts.first?.retentionIDs == ["old"])
+        #expect(state.artifacts.map(\.item.artifactID) == [old.artifactID])
+        #expect(state.jobs.isEmpty && f.transfers.withLock { $0 } == 0)
+    }
+
+    @Test(arguments: ["part", "length", "same"])
+    func publicationRechecksPlaylistEditionAfterInspection(_ edit: String) async throws {
+        let f = try DownloadTransactionFixture(knownSize: false); defer { f.remove() }
+        let account = f.track.id.account
+        try await f.store.saveDownloadCollection(.init(id: "trip", account: account, title: "Trip",
+            kind: .playlist, tracks: [f.track, f.track]))
+        let gate = DownloadTransactionGate()
+        let task = Task {
+            try await f.download(retention: "trip", inspector: { url in await gate.hold(url); return AudioQuality() })
+        }
+        await gate.wait()
+        var wanted = f.track
+        wanted.parts = [.init(id: edit == "part" ? "changed" : f.part.id, path: f.part.path,
+                              size: Int64(f.bytes.count + (edit == "length" ? 1 : 0)))]
+        try await f.store.saveDownloadCollection(.init(id: "trip", account: account, title: "Trip",
+            kind: .playlist, tracks: [wanted, wanted]))
+        await gate.release()
+        if edit == "same" {
+            let item = try await task.value
+            #expect(item.bytes == Int64(f.bytes.count))
+            let snap = try #require(try await f.store.downloadedPlaylistSnapshots(account: account).first)
+            #expect(snap.availableOccurrenceCount == 2)
+        } else {
+            await #expect(throws: MusicError.cancelled) { try await task.value }
+            let state = try await f.snapshot()
+            #expect(state.offlineTracks.isEmpty && state.protectedBytes == 0 && state.jobs.first?.state == .cancelled)
+            #expect(state.jobs.first?.completedArtifactID == nil)
+        }
+        #expect(f.transfers.withLock { $0 } == 1)
+        let staged = try #require(await gate.url)
+        if edit == "same" {
+            #expect(try await f.store.localURL(for: f.track.id) == staged)
+            #expect(try Data(contentsOf: staged) == f.bytes)
+        } else {
+            #expect(!FileManager.default.fileExists(atPath: staged.path))
+        }
+    }
+
+    @Test func replacingARecordingRecomputesOnlyCompatiblePlaylistReasons() async throws {
+        let f = try DownloadTransactionFixture(); defer { f.remove() }
+        let account = f.track.id.account
+        let old = try await f.seed(retention: "individual")
+        let held = try #require(await f.store.acquireOriginalPlaybackLease(matching: f.track, expectedArtifactID: old.artifactID))
+        var next = f.track
+        next.parts = [.init(id: "newer", path: f.part.path, size: f.part.size)]
+        for (id, track) in [("before", f.track), ("after", next)] {
+            try await f.store.saveDownloadedPlaylistSnapshot(collectionID: id, account: account,
+                title: id, occurrences: [.init(track: track)])
+        }
+        try await f.store.saveDownloadCollection(.init(id: "album", account: account,
+            title: "Record", kind: .album, tracks: [f.track]))
+        let replacement = try await f.store.downloadOriginal(track: next, part: next.parts[0], request: f.request,
+            retentionID: "after", maximumBytes: 1_024, minimumFreeBytes: 0,
+            transfer: f.transfer(), metadataInspector: { _ in AudioQuality() })
+        let manifest = await f.store.manifest
+        let latest = try #require(manifest.artifacts.first { $0.item.artifactID == replacement.artifactID })
+        #expect(latest.retentionIDs == ["individual", "album", "after"])
+        #expect(manifest.artifacts.first { $0.item.artifactID == old.artifactID }?.retentionIDs.isEmpty == true)
+        #expect(try Data(contentsOf: held.url) == f.bytes)
+        try await f.store.releasePlaybackLease(held.id)
+        let snapshots = try await f.store.downloadedPlaylistSnapshots(account: account)
+        #expect(snapshots.first { $0.id == "before" }?.availableOccurrenceCount == 0)
+        #expect(snapshots.first { $0.id == "after" }?.availableOccurrenceCount == 1)
+    }
+
     @Test func latestQueueCollectionsAndOtherAccountSurviveHeldCompletion() async throws {
         let f = try DownloadTransactionFixture(); defer { f.remove() }
         let gate = DownloadTransactionGate()

@@ -63,6 +63,54 @@ struct MacSleepTimerAdmission: Equatable, Sendable {
     }
 }
 
+/// A menu may outlive its window's copy of a device playlist. Keep the
+/// displayed order and occurrence IDs until the player's final queue check.
+struct MacDevicePlaylistAdmission: Equatable, Sendable {
+    let playlist: DevicePlaylist
+    let session: UUID
+    let occurrenceIDs: [UUID]
+    let tracks: [Track]
+
+    init?(_ snapshot: DevicePlaylistSnapshot, session: UUID, selecting ids: Set<UUID>?) {
+        let playlist = snapshot.playlist
+        do { try playlist.validate() } catch { return nil }
+        guard !playlist.entries.isEmpty, playlist.entries.count == snapshot.entries.count else { return nil }
+        var ordered: [UUID] = []
+        var chosen: [Track] = []
+        for (entry, resolved) in zip(playlist.entries, snapshot.entries) {
+            guard entry.id == resolved.id, entry.recordingID == resolved.record.id else { return nil }
+            if let ids, !ids.contains(entry.id) { continue }
+            guard resolved.record.isPlayable, entry.recordingID.mediaID == resolved.record.track.id else { return nil }
+            ordered.append(entry.id)
+            chosen.append(resolved.record.track)
+        }
+        guard !ordered.isEmpty, ids == nil || ids?.count == ordered.count else { return nil }
+        self.playlist = playlist
+        self.session = session
+        occurrenceIDs = ordered
+        tracks = chosen
+    }
+
+    enum State { case ready, updating, changed }
+
+    @MainActor static func state(of playlist: DevicePlaylist, session: UUID,
+                                 in collection: MacDeviceCollectionModel) -> State {
+        guard collection.librarySessionID == session, collection.playlist(playlist.id) == playlist else {
+            return .changed
+        }
+        if collection.isLoading || collection.editingPlaylistID == playlist.id { return .updating }
+        return .ready
+    }
+
+    @MainActor func state(in collection: MacDeviceCollectionModel) -> State {
+        Self.state(of: playlist, session: session, in: collection)
+    }
+
+    func selection(presentation: UUID) -> MacQueueSelection {
+        MacQueueSelection(tracks: tracks, policy: .automatic, presentation: presentation, devicePlaylist: self)
+    }
+}
+
 /// Download intent travels with each occurrence, including a keyboard or context-menu action.
 /// The playback resolver still has to acquire the exact retained file at playback time.
 struct MacQueueSelection: Equatable, Sendable {
@@ -71,15 +119,23 @@ struct MacQueueSelection: Equatable, Sendable {
     let presentation: UUID
     var search: MacMusicSearchAdmission? = nil
     var playlist: MacLocalPlaylistAdmission? = nil
+    var devicePlaylist: MacDevicePlaylistAdmission? = nil
 
     /// The same boundary applies to VoiceOver, menu, primary and keyboard
     /// actions. A captured downloaded-only policy never gets upgraded to a
     /// network-capable one if the retained inventory changes.
     @MainActor func accepts(scope: MacMusicSearchScope, ready: Set<MediaID>,
                             originals: [MediaID: Track], currentPlaylist: LocalPlaylist? = nil,
-                            projection: DeviceMusicProjection? = nil) -> Bool {
+                            projection: DeviceMusicProjection? = nil,
+                            deviceCollection: MacDeviceCollectionModel? = nil) -> Bool {
         guard presentation == scope.presentation, !tracks.isEmpty,
               search?.accepts(scope, policy: policy) != false else { return false }
+        if let devicePlaylist {
+            guard case let .device(library, session) = scope.access, devicePlaylist.session == session,
+                  devicePlaylist.playlist.id.libraryID == library, devicePlaylist.tracks == tracks,
+                  search == nil, playlist == nil, let deviceCollection,
+                  devicePlaylist.state(in: deviceCollection) == .ready else { return false }
+        }
         if let playlist {
             guard playlist.accepts(currentPlaylist), playlist.tracks == tracks else { return false }
         }
@@ -115,25 +171,29 @@ struct MacQueueDispatch: Sendable {
     let playlist: LocalPlaylist?
     private let scope: MacMusicSearchScope
     private let choice: MacQueueSelection
+    var devicePlaylist: MacDevicePlaylistAdmission? { choice.devicePlaylist }
     private let generation: UUID?
 
     @MainActor init?(_ selection: MacQueueSelection, scope: MacMusicSearchScope,
                      ready: Set<MediaID>, originals: [MediaID: Track], currentPlaylist: LocalPlaylist?,
-                     projection: DeviceMusicProjection? = nil) {
+                     projection: DeviceMusicProjection? = nil, deviceCollection: MacDeviceCollectionModel? = nil) {
         guard selection.accepts(scope: scope, ready: ready, originals: originals, currentPlaylist: currentPlaylist,
-                                projection: projection),
+                                projection: projection, deviceCollection: deviceCollection),
               let entries = selection.entries(currentPresentation: scope.presentation, retained: ready) else { return nil }
         self.entries = entries
         self.playlist = selection.playlist?.snapshot
         self.scope = scope
         generation = projection?.generation
-        self.choice = MacQueueSelection(tracks: selection.tracks, policy: selection.policy, presentation: selection.presentation)
+        self.choice = MacQueueSelection(tracks: selection.tracks, policy: selection.policy,
+                                        presentation: selection.presentation, devicePlaylist: selection.devicePlaylist)
     }
 
     @MainActor func accepts(scope: MacMusicSearchScope, ready: Set<MediaID>, originals: [MediaID: Track],
-                            currentPlaylist: LocalPlaylist?, projection: DeviceMusicProjection? = nil) -> Bool {
+                            currentPlaylist: LocalPlaylist?, projection: DeviceMusicProjection? = nil,
+                            deviceCollection: MacDeviceCollectionModel? = nil) -> Bool {
         self.scope == scope && playlist == currentPlaylist && generation == projection?.generation &&
-            choice.accepts(scope: scope, ready: ready, originals: originals, projection: projection)
+            choice.accepts(scope: scope, ready: ready, originals: originals, projection: projection,
+                           deviceCollection: deviceCollection)
     }
 }
 

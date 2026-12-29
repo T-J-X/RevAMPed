@@ -68,13 +68,13 @@ let package = Package(
         .target(name: "AudioDSP", path: "packages/PlaybackKit/Sources/AudioDSP",
                 linkerSettings: [.linkedLibrary("m")]),
         selection("PlaybackKit", "packages/PlaybackKit/Sources/PlaybackKit", files("""
-            QueuePolicy PlaybackSleepTimer PreparedPCMWindow PreparedBoundaryMeasurement PCMPlaybackTransport Equalizer EqualizerProfiles PlaybackSourceResolutionPolicy
+            QueuePolicy PlaybackSleepTimer PCMFrameReader PreparedPCMWindow PreparedBoundaryMeasurement PCMPlaybackTransport Equalizer EqualizerProfiles PlaybackSourceResolutionPolicy
             EqualizerTap PlaybackVisualization SystemAirPlayPickerBinding MacOutputRouting MacOutputRouteTransaction CoreAudioOutputInventory
             NetworkReceiverAdmission NetworkReceiverProducer PlaybackSourceAcquisition
             PlaybackOriginalByteReader ManagedLocalMediaLoader ReceiverMediaDeliveryAdmission AuthorizedMediaLoader
             """), [domain, crypto, "AudioDSP"]),
         selection("PlaybackKitTests", "packages/PlaybackKit/Tests/PlaybackKitTests", files("""
-            CanonicalQueueRevisionTests QueuePolicyTests ListeningQueueTests PlaybackSleepTimerTests PreparedBoundaryMeasurementTests FinitePCMFixture PCMPlaybackTransportTests EqualizerProfileTests PlaybackSourceAcquisitionTests
+            CanonicalQueueRevisionTests QueuePolicyTests ListeningQueueTests PlaybackSleepTimerTests PCMFrameReaderTests PreparedBoundaryMeasurementTests FinitePCMFixture PCMPlaybackTransportTests EqualizerProfileTests PlaybackSourceAcquisitionTests
             PlaybackSourceResolutionPolicyTests NetworkReceiverAdmissionTests NetworkReceiverProducerTests AuthorizedMediaLoaderTests
             PortableDSPFixtures EqualizerTests PCMTransitionRenderTests VisualizationStampedTests VisualizationMeterTests
             PlaybackOriginalByteReaderTests ReceiverMediaDeliveryAdmissionTests OutputRoutingPendingResolutionRetirementTests

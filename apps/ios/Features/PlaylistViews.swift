@@ -65,9 +65,13 @@ struct PlaylistsView: View {
                             .foregroundStyle(Prism.secondaryText)
                         OpenServicesButton(action: openServices)
                     }
-                    if let error = model.error ?? model.playlistRefreshMessage { StatusMessage(title: error) }
+                    if model.musicNeedsReopen {
+                        StatusMessage(title: AppModel.MusicPageAction.reopenMessage)
+                    } else if let error = model.error ?? model.playlistRefreshMessage {
+                        StatusMessage(title: error)
+                    }
                     if model.isLoading { ProgressView("Loading playlists…") }
-                    ForEach(model.playlists) { playlist in
+                    ForEach(model.libraryPlaylistChoices) { playlist in
                         NavigationLink {
                             PlaylistDetailView(model: model, playlist: playlist)
                         } label: {
@@ -75,7 +79,7 @@ struct PlaylistsView: View {
                         }
                         .buttonStyle(.plain)
                     }
-                    if model.playlists.isEmpty && !model.isLoading && model.error == nil &&
+                    if !model.musicNeedsReopen && model.playlists.isEmpty && !model.isLoading && model.error == nil &&
                         model.playlistRefreshMessage == nil && (model.selectedLibrary != nil || model.isDesignStudy) {
                         ContentUnavailableView("No playlists yet", systemImage: "music.note.list", description: Text("Pull to refresh your library playlists."))
                     }
@@ -145,53 +149,94 @@ private struct PlaylistSummary: View {
 struct PlaylistDetailView: View {
     let model: AppModel
     let playlist: MusicPlaylist
-    @State private var entries: [PlaylistEntry] = []
-    @State private var playingTracks: [Track] = []
-    @State private var positions: [String: Int] = [:]
-    @State private var isLoading = true
+    @Environment(\.dismiss) private var dismiss
+    @State private var retry = UUID()
+    @State private var response: (request: Request, read: AppModel.PlaylistRead)?
+
+    private struct Request: Equatable {
+        let context: UUID
+        let playlist: MusicPlaylist
+        let retry: UUID
+    }
 
     var body: some View {
-        let session = model.libraryPresentationID
+        let request = Request(context: model.libraryPresentationID, playlist: playlist, retry: retry)
+        let listed = model.stillLists(playlist)
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 18) {
-                PlaylistSummary(model: model, playlist: playlist, loadedCover: entries.first?.track)
-                if !playlist.summary.isEmpty { Text(playlist.summary).foregroundStyle(Prism.secondaryText) }
-                if isLoading { ProgressView("Loading playlist…") }
-                if let error = model.error { StatusMessage(title: error) }
-                if !entries.isEmpty {
-                    Button("Play playlist", systemImage: "play.fill") {
-                        model.requestPlayback(playingTracks, expectedContextID: session)
+                if model.musicNeedsReopen {
+                    StatusMessage(title: AppModel.MusicPageAction.reopenMessage)
+                        .accessibilityIdentifier("playlist.detail.reopen")
+                } else if !listed {
+                    changed
+                } else if let response, response.request == request {
+                    switch response.read {
+                    case .changed:
+                        changed
+                    case .failed(let message):
+                        StatusMessage(title: message)
+                        Button("Try again", systemImage: "arrow.clockwise") { retry = UUID() }
+                            .accessibilityIdentifier("playlist.detail.retry")
+                            .buttonStyle(.glass)
+                        PlaylistDownloadControls(model: model, playlist: playlist, page: nil)
+                    case .loaded(let page):
+                        songs(page)
                     }
-                        .buttonStyle(.glassProminent).controlSize(.large)
-                }
-                PlaylistDownloadControls(model: model, playlist: playlist)
-                ForEach(entries) { entry in
-                    TrackRow(model: model, track: entry.track, isDownloaded: model.hasSavedOriginal(entry.track)) {
-                        guard let index = positions[entry.id] else { return }
-                        model.requestPlayback(playingTracks, startingAtIndex: index, expectedContextID: session)
-                    }
-                }
-                if entries.isEmpty && !isLoading && model.error == nil {
-                    ContentUnavailableView("This playlist is empty", systemImage: "music.note.list")
+                } else {
+                    ProgressView("Loading playlist…")
                 }
             }
             .padding(24)
         }
         .background { PrismBackground() }
-        .navigationTitle(playlist.title)
+        .navigationTitle(listed ? playlist.title : "Playlist")
         .navigationBarTitleDisplayMode(.inline)
-        .task(id: playlist.id) {
-            isLoading = true
-            let loaded = await model.loadPlaylist(playlist)
-            guard !Task.isCancelled else { return }
-            entries = loaded
-            playingTracks = loaded.map(\.track)
-            positions = Dictionary(loaded.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first })
-            isLoading = false
+        .task(id: request) {
+            guard !Task.isCancelled, request.retry == retry,
+                  request.context == model.libraryPresentationID else { return }
+            response = nil
+            let read = await model.loadPlaylist(playlist)
+            guard !Task.isCancelled, request.retry == retry,
+                  request.context == model.libraryPresentationID else { return }
+            response = (request, read)
         }
         .task(id: model.downloadsContext) {
             guard let context = model.downloadsContext else { return }
             await model.refreshDownloadedPlaylists(context: context)
+        }
+    }
+
+    private var changed: some View {
+        ContentUnavailableView {
+            Label("Playlist changed", systemImage: "music.note.list")
+        } description: {
+            Text("Return to Playlists and pull to refresh before choosing it again.")
+        } actions: {
+            Button("Back to Playlists") { dismiss() }
+                .accessibilityIdentifier("playlist.detail.back")
+        }
+    }
+
+    @ViewBuilder private func songs(_ page: AppModel.PlaylistPage) -> some View {
+        PlaylistSummary(model: model, playlist: playlist, loadedCover: page.entries.first?.track)
+        if !playlist.summary.isEmpty { Text(playlist.summary).foregroundStyle(Prism.secondaryText) }
+        if let error = model.error { StatusMessage(title: error) }
+        if !page.entries.isEmpty {
+            Button("Play playlist", systemImage: "play.fill") {
+                model.requestPlaylistPlayback(page)
+            }
+            .accessibilityIdentifier("playlist.detail.play")
+            .buttonStyle(.glassProminent).controlSize(.large)
+        }
+        PlaylistDownloadControls(model: model, playlist: playlist, page: page)
+        ForEach(page.entries.enumerated(), id: \.element.id) { index, entry in
+            TrackRow(model: model, track: entry.track, isDownloaded: model.hasSavedOriginal(entry.track),
+                     playlistPosition: (index + 1, page.entries.count)) {
+                model.requestPlaylistPlayback(page, startingAt: entry)
+            }
+        }
+        if page.entries.isEmpty {
+            ContentUnavailableView("This playlist is empty", systemImage: "music.note.list")
         }
     }
 }
@@ -200,6 +245,7 @@ struct PlaylistDetailView: View {
 private struct PlaylistDownloadControls: View {
     let model: AppModel
     let playlist: MusicPlaylist
+    let page: AppModel.PlaylistPage?
 
     private var snapshots: [DownloadedPlaylistSnapshot] {
         model.downloadedPlaylists?.snapshots.filter { $0.collection.playlistOrigin == .plex(playlist.id) } ?? []
@@ -212,15 +258,15 @@ private struct PlaylistDownloadControls: View {
 
     var body: some View {
         if let context = model.downloadsContext,
-           model.canRequestOfflineOriginals || !snapshots.isEmpty || operation != nil {
+           (model.canRequestOfflineOriginals && page != nil) || !snapshots.isEmpty || operation != nil {
             VStack(alignment: .leading, spacing: 14) {
-                if model.canRequestOfflineOriginals {
+                if model.canRequestOfflineOriginals, let page {
                     Text("Keep this playlist").font(.headline)
                     Text("Download originals in the current order, including repeated songs. Retrying keeps this order.")
                         .font(.subheadline).foregroundStyle(Prism.secondaryText)
                         .fixedSize(horizontal: false, vertical: true)
                     Button(snapshots.isEmpty ? "Download playlist" : "Save a new snapshot", systemImage: "arrow.down.circle") {
-                        Task { await model.captureDownloadedPlaylist(playlist, context: context) }
+                        Task { await model.captureDownloadedPlaylist(page: page, context: context) }
                     }
                     .buttonStyle(.glass).controlSize(.large)
                     .disabled(isBusy)

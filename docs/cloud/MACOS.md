@@ -33,6 +33,14 @@ C06b through C06i continue the original [RevAMPedMacApp](../../apps/macos/Source
 
 Track identity checks use the shared original-matching API before queue admission and at the library’s playback lease. A refreshed title or rating can refer to the same original. A known change of part, path or byte count cannot silently substitute another recording.
 
+## Changing the queue without an output
+
+When an output disappears, a paused item can stay attached. A scrub now detaches that item and saves the requested position. A queue change updates the selected occurrence, duration and position even while output is unavailable. Removing the final entry clears the stale error. Reconnection waits for Play. A late seek or end event from the retired item cannot start its replacement.
+
+In the [Linux transport replay](../../tests/LinuxAdapters/TransportOrdering/Scenarios.swift), the C89 controller failed 56 of the expanded 694 Mac assertions. The revised [controller](../../packages/PlaybackKit/Sources/PlaybackKit/PlaybackController.swift) passed 694 Mac and 725 phone assertions with zero provider calls. These checks run the selected Swift decision paths with substitute output, source retirement and receiver state.
+
+On an authorized Mac, play the second copy in A, B, A, then disconnect the selected output. Try Next, Previous, removing the playing copy, Undo and two successive scrubs. Check both windows and Now Playing. Reconnect without pressing Play, then press Play once. Verify the selected occurrence and first audible position, delivery of only one start, retired source cleanup and no stale completion. Repeat with no edits, with a pending seek and with an empty queue. Record route and device details separately from the portable replay.
+
 ## Navigation while a song is loading
 
 With Repeat All off, press Next while the last occurrence is still loading. The [Mac commands](../../apps/macos/Sources/App/MacAppModel.swift) pause it without cancelling the pending source. Press Play and verify one load. With Repeat All on, Next advances to the first occurrence. For Previous, restore a saved position with Undo. A position above three seconds restarts the same song. At three seconds or less, Previous selects the preceding occurrence when one exists.
@@ -47,11 +55,31 @@ When the Mac cannot write changes to On This Mac, it keeps the latest ordinary q
 
 On a Mac with a disposable library, use a queue with the same song twice. Select the second occurrence, change position and switch profiles while the write is pending. Simulate a failed write. Check the selected occurrence, saved-only policy and position on return. Repeat after clearing the queue. Reopen the app after the retry succeeds and confirm that the change persisted.
 
+## Playing a playlist on this Mac
+
+A playlist under **On This Mac** can repeat a recording. Play uses every occurrence in its displayed playlist order. Play Selection and Add to Queue use the selected occurrences in that order. The [detail view](../../apps/macos/Sources/Views/MacDevicePlaylistViews.swift) carries the displayed playlist, library visit and selected entry IDs through the [queue decision](../../apps/macos/Sources/App/MacPlaybackPresentation.swift). The player checks them again before dispatch. A pending edit to this playlist asks you to retry. Saving a different playlist leaves Play available. A completed change affects subsequent choices and leaves already queued entries alone.
+
+For native acceptance, open A, B, A in two windows. Leave a menu open on the second A. From the other window remove just that occurrence, move it to the front or delete the playlist. Try the old Play, Play Selection and Add to Queue actions. Check that the prior queue, current entry, position and playing state remain intact. Repeat while a save is pending and after switching away and back. With a different playlist saving, the original actions should still succeed. Review the feedback with VoiceOver and test Return, double-click and context menus. Verify availability changes separately by taking one original offline. The Linux replay exercises the handler and queue with a temporary library and synthetic audio. AppKit event delivery, rendered controls and physical output remain open.
+
 ## Selecting downloaded songs
 
 From a song row, album, Search or Song Mix, try Play, Play Next and Add to Queue. The app retains the selected copy for each occurrence. A replacement under the same title and media part requires a fresh selection. A stale command must leave the current playback alone. Check both a change before Play and a replacement after a successful addition but before that occurrence opens.
 
 The [portable controls](../../apps/macos/Tests/PersonalIntegration/DownloadedSongs.swift.fixture) exercise those twelve combinations with local synthetic originals. On a Mac, use the original controls, a slow file, a second window and VoiceOver. Check a newer Play, pause, cancellation and an interrupted local save. A save that may already have changed the library requires reopening it before selecting another saved copy. Repeat after Play, a list refresh, a queue save and a file open. A failed check must remove the old options for Play Next and Add to Queue. A delayed response from the old library must leave the reopened library alone.
+
+### Cancelling a saved music check
+
+When a saved song or playlist takes longer than 180 ms to check, Library, Mini Player and Now Playing offer **Cancel** beside “Checking saved music…”. An empty player shows “Preparing your queue” for a pending addition. The **Playback → Cancel Saved Music Check** command (⌥⌘.) is also available while the check is pending, including after Command Search closes. Cancelling withdraws that request. The current queue and playback continue. An earlier window’s Cancel cannot stop a later Play.
+
+To test, start with an empty player and repeat while a song is playing. Hold a local file check, move the position, then let the current song end. Position changes should keep Cancel available. A new queue occurrence, including an automatic repeat, should retire it. The [portable Mac replay](../../apps/macos/Tests/PersonalIntegration/DownloadedSongs.swift.fixture) covers the model and extracted controls. Verify the shortcut with all player windows closed, VoiceOver focus, pointer stability, large text and reduced motion on a Mac. Withdrawal can precede the end of a file read.
+
+Try **Play**, **Play Next** and **Play Later** from the [saved playlist controls](../../apps/macos/Tests/PersonalIntegration/SavedPlaylistChecks.swift.fixture). Choose a song in another window before the playlist check starts and again during the read. The second choice must win both times. Try an old row after removing it in a second window. The rejected tap must leave a valid check running. Cancel while the list refreshes. Dismissing the pending check should leave the existing player in place without a stale alert.
+
+## Reviewing a remote playlist
+
+Open a playlist from the gallery. With the synthetic download capability enabled, **Download Saved Copy** appears on a reviewed list. An editable list needs a confirmed server revision. A smart or read-only list needs a complete read. Saving uses the full Plex order, including repeats. Check the [shared rules](LIBRARY.md#saving-the-order-you-reviewed) with a song from another section on the same server.
+
+For the native pass, open the list in two windows. Change one occurrence or its file while the first window is waiting. An old button must start no transfer. Repeat with an unchanged refresh and a revised note. Verify keyboard focus, VoiceOver and the updated message. The [synthetic model checks](../../apps/macos/Tests/MacDownloadedPlaylistFlowChecks.swift.fixture) leave the public download capability off.
 
 ## Personal playlists and queue ownership
 
@@ -151,7 +179,7 @@ python3 apps/macos/Tests/verify-cloud.py --wave 12 \
 ## Native gates remain open
 
 1. Build Provisional27 and Release27_2 with a suitable Apple SDK. Swift parsing alone cannot verify SwiftUI or AppKit types, linkage, actual pixels or focus behavior.
-2. Launch the app with Settings closed, already open and reopened. Verify the empty-library action, profile lock, cancelled authorization, dormant disconnection and local playback. Run the guarded [Home](../../apps/macos/Tests/MacHomeProfileLockChecks.swift.fixture) and [saved-playlist](../../apps/macos/Tests/MacDownloadedPlaylistFlowChecks.swift.fixture) fixtures under the approved native driver. The denied case includes a repeated saved original and one missing song.
+2. Launch the app with Settings closed, already open and reopened. Verify the empty-library action, profile lock, cancelled authorization, dormant disconnection and local playback. Prepare an isolated native driver before running the guarded [Home](../../apps/macos/Tests/MacHomeProfileLockChecks.swift.fixture) and [saved-playlist](../../apps/macos/Tests/MacDownloadedPlaylistFlowChecks.swift.fixture) fixtures. This checkout parses those sources on Linux. The Mac scheme does not execute them. The denied case includes a repeated saved original and one missing song.
 3. At 640 × 560 and a wide window, keep Output open while resizing. Check translated labels, right-to-left reading order, keyboard traversal, slider dragging through a track change and the 125-minute Mini Player. Inspect title-bar continuity on active and inactive EQ windows with contrast, reduced transparency and both appearances.
 4. Verify VoiceOver positions before and after reordering, keyboard deletion, lyric-cue focus and hidden or inactive animation behavior. Exercise missing files, offline relaunch, queue restoration, gapless transitions, media keys and real output routing with authorized fixtures. A cold protected-library launch still requires a verified person.
 5. Inspect connection checks in light, dark and increased-contrast appearances. Check keyboard and VoiceOver access to nested disclosures, a truncated operation, an interrupted clear, a profile switch and close/reopen. Verify that IDs, addresses, credentials and listening data never appear in that UI. The journal has no export or network action.
