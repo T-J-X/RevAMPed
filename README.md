@@ -8,11 +8,11 @@
 A native player for your personal Plex collection and music files.</p>
 
 <p align="center">
-  <a href="#listen">Listen</a> &nbsp;·&nbsp;
-  <a href="#the-player">The player</a> &nbsp;·&nbsp;
-  <a href="#platforms">Platforms</a> &nbsp;·&nbsp;
-  <a href="#build-and-test">Build and test</a> &nbsp;·&nbsp;
-  <a href="#roadmap">Roadmap</a>
+  <a href="#listen">Listen</a> ·
+  <a href="#the-player">Player</a> ·
+  <a href="#platforms">Devices</a> ·
+  <a href="#build-and-test">Build</a> ·
+  <a href="#roadmap">Plan</a>
 </p>
 
 Your records, your queue, optional listening history. Pick an album and let its colours carry into Now Playing. Build a mix around a favourite track, or keep a verified original for offline listening.
