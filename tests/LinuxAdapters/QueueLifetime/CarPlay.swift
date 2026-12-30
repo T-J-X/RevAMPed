@@ -137,6 +137,58 @@ extension QueueLifetime {
     check(tag + "quiet", model.plex.requestedLists.isEmpty && model.plex.attempts == 0 && model.playbackLeaseIDs.isEmpty)
   }
 
+  enum CarSourceEvent: String, CaseIterable { case part, edition, path, alternative, activation }
+
+  static func carSource(_ w: World, _ event: CarSourceEvent) async throws {
+    let model = w.model
+    let tag = "car.source." + event.rawValue + "."
+    var song = w.saved.track
+    let first = try unwrap(song.parts.first)
+    let path = "/library/parts/fixture/caf\u{e9}.wav"
+    let alternate = "/library/parts/fixture/cafe\u{301}.wav"
+    song.parts = [.init(id: first.id, path: path, size: first.size, mediaVersionID: "original")]
+    if event == .alternative { song.parts.append(first) }
+    var replacement = song
+    switch event {
+    case .part:
+      replacement.parts[0] = .init(id: "other", path: path, size: first.size, mediaVersionID: "original")
+    case .edition:
+      replacement.parts[0] = .init(id: first.id, path: path, size: first.size, mediaVersionID: "revised")
+    case .path, .activation:
+      replacement.parts[0] = .init(id: first.id, path: alternate, size: first.size, mediaVersionID: "original")
+    case .alternative:
+      replacement.parts[1] = .init(id: first.id, path: first.path, size: first.size, mediaVersionID: "added")
+    }
+    model.tracks = [song]
+    model.configureSystemIntegrations()
+    let bridge = IntegrationBridge.shared
+    let layout = CarPlayNavigation(maximumTabs: 4, maximumItems: 2, maximumSections: 1)
+    let original = try unwrap(layout.displayPage(from: bridge))
+    let old = try unwrap(original.rows.tracks.first)
+    let choice = CarPlayNavigation.Choice.song(old, .library)
+    let held = try unwrap(bridge.captureDisplayedSelection(choice, in: original.scope) { original })
+    if event == .activation {
+      model.prepareHook = { [weak model] in model?.tracks = [replacement] }
+    } else {
+      model.tracks = [replacement]
+    }
+    check(tag + "stale", await carResult(held) == .unavailable)
+    model.prepareHook = nil
+    check(tag + "quiet", model.queue == w.legacy.entries && !model.playback.playbackRequested)
+    let fresh = try unwrap(layout.displayPage(from: bridge))
+    let current = try unwrap(fresh.rows.tracks.first)
+    check(tag + "stable", current.id == old.id && current.title == old.title && current.artist == old.artist)
+    // A delayed handler can arrive before the observation callback updates its cached page.
+    let delayed = bridge.captureDisplayedSelection(choice, in: original.scope) { original }
+    check(tag + "handler", delayed == nil)
+    check(tag + "refresh", current != old && fresh != original)
+    let tap = try unwrap(bridge.captureDisplayedSelection(.song(current, .library), in: fresh.scope) { fresh })
+    check(tag + "played", await carResult(tap) == .played && model.playback.playbackRequested)
+    check(tag + "bound", model.queue.count == 1 && model.queue[0].track.matchesDisplayedTrack(replacement)
+          && model.queue[0].playbackPolicy == .automatic)
+    check(tag + "isolated", model.plex.requestedLists.isEmpty && model.plex.attempts == 0 && model.playbackLeaseIDs.isEmpty)
+  }
+
   enum CarSavedSource: String, CaseIterable { case song, saved }
   enum CarSavedEvent: String, CaseIterable { case normal, replaced, refreshed, before, after, audio }
 

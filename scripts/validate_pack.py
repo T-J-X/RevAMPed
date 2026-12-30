@@ -88,7 +88,8 @@ def archive_pack(archive: Path) -> dict:
     vendor = []
     for path in [*skills.rglob("*.md"), *absent]:
         if path.suffix == ".md":
-            project = path.relative_to(skills).parts[0] in bootstrap_skills.PROJECT_SKILLS
+            project = path.relative_to(skills).parts[0] in (
+                bootstrap_skills.PROJECT_SKILLS | bootstrap_skills.current_skills().keys())
             (authored if project else vendor).append(path)
     linked = historical = vendor_links = 0
     for path in [*authored, *vendor]:
@@ -141,6 +142,9 @@ def main() -> int:
                 errors.extend(bootstrap_skills.check_header(path.read_text(), entry["skill_name"], path.relative_to(ROOT)))
             if entry["source_type"] == "project-authored":
                 authored_paths.extend(path.parent.rglob("*.md"))
+        bootstrap_skills.check_current_skills()
+        directories.update(bootstrap_skills.current_skills())
+        authored_paths.extend(bootstrap_skills.SKILLS / name / "SKILL.md" for name in bootstrap_skills.current_skills())
         for path in bootstrap_skills.SKILLS.iterdir():
             if path.is_dir() and not path.name.startswith(".") and path.name not in directories:
                 errors.append(f"Unregistered skill directory: {path.name}")

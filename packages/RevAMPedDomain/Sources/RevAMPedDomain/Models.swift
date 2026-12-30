@@ -15,8 +15,13 @@ public struct MediaID: Codable, Hashable, Sendable, Identifiable {
 public extension MediaID {
     /// Provider identifiers are opaque. Equivalent Unicode spellings may name different resources.
     func hasSameSource(as other: MediaID) -> Bool {
+        hasSameScope(as: other) && key.utf8.elementsEqual(other.key.utf8)
+    }
+
+    /// The exact account, server and library, without comparing the item key.
+    func hasSameScope(as other: MediaID) -> Bool {
         account.utf8.elementsEqual(other.account.utf8) && server.utf8.elementsEqual(other.server.utf8) &&
-            library.utf8.elementsEqual(other.library.utf8) && key.utf8.elementsEqual(other.key.utf8)
+            library.utf8.elementsEqual(other.library.utf8)
     }
 }
 

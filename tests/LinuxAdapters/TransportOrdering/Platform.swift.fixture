@@ -2,6 +2,7 @@
 // requests. The adapter's admission, activation and suspension decisions run
 // unchanged. The native MediaPlayer and notification bindings remain SDK gates.
 typealias PlaybackController = HarnessController
+typealias AVAudioSessionPortDescription = AVAudioSession.Port
 
 @MainActor
 final class AVAudioSession {
@@ -9,15 +10,50 @@ final class AVAudioSession {
   enum Mode { case `default` }
   enum Policy { case longFormAudio }
   enum Failure: Error { case unavailable }
+  enum RenderingMode { case notApplicable, monoStereo, surround, spatialAudio, dolbyAudio, dolbyAtmos }
+  struct Port {
+    enum Kind: String {
+      case airPlay, carAudio, headphones, builtInSpeaker, builtInReceiver
+      case bluetoothA2DP, bluetoothLE, bluetoothHFP, usbAudio, HDMI, other
+    }
+    let portType: Kind
+    var portName: String { "Fixture " + portType.rawValue }
+    var uid: String { "fixture-" + portType.rawValue }
+    let isSpatialAudioEnabled: Bool
+    init(_ port: Kind, enabled: Bool = false) {
+      portType = port
+      isSpatialAudioEnabled = enabled
+    }
+  }
+  struct Route { var outputs = [Port]() }
+  var currentRoute = Route()
+  let sampleRate = 48_000.0
+  var renderingMode = RenderingMode.notApplicable
+  var denyMultichannel = false
+  var duringMultichannel: (@MainActor () -> Void)?
+  private(set) var multichannelRequests = 0
+  private(set) var lastMultichannel: Bool?
+  func setSupportsMultichannelContent(_ allow: Bool) throws {
+    multichannelRequests += 1
+    lastMultichannel = allow
+    let event = duringMultichannel
+    duringMultichannel = nil
+    event?()
+    if denyMultichannel { throw Failure.unavailable }
+  }
   static let shared = AVAudioSession()
   static func sharedInstance() -> AVAudioSession { shared }
   var denyActivation = false
+  var duringActivation: (@MainActor () -> Void)?
   private(set) var attempts = 0
   private(set) var categoryRequests = 0
   func setCategory(_ category: Category, mode: Mode, policy: Policy) throws { categoryRequests += 1 }
   func setActive(_ active: Bool) throws {
     guard active else { return }
     attempts += 1
+    let event = duringActivation
+    duringActivation = nil
+    event?()
     if denyActivation { throw Failure.unavailable }
   }
 }
@@ -62,6 +98,8 @@ final class OutputSpy {
   enum Control { case playing, paused }
   private(set) var timeControlStatus: Control = .paused
   var rate: Double { timeControlStatus == .playing ? 1 : 0 }
+  var isMuted = false
+  var volume: Float = 1
   var heldSeeks: Int { pendingScrubs.count }
   private(set) var currentItem: Item?
   private(set) var position = 0.0
@@ -123,24 +161,26 @@ final class SystemPlaybackAdapter {
   // INSERT adapter
   private(set) var observedSession: UUID?
   private(set) var commandRegistration: UUID?
-  func stop() {
-    lifecycleGeneration = nil
+  private func removeMediaBindings() {
     observedSession = nil
     commandRegistration = nil
-    configured = false
-    if let observerID { playback.removeStateObserver(observerID) }
-    observerID = nil
-    sessionActive = false
   }
-  private func updateRoute() {}
+  func render(from callback: UUID? = nil) {
+    guard let callback = callback ?? observedSession else { return }
+    renderingChanged(generation: callback)
+  }
   private func installCommands(generation: UUID) { commandRegistration = generation }
   private func observeSession(generation: UUID) { observedSession = generation }
 
-  // Enter at the same main-actor decision as the OS callback, after delivery.
+  // Hold a command between the real receipt stamp and its MainActor turn.
   var generation: UUID? { lifecycleGeneration }
+  func hold(_ command: SystemPlaybackUserCommand, from captured: UUID? = nil) -> (@MainActor () async -> Void)? {
+    guard let lifetime = captured ?? commandRegistration,
+          let stamp = captureCommand(command, generation: lifetime) else { return nil }
+    return { [weak self] in await self?.perform(command, stamp: stamp) }
+  }
   func receive(_ command: SystemPlaybackUserCommand, from captured: UUID? = nil) async {
-    guard let lifetime = captured ?? commandRegistration else { return }
-    await perform(command, generation: lifetime)
+    await hold(command, from: captured)?()
   }
   func interrupt(reset: Bool = false, from captured: UUID? = nil) {
     guard let lifetime = captured ?? observedSession else { return }
@@ -159,6 +199,7 @@ final class SystemPlaybackAdapter {
 extension AppModel {
   var audioSessionAdmission: (() -> Bool)? { nil }
   func artworkData(for track: Track, pixels: Int) async -> Data? { nil }
+  func deliverPause() throws { try intentPause() }
   func deliverResume() throws { try intentResume() }
   var localMusicRecords: [LocalMusicRecord] { [] }
 }

@@ -12,6 +12,13 @@ import RevAMPedDomain
 typealias OriginalDownloadTransfer = @Sendable (AuthorizedRequest, Bool, Int64,
     (@Sendable (Int64, Int64?) -> Void)?) async throws -> (URL, URLResponse)
 
+private extension DownloadJob {
+    /// Recheck the captured owner after suspension. Swift text equality can fold distinct provider IDs.
+    func matchesTransfer(track: Track, retentionID: String) -> Bool {
+        self.retentionID.utf8.elementsEqual(retentionID.utf8) && self.track.matchesDisplayedTrack(track)
+    }
+}
+
 /// The actual atomic Store publication plus its privately retained Client completion.
 /// It conveys no offline access and exports neither a temporary path nor authorization.
 public struct VerifiedPlexOriginalImport: Sendable, CustomStringConvertible, CustomReflectable {
@@ -54,7 +61,8 @@ extension LibraryStore {
         try await client.validateVerifiedHomeEnrollment(enrollment)
         try Self.checkDownloadCancellation()
         try Self.validateMetadata(track)
-        guard track.id.account == enrollment.profileID, track.parts.first?.matchesOriginalPart(part) == true, !retentionID.isEmpty else {
+        guard track.id.account.utf8.elementsEqual(enrollment.profileID.utf8),
+              track.parts.first?.matchesOriginalPart(part) == true, !retentionID.isEmpty else {
             throw LibraryStoreError.invalidScope
         }
         guard !activeDownloads.contains(track.id) else { throw LibraryStoreError.downloadInProgress }
@@ -238,7 +246,7 @@ extension LibraryStore {
 
     private func retireAbandonedDownloadJobs(in next: inout StoreManifest, trackID: MediaID) {
         // Only a new explicit request reaches this boundary, after proving no active worker owns this track.
-        for index in next.jobs.indices where next.jobs[index].track.id == trackID {
+        for index in next.jobs.indices where next.jobs[index].track.id.hasSameSource(as: trackID) {
             switch next.jobs[index].state {
             case .queued, .downloading, .verifying:
                 next.jobs[index].state = .failed
@@ -255,7 +263,7 @@ extension LibraryStore {
         guard !manifest.artifacts.contains(where: {
             $0.item.id == track.id && !$0.item.id.hasSameSource(as: track.id)
         }) else { throw LibraryStoreError.invalidScope }
-        if let collection = manifest.collections.first(where: { $0.account == track.id.account && $0.id == retentionID }),
+        if let collection = manifest.collections.first(where: { $0.account.utf8.elementsEqual(track.id.account.utf8) && $0.id == retentionID }),
            !collection.protects(track, bytes: bytes) { throw MusicError.cancelled }
     }
 
@@ -353,7 +361,7 @@ extension LibraryStore {
             // Actor reentrancy during AVFoundation inspection is safe: merge against current state.
             let previous = manifest.artifacts.filter { $0.item.id == track.id && !$0.retentionIDs.isEmpty }
             var retention = previous.reduce(into: Set([retentionID])) { $0.formUnion($1.retentionIDs) }
-            for collection in manifest.collections where collection.account == track.id.account {
+            for collection in manifest.collections where collection.account.utf8.elementsEqual(track.id.account.utf8) {
                 if collection.protects(selected, bytes: copied.bytes) { retention.insert(collection.id) }
                 else if collection.kind == .playlist { retention.remove(collection.id) }
             }
@@ -364,7 +372,7 @@ extension LibraryStore {
                                        verifiedModificationDate: shared == nil ? verifiedDate : nil, retentionIDs: retention))
             if let completionJobID {
                 guard let index = next.jobs.firstIndex(where: { $0.id == completionJobID }),
-                      next.jobs[index].track == track, next.jobs[index].retentionID == retentionID,
+                      next.jobs[index].matchesTransfer(track: track, retentionID: retentionID),
                       next.jobs[index].state == .verifying, next.jobs[index].bytesReceived == copied.bytes else {
                     throw MusicError.cancelled
                 }
@@ -420,7 +428,7 @@ extension LibraryStore {
             return
         }
         let current = manifest.jobs[index]
-        if let expected, (current.track != expected.track || current.retentionID != expected.retentionID) {
+        if let expected, !current.matchesTransfer(track: expected.track, retentionID: expected.retentionID) {
             if state == .verifying { throw MusicError.cancelled }
             return
         }

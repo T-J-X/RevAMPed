@@ -22,9 +22,16 @@ final class AppModel {
     private(set) var libraries: [MusicLibrary] = []
     private(set) var selectedServer: PlexServer?
     private(set) var selectedLibrary: MusicLibrary?
-    private(set) var tracks: [Track] = []
+    // A catalogue can change and return to the same visible rows during
+    // one visit. An older recommendation action belongs to its own read.
+    private(set) var listeningCatalogRevision = UUID()
+    private(set) var tracks: [Track] = [] {
+        didSet { listeningCatalogRevision = UUID() }
+    }
     private(set) var offlineTracks: [Track] = []
-    private(set) var playlists: [MusicPlaylist] = []
+    private(set) var playlists: [MusicPlaylist] = [] {
+        didSet { listeningCatalogRevision = UUID() }
+    }
     private(set) var isLoading = false
     // Cached selection arrives before its songs. Keep recovery actions out
     // of that interval, including when a newer profile has taken over.
@@ -297,7 +304,7 @@ final class AppModel {
         #endif
     }
 
-    let playback = PlaybackController()
+    let playback: PlaybackController
     let personalPlaylists = PersonalPlaylists()
     private var personalQueue: PersonalQueue?
     let listeningHistory = PrivateListeningHistory()
@@ -368,7 +375,11 @@ final class AppModel {
     @ObservationIgnored private var restoreTask: Task<Void, Never>?
     @ObservationIgnored private var systemPlayback: SystemPlaybackAdapter?
     @ObservationIgnored private var systemPlaybackSessionID = UUID()
-    @ObservationIgnored private var musicIntentCommands = MusicIntentCommandFence()
+    @ObservationIgnored private var musicIntentCommands = MusicIntentCommandFence() {
+        didSet {
+            if oldValue.revision != musicIntentCommands.revision { systemPlayback?.retireQueuedControls() }
+        }
+    }
     @ObservationIgnored private var musicImportTask: Task<LocalMusicImportBatch, any Error>?
     @ObservationIgnored private var musicCancellationTask: Task<Void, Never>?
     @ObservationIgnored private var musicImportOperation: UUID?
@@ -586,7 +597,9 @@ final class AppModel {
         #else
         let study = false
         #endif
-        preferences = suppliedPreferences ?? (study ? (UserDefaults(suiteName: "dev.revamped.design-study") ?? .standard) : .standard)
+        let defaults = suppliedPreferences ?? (study ? (UserDefaults(suiteName: "dev.revamped.design-study") ?? .standard) : .standard)
+        preferences = defaults
+        playback = PlaybackController(spatialPreferences: defaults)
         self.plex = plex
         self.audioSessionAdmission = audioSessionAdmission
         self.originalAcquisition = originalAcquisition ?? { store, track, part, request, retention, progress in
@@ -1695,9 +1708,11 @@ final class AppModel {
     }
 
     func play(_ tracks: [Track], startingAtIndex: Int, admitted claim: MusicUserCommandClaim,
-              playbackPolicy: QueueEntryPlaybackPolicy = .automatic) async {
+              playbackPolicy: QueueEntryPlaybackPolicy = .automatic,
+              revalidate: @MainActor () -> Bool = { true }) async {
         guard claim.command == .play(trackIDs: tracks.map(\.id), startingAtIndex: startingAtIndex) else { return }
-        _ = await playFromListing(tracks, startingAtIndex: startingAtIndex, claim: claim, playbackPolicy: playbackPolicy)
+        _ = await playFromListing(tracks, startingAtIndex: startingAtIndex, claim: claim,
+                                  playbackPolicy: playbackPolicy, revalidate: revalidate)
     }
 
     // Own only the Store check. After validation the playback coordinator
@@ -1744,9 +1759,10 @@ final class AppModel {
     /// Downloads, Search and listening mixes all defer their button action.
     /// Reject a refreshed replacement even when the Track value is identical.
     private func playFromListing(_ tracks: [Track], startingAtIndex index: Int, claim: MusicUserCommandClaim,
-                                 playbackPolicy: QueueEntryPlaybackPolicy) async -> Bool {
+                                 playbackPolicy: QueueEntryPlaybackPolicy,
+                                 revalidate: @MainActor () -> Bool = { true }) async -> Bool {
         guard isCurrentMusicCommand(claim, unchangedQueue: true),
-              (claim.downloadedOriginals != nil) == (playbackPolicy == .downloadedOnly) else { return false }
+              (claim.downloadedOriginals != nil) == (playbackPolicy == .downloadedOnly), revalidate() else { return false }
         if let choices = claim.downloadedOriginals, !choices.isEmpty {
             guard tracks.indices.contains(index), let expected = choices[tracks[index].id],
                   let context = downloadsContext, let store else { return false }
@@ -1757,13 +1773,16 @@ final class AppModel {
             } catch is CancellationError, MusicError.cancelled {
                 return false
             } catch {
+                guard revalidate() else { return false }
                 await refreshRejectedSelection(in: context, store: store, claim: claim)
                 return false
             }
             guard self.store === store, downloadsContext == context,
-                  isCurrentMusicCommand(claim, unchangedQueue: true) else { return false }
+                  isCurrentMusicCommand(claim, unchangedQueue: true), revalidate() else { return false }
         }
-        return await playAdmitted(tracks, startingAtIndex: index, claim: claim, playbackPolicy: playbackPolicy)
+        // Session activation can publish a new catalogue after the listing check.
+        return await playAdmitted(tracks, startingAtIndex: index, claim: claim,
+                                  playbackPolicy: playbackPolicy, revalidate: revalidate)
     }
 
     enum SavedPlaylistAction: Sendable {
@@ -2123,7 +2142,9 @@ final class AppModel {
             let context = epoch
             let session = systemPlaybackSessionID
             systemPlayback = SystemPlaybackAdapter(playback: playback, admit: { [weak self] command in
-                self?.admitSystemPlaybackCommand(command, expectedContextID: context, expectedSessionID: session) == true
+                self?.claimSystemPlaybackCommand(command, expectedContextID: context, expectedSessionID: session)
+            }, isCurrent: { [weak self] claim in
+                self?.isCurrentMusicCommand(claim, unchangedQueue: true) == true
             }, retirePending: { [weak self] in
                 guard let self, self.epoch == context, self.systemPlaybackSessionID == session else { return }
                 self.retireMusicCommands()
@@ -2380,7 +2401,12 @@ final class AppModel {
     @discardableResult
     func admitSystemPlaybackCommand(_ command: SystemPlaybackUserCommand, expectedContextID: UUID,
                                     expectedSessionID: UUID? = nil) -> Bool {
-        guard expectedSessionID == nil || expectedSessionID == systemPlaybackSessionID else { return false }
+        claimSystemPlaybackCommand(command, expectedContextID: expectedContextID, expectedSessionID: expectedSessionID) != nil
+    }
+
+    private func claimSystemPlaybackCommand(_ command: SystemPlaybackUserCommand, expectedContextID: UUID,
+                                            expectedSessionID: UUID?) -> MusicUserCommandClaim? {
+        guard expectedSessionID == nil || expectedSessionID == systemPlaybackSessionID else { return nil }
         let userCommand: MusicUserCommand
         switch command {
         case .play: userCommand = .resume
@@ -2391,7 +2417,7 @@ final class AppModel {
         case .previous: userCommand = .previous
         case .seek(let seconds): userCommand = .seek(seconds)
         }
-        return admitQueueCommand(userCommand, expectedContextID: expectedContextID) != nil
+        return admitQueueCommand(userCommand, expectedContextID: expectedContextID)
     }
 
     private struct MusicIntentInput: Equatable, Sendable {
@@ -2519,8 +2545,7 @@ final class AppModel {
             }) else { throw MusicIntentError.contentUnavailable }
             try self.requireNamedCommand(claim, cancellation: cancellation)
             let dispatched = await self.playAdmitted(tracks, startingAtIndex: 0, claim: claim, cancellation: cancellation)
-            if cancellation.isCancelled { throw CancellationError() }
-            guard self.isCurrentMusicCommand(claim) else { throw MusicIntentError.contextChanged }
+            try self.requireNamedCommand(claim, cancellation: cancellation, unchangedQueue: false)
             guard dispatched, self.musicIntentCommands.didDispatch(claim) else { throw MusicIntentError.playbackUnavailable }
         }
         try await withTaskCancellationHandler {
@@ -2564,9 +2589,10 @@ final class AppModel {
         }
     }
 
-    private func requireNamedCommand(_ claim: MusicUserCommandClaim, cancellation: MusicIntentCancellation) throws {
-        guard !cancellation.isCancelled else { throw CancellationError() }
-        guard isCurrentMusicCommand(claim, unchangedQueue: true) else { throw MusicIntentError.contextChanged }
+    private func requireNamedCommand(_ claim: MusicUserCommandClaim, cancellation: MusicIntentCancellation,
+                                     unchangedQueue: Bool = true) throws {
+        try musicIntentCommands.requireOwnership(of: claim, in: musicCommandContext, cancellation: cancellation)
+        guard isCurrentMusicCommand(claim, unchangedQueue: unchangedQueue) else { throw MusicIntentError.contextChanged }
     }
 
     func setIntentEqualizerEnabled(_ enabled: Bool, contextID: UUID) throws {
@@ -2593,8 +2619,8 @@ final class AppModel {
         guard let claim = admitQueueCommand(previous ? .previous : .next) else { throw IntegrationError.playbackUnavailable }
         let cancellation = MusicIntentCancellation()
         let child = Task { [weak self] in
-            guard let self else { throw CancellationError() }
-            try self.requireNamedCommand(claim, cancellation: cancellation)
+            guard let self, !cancellation.isCancelled else { throw CancellationError() }
+            guard self.isCurrentMusicCommand(claim, unchangedQueue: true) else { throw MusicIntentError.contextChanged }
             let dispatched = await self.advanceMusic(claim, cancellation: cancellation)
             if cancellation.isCancelled { throw CancellationError() }
             guard self.isCurrentMusicCommand(claim) else { throw IntegrationError.contentUnavailable }
@@ -3657,13 +3683,13 @@ final class AppModel {
                 let libraryTrack = MusicIntentCatalog.selected(id, account: self.accountID, in: self.tracks)
                 guard let track = libraryTrack ?? MusicIntentCatalog.selected(id, account: self.accountID, in: self.offlineTracks),
                       let claim = self.admitPlay([track]) else { throw IntegrationError.contentUnavailable }
+                let selected = IntegrationTrack(displaying: track)
                 try await self.performLegacyIntentTracks([track], claim: claim) { [weak self] in
                     guard let self, !self.isUsingDeviceLibrary, self.canPlay(track) else { return false }
                     // A library row cannot become a Downloads choice during audio activation.
                     let source = libraryTrack == nil ? self.offlineTracks : self.tracks
                     guard let current = source.first(where: { $0.id == track.id }) else { return false }
-                    return current.title == track.title && current.artist == track.artist &&
-                        current.parts == track.parts && current.advisory == track.advisory
+                    return IntegrationTrack(displaying: current) == selected
                 }
             },
             playPlaylist: { [weak self] id in
@@ -3899,7 +3925,8 @@ final class AppModel {
         guard canUseSelectedLibrary, limit > 0 else { return .init() }
         var rows = IntegrationBridge.BrowseRows()
         for track in tracks where canPlay(track) && (isUsingDeviceLibrary || !track.parts.isEmpty) {
-            rows.tracks.append(Self.integrationTrack(track))
+            let original = isUsingDeviceLibrary ? deviceMusicProjection?.record(for: track.id) : nil
+            rows.tracks.append(.init(displaying: track, original: original))
             if rows.tracks.count == limit { break }
         }
         if let library = deviceLibraryID {
@@ -4255,7 +4282,7 @@ final class AppModel {
             guard let record = localRecord(for: track), record.id.libraryID == library else { return nil }
             return .device(record.id)
         case .plex(let principal):
-            guard track.id.account == principal.personID,
+            guard track.id.account.utf8.elementsEqual(principal.personID.utf8),
                   let recording = try? PlexListeningRecording(principal: principal, serverMachineID: track.id.server,
                       libraryID: track.id.library, recordingKey: track.id.key) else { return nil }
             return .plex(recording)

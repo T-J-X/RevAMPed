@@ -1,5 +1,5 @@
 // Uses QueueLifetime's store-backed A/B/A world. The player records calls,
-// never sound. Remote events enter after the OS delivery boundary.
+// never sound. Remote events can wait between receipt and MainActor dispatch.
 import Foundation
 import LibraryStore
 import PlaybackKit
@@ -10,6 +10,101 @@ extension QueueLifetime {
     try await play(w, index)
     await w.model.playback.preparationTask?.value
     return try unwrap(w.model.systemPlayback)
+  }
+
+  // Exercise the real iOS session, occurrence and route guards. The synthetic
+  // session reports a mode only when told to do so. No audio is emitted.
+  static func spatialSession(_ w: World) async throws {
+    let session = AVAudioSession.shared, c = w.model.playback
+    let before = session.multichannelRequests
+    let car = AVAudioSession.Port(.carAudio)
+    let air = AVAudioSession.Port(.airPlay)
+    let headphones = AVAudioSession.Port(.headphones, enabled: true)
+    session.denyMultichannel = true
+    session.currentRoute.outputs = [car]
+    session.renderingMode = .dolbyAtmos
+    defer {
+      session.denyMultichannel = false
+      session.currentRoute.outputs = []
+      session.renderingMode = .notApplicable
+    }
+    let adapter = try await start(w)
+    let old = try unwrap(adapter.generation)
+    let original = c.currentEntryID, revision = c.queueRevisionID
+    check("spatial.request", session.multichannelRequests == before + 1 && session.lastMultichannel == true)
+    check("spatial.declined", w.model.isPlaying && c.player.playPositions == [0] && w.model.error == nil)
+    check("spatial.buffering", c.phase == .buffering && c.observedSpatialMode == nil)
+    c.publishItemTime()
+    check("spatial.playing", c.phase == .playing && c.spatialRenderingSummary == "Dolby Atmos")
+
+    let modes: [(AVAudioSession.RenderingMode, SpatialPlaybackObservation.Mode?, String)] = [
+      (.notApplicable, nil, "unknown"), (.monoStereo, .monoStereo, "stereo"), (.surround, .surround, "surround"),
+      (.spatialAudio, .spatialAudio, "spatial"), (.dolbyAudio, .dolbyAudio, "dolby"), (.dolbyAtmos, .dolbyAtmos, "atmos"),
+    ]
+    for (port, route, key) in [(car, SpatialPlaybackObservation.Route.carAudio, "car"), (air, .airPlay, "air")] {
+      session.currentRoute.outputs = [port]
+      for (reported, expected, label) in modes {
+        session.renderingMode = reported
+        adapter.render()
+        let observed = c.observedSpatialMode
+        check("spatial.\(key).\(label)", observed?.route == route && observed?.mode == expected)
+      }
+    }
+    session.currentRoute.outputs = [headphones]
+    adapter.render()
+    check("spatial.headphones", c.spatialRenderingSummary == nil
+      && c.observedSpatialMode?.spatialAudioEnabled == true && c.observedSpatialMode?.route == .other)
+    session.currentRoute.outputs = [air, car]
+    adapter.render()
+    check("spatial.ambiguous", c.observedSpatialMode == nil)
+    session.currentRoute.outputs = []
+    adapter.render()
+    check("spatial.missing", c.observedSpatialMode == nil)
+    session.currentRoute.outputs = [car]
+    c.player.isMuted = true
+    adapter.render()
+    check("spatial.mute", c.observedSpatialMode == nil)
+    c.player.isMuted = false
+    c.player.volume = 0
+    adapter.render()
+    check("spatial.volume", c.observedSpatialMode == nil)
+    c.player.volume = 1
+    adapter.render()
+    check("spatial.audible", c.observedSpatialMode?.mode == .dolbyAtmos)
+    check("spatial.no-restart", c.currentEntryID == original && c.queueRevisionID == revision
+        && c.player.playPositions == [0] && session.multichannelRequests == before + 1)
+
+    adapter.stop()
+    check("spatial.stopped", c.observedSpatialMode == nil)
+    session.denyMultichannel = false
+    try adapter.start()
+    check("spatial.renewed", adapter.generation != old && session.multichannelRequests == before + 2
+      && c.observedSpatialMode?.mode == .dolbyAtmos)
+    session.renderingMode = .monoStereo
+    adapter.render(from: old)
+    check("spatial.stale", c.observedSpatialMode?.mode == .dolbyAtmos)
+    adapter.render()
+    check("spatial.fresh", c.observedSpatialMode?.mode == .monoStereo)
+    adapter.interrupt()
+    adapter.render()
+    check("spatial.paused", !w.model.isPlaying && c.observedSpatialMode == nil)
+  }
+
+  static func retireDuringSpatialSetup(_ w: World) async throws {
+    let session = AVAudioSession.shared
+    let before = session.attempts, requests = session.multichannelRequests
+    let request = try admit(w)
+    let observer = try unwrap(w.model.systemPlayback)
+    session.duringMultichannel = { observer.interrupt(reset: true) }
+    defer { session.duringMultichannel = nil }
+    let accepted = await w.model.playPersonal(request)
+    await w.model.playback.preparationTask?.value
+    check("spatial.retired", !accepted && session.multichannelRequests == requests + 1)
+    check("spatial.quiet", session.attempts == before && w.model.playback.player.playPositions.isEmpty
+      && observer.commandRegistration == nil)
+    let retry = try await start(w)
+    check("spatial.retry", retry.commandRegistration != nil && session.multichannelRequests == requests + 2
+      && session.attempts == before + 1 && w.model.playback.player.playPositions == [0])
   }
 
   static func activation(_ w: World) async throws {
@@ -52,6 +147,60 @@ extension QueueLifetime {
     check("activation.observer-attempt", session.attempts == attempts + 1)
     check("activation.observer-reports", model.error != nil && !model.isPlaying)
     check("activation.observer-no-output", player.playPositions == [0, 0])
+  }
+
+  enum ActivationEvent: String, CaseIterable {
+    case interruption, reset, unplug, pause, reorder, lateFailure = "late-failure"
+  }
+
+  // The session can deliver a second main-actor event before setActive returns.
+  // Keep B selected between two occurrences of A so both skip directions work.
+  static func retiredActivation(_ w: World, event: ActivationEvent) async throws {
+    let model = w.model, controller = model.playback, session = AVAudioSession.shared
+    let adapter = try await start(w, at: 1)
+    adapter.interrupt()
+    let before = session.attempts, original = controller.snapshot, revision = controller.queueRevisionID
+    let tag = "activation.retired.\(event.rawValue)."
+    let command: SystemPlaybackUserCommand = switch event {
+    case .interruption, .lateFailure: .play
+    case .reset: .toggle
+    case .unplug, .reorder: .next
+    case .pause: .previous
+    }
+    var delivered = false
+    session.duringActivation = {
+      switch event {
+      case .interruption: adapter.interrupt()
+      case .reset: adapter.interrupt(reset: true)
+      case .unplug: adapter.routeRemoved()
+      case .pause:
+        do { try model.deliverPause() } catch { return }
+      case .reorder:
+        // An edit and its inverse leave the same visible rows and occurrence.
+        let rows = original.entries
+        controller.move(rows[0].id, before: nil)
+        controller.move(rows[0].id, before: rows[1].id)
+        guard controller.queueRevisionID != revision else { return }
+      case .lateFailure:
+        adapter.interrupt()
+        session.denyActivation = true
+      }
+      delivered = true
+    }
+    defer { session.duringActivation = nil }
+    await adapter.receive(command)
+    await controller.preparationTask?.value
+    check(tag + "delivered", delivered && session.attempts == before + 1)
+    check(tag + "preserved", controller.snapshot == original && controller.starts == 1)
+    check(tag + "quiet", !controller.playbackRequested && controller.player.playPositions == [0])
+    check(tag + "no-warning", model.error == nil)
+    session.denyActivation = false
+    await adapter.receive(.play)
+    await controller.preparationTask?.value
+    let reactivated = event != .pause && event != .reorder
+    check(tag + "session", session.attempts == before + (reactivated ? 2 : 1))
+    check(tag + "retry", controller.snapshot == original && controller.playbackRequested
+          && controller.player.playPositions == [0, 0])
   }
 
   static func retry(_ w: World, remote: Bool) async throws {
@@ -144,6 +293,172 @@ extension QueueLifetime {
     check("lifetime.valid-still-admitted", await model.playPersonal(pending))
     await model.playback.preparationTask?.value
     check("lifetime.correct-row", model.playback.currentEntryID == model.queue[1].id)
+  }
+
+  static func delayedControls(_ w: World) async throws {
+    let c = w.model.playback, adapter = try await start(w)
+    let registration = try unwrap(adapter.commandRegistration)
+    let seek = try unwrap(adapter.hold(.seek(0.025)))
+    c.publishItemTime()
+    await seek()
+    try await c.settleSeek()
+    check("remote.tick", c.player.seeks == [0.025])
+
+    let oldSeek = try unwrap(adapter.hold(.seek(0.01)))
+    w.model.seek(to: 0.035)
+    try await c.settleSeek()
+    await oldSeek()
+    try await c.settleSeek()
+    check("remote.phone-seek", c.player.seeks == [0.025, 0.035] && c.player.position == 0.035)
+
+    let toggle = try unwrap(adapter.hold(.toggle))
+    c.pause()
+    let starts = c.player.playPositions.count
+    await toggle()
+    check("remote.pause", !c.playbackRequested && c.player.playPositions.count == starts)
+    // Already paused. Only the route boundary changes here.
+    let play = try unwrap(adapter.hold(.play))
+    adapter.routeRemoved()
+    await play()
+    check("remote.unplug", !c.playbackRequested && c.player.playPositions.count == starts)
+    await adapter.receive(.play)
+    check("remote.fresh", c.playbackRequested && c.player.playPositions.count == starts + 1)
+
+    let stop = try unwrap(adapter.hold(.stop))
+    c.pause()
+    c.resume()
+    await stop()
+    check("remote.resume", c.playbackRequested && c.player.currentItem != nil)
+    let pause = try unwrap(adapter.hold(.pause))
+    let pending = try admit(w, 1)
+    await pause()
+    check("remote.newer", c.playbackRequested)
+    check("remote.claim", await w.model.playPersonal(pending))
+    await c.preparationTask?.value
+    check("remote.registration", c.currentEntryID == c.queue[1].id && adapter.commandRegistration == registration)
+  }
+
+  // Two callbacks can both read the same displayed state before the actor
+  // consumes either one. A later explicit transport choice owns the result.
+  enum PendingCommands: String, CaseIterable {
+    case playPause = "play-pause"
+    case pausePlay = "pause-play"
+    case nextStop = "next-stop"
+  }
+
+  static func competingControls(_ w: World, _ pair: PendingCommands, reverse: Bool) async throws {
+    let c = w.model.playback, adapter = try await start(w)
+    let entry = c.currentEntryID, starts = c.player.playPositions
+    let earlier, later: SystemPlaybackUserCommand
+    switch pair {
+    case .playPause: c.pause(); earlier = .play; later = .pause
+    case .pausePlay: earlier = .pause; later = .play
+    case .nextStop: earlier = .next; later = .stop
+    }
+    let first = try unwrap(adapter.hold(earlier))
+    let last = try unwrap(adapter.hold(later))
+    if reverse {
+      await last()
+      await first()
+    } else {
+      await first()
+      await last()
+    }
+    await c.preparationTask?.value
+    let tag = "pending-controls." + pair.rawValue + (reverse ? ".reverse" : ".forward")
+    check(tag, c.currentEntryID == entry && c.player.playPositions == starts &&
+          c.playbackRequested == (pair == .pausePlay) && (c.player.currentItem == nil) == (pair == .nextStop))
+  }
+
+  static func overlappingRemoteSeeks(_ w: World) async throws {
+    let c = w.model.playback, adapter = try await start(w)
+    let first = try unwrap(adapter.hold(.seek(0.01)))
+    let last = try unwrap(adapter.hold(.seek(0.02)))
+    await first()
+    await last()
+    try await c.settleSeek()
+    check("remote.scrub-forward", c.player.seeks == [0.02])
+
+    let older = try unwrap(adapter.hold(.seek(0.03)))
+    let latest = try unwrap(adapter.hold(.seek(0.04)))
+    await adapter.receive(.seek(.nan))
+    await latest()
+    await older()
+    try await c.settleSeek()
+    check("remote.scrub-reverse", c.player.seeks == [0.02, 0.04])
+
+    let seek = try unwrap(adapter.hold(.seek(0.05)))
+    let pause = try unwrap(adapter.hold(.pause))
+    await seek()
+    await pause()
+    try await c.settleSeek()
+    check("remote.scrub-pause", !c.playbackRequested && c.player.seeks == [0.02, 0.04, 0.05])
+  }
+
+  static func delayedOccurrence(_ w: World) async throws {
+    let c = w.model.playback, adapter = try await start(w)
+    let registration = try unwrap(adapter.commandRegistration)
+    let rows = c.queue, original = c.queueRevisionID
+    let stop = try unwrap(adapter.hold(.stop))
+    let next = try unwrap(adapter.hold(.next))
+    await c.select(rows[1].id)
+    await stop()
+    check("remote.replaced", c.currentEntryID == rows[1].id && c.playbackRequested)
+    await c.select(rows[0].id)
+    let returned = c.queueRevisionID
+    await next()
+    check("remote.round-trip", original != returned && c.queueRevisionID == returned && c.currentEntryID == rows[0].id)
+
+    let seek = try unwrap(adapter.hold(.seek(0.045)))
+    await c.select(rows[2].id)
+    await seek()
+    try await c.settleSeek()
+    check("remote.duplicate", rows[0].track.id == rows[2].track.id && rows[0].id != rows[2].id
+      && c.currentEntryID == rows[2].id && c.player.seeks.isEmpty && adapter.commandRegistration == registration)
+    await adapter.receive(.seek(0.035))
+    try await c.settleSeek()
+    check("remote.new-seek", c.player.seeks == [0.035])
+  }
+
+  static func retiredEndpoint(_ w: World) async throws {
+    let session = AVAudioSession.shared, c = w.model.playback
+    let previous = session.currentRoute
+    session.currentRoute.outputs = [.init(.usbAudio)]
+    defer { session.currentRoute = previous }
+    let profiles = c.equalizerProfiles
+    try await profiles.load(from: w.root.appendingPathComponent("fixture-eq.json"))
+    let adapter = try await start(w)
+    let output = profiles.output, original = profiles.outputGeneration
+    check("endpoint.live", output.scope == .systemIdentifier && c.outputSampleRate == 48_000
+      && c.outputDescription.contains(output.displayName))
+    profiles.selectPreset(id: "factory.bass")
+    try await profiles.assignCurrentToOutput(expectedOutputGeneration: original)
+    check("endpoint.assigned", profiles.assignments.first?.id == output.id && !profiles.hasSessionOverride)
+
+    let stop = try unwrap(adapter.hold(.stop))
+    adapter.stop()
+    let neutral = profiles.outputGeneration
+    check("endpoint.cleared", profiles.output == .systemDefault && original != neutral
+      && c.outputSampleRate == nil && c.outputDescription == "System output · format not verified")
+    check("endpoint.default", profiles.selectedPresetID == nil && profiles.assignments.count == 1)
+    var unavailable = false
+    do { try await profiles.assignCurrentToOutput(expectedOutputGeneration: neutral) }
+    catch EqualizerProfileError.noOutput { unavailable = true }
+    check("endpoint.unavailable", unavailable && adapter.hold(.play) == nil)
+
+    try adapter.start()
+    await stop()
+    let current = profiles.outputGeneration
+    check("endpoint.reconnected", profiles.output == output && current != neutral && current != original
+      && profiles.selectedPresetID == "factory.bass" && c.outputSampleRate == 48_000)
+    check("endpoint.callback", c.playbackRequested && c.player.currentItem != nil)
+    profiles.selectPreset(id: "factory.vocal")
+    var rejected = false
+    do { try await profiles.assignCurrentToOutput(expectedOutputGeneration: original) }
+    catch EqualizerProfileError.outputChanged { rejected = true }
+    check("endpoint.stale", rejected && profiles.assignments.first?.presetID == "factory.bass")
+    try await profiles.assignCurrentToOutput(expectedOutputGeneration: current)
+    check("endpoint.current", profiles.assignments.count == 1 && profiles.assignments.first?.presetID == "factory.vocal")
   }
 
   static func preparing(_ w: World) async throws {
@@ -756,6 +1071,53 @@ extension QueueLifetime {
     check("route.seek.retry", c.starts == 2 && c.player.playPositions == [0.035])
     check("route.seek.recovered", c.phase == .buffering && c.error == nil)
   }
+
+  enum OutputSwitch: String, CaseIterable { case steady, accepted, interrupted, decoder }
+
+  // Unlike unplugging, an explicit switch can restore prior playing intent.
+  // Switch while playing the last A, then deliver the old seek and end callbacks.
+  static func switchDuringPlayback(_ w: World, pinned: Bool, event: OutputSwitch) async throws {
+    let tag = "route.switch." + (pinned ? "pinned." : "default.") + event.rawValue + "."
+    let c = w.model.playback, output = c.player
+    _ = try await start(w, at: 2)
+    let rows = c.queue, selected = rows[2].id, oldRoute = c.macOutputRouteGeneration
+    let pending = event == .accepted || event == .interrupted
+    let prior = 0.011, target = pending ? 0.029 : prior
+    c.seek(to: prior)
+    try await c.settleSeek()
+    c.publishItemTime()
+    if pending {
+      output.holdScrub = true
+      c.seek(to: target)
+    }
+    let oldEnd = try unwrap(c.captureEndCompletion())
+    check(tag + "before", c.phase == .playing && c.playbackRequested && output.position == prior &&
+          output.heldSeeks == (pending ? 1 : 0) && c.snapshot.position == target)
+    // Failure can reach the native item before its status observer runs.
+    if event == .decoder { output.currentItem?.status = .failed }
+    let configured = try c.switchOutput(pinned: pinned)
+    check(tag + "configured", configured && c.macOutputRouteAvailable && c.macOutputRouteGeneration != oldRoute)
+    let steady = event == .steady
+    check(tag + "restore", steady
+          ? c.playbackRequested && c.phase == .buffering && output.playPositions == [0, prior]
+          : !c.playbackRequested && c.phase == .failed && c.error != nil && output.playPositions == [0])
+    if pending {
+      output.finishScrub(accepted: event == .accepted)
+      try await c.settleSeek()
+    }
+    await oldEnd()
+    c.publishItemTime()
+    check(tag + "late", c.playbackRequested == steady && output.rate == (steady ? 1 : 0) &&
+          c.phase == (steady ? .playing : .failed) && c.history.isEmpty && output.heldSeeks == 0)
+    check(tag + "position", c.playhead.elapsed == target && c.snapshot.position == target &&
+          output.position == (event == .accepted ? target : prior) && c.currentEntryID == selected)
+    if !steady {
+      c.resume()
+      await c.preparationTask?.value
+    }
+    check(tag + "recovery", c.playbackRequested && c.error == nil && output.playPositions == [0, target] &&
+          c.starts == (steady ? 1 : 2) && c.queue == rows && c.currentEntryID == selected && c.history.isEmpty)
+  }
   #endif
 
   static func refusalAndExplicitRetry(_ w: World) async throws {
@@ -783,6 +1145,13 @@ extension QueueLifetime {
     await run("route.immediate") { try await routeDuringLoad($0, immediateRetry: true) }
     await run("route.later") { try await routeDuringLoad($0, immediateRetry: false) }
     await run("route.seek", routeDuringSeek)
+    for pinned in [false, true] {
+      for event in OutputSwitch.allCases {
+        await run("route.switch.\(pinned).\(event.rawValue)") {
+          try await switchDuringPlayback($0, pinned: pinned, event: event)
+        }
+      }
+    }
     await run("route.empty", emptyWithoutOutput)
     for action in LostRouteScrub.allCases {
       await run("route.scrub." + action.rawValue) { try await scrubWithoutOutput($0, action: action) }
@@ -791,7 +1160,12 @@ extension QueueLifetime {
       await run("route.edit." + edit.rawValue) { try await editWithoutOutput($0, edit: edit) }
     }
     #else
+    await run("spatial", spatialSession)
+    await run("spatial.setup", retireDuringSpatialSetup)
     await run("activation", activation)
+    for event in ActivationEvent.allCases {
+      await run("activation.retired." + event.rawValue) { try await retiredActivation($0, event: event) }
+    }
     await run("retry.remote") { try await retry($0, remote: true) }
     await run("retry.local") { try await retry($0, remote: false) }
     await run("first.unplug") { try await firstPlay($0, tag: "first.unplug") { $0.routeRemoved() } }
@@ -805,6 +1179,17 @@ extension QueueLifetime {
       await run(event.rawValue) { try await supersession($0, event) }
     }
     await run("lifetime", staleDelivery)
+    await run("remote.controls", delayedControls)
+    for pair in PendingCommands.allCases {
+      for reverse in [false, true] {
+        await run("pending-controls." + pair.rawValue + (reverse ? ".reverse" : ".forward")) {
+          try await competingControls($0, pair, reverse: reverse)
+        }
+      }
+    }
+    await run("remote.scrub", overlappingRemoteSeeks)
+    await run("remote.occurrence", delayedOccurrence)
+    await run("endpoint", retiredEndpoint)
     await run("preparing", preparing)
     await run("seek", latestSeek)
     for event in InitialSeek.allCases {

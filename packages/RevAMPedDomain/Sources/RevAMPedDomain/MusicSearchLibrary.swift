@@ -1,5 +1,12 @@
 import Foundation
 
+private extension MediaID {
+    func belongsToSearchAccount(_ selected: String) -> Bool {
+        !selected.isEmpty && account.utf8.elementsEqual(selected.utf8) &&
+            !server.isEmpty && !library.isEmpty && !key.isEmpty
+    }
+}
+
 /// Values from one selected library. The actor consumes them for one search,
 /// retaining only the original and normalized search tags between requests. Each app still
 /// revalidates its session and acquires a new lease before local playback.
@@ -18,14 +25,19 @@ public enum MusicSearchLibrary: Sendable, Equatable {
         guard !retained.isEmpty, !account.isEmpty else { return [] }
         var originals = [MediaID: Track]()
         var ambiguous = Set<MediaID>()
-        for original in retained where original.id.account == account {
+        for original in retained where original.id.belongsToSearchAccount(account) {
             if originals.updateValue(original, forKey: original.id) != nil { ambiguous.insert(original.id) }
         }
         var saved = Set<MediaID>()
         for track in tracks {
-            if !ambiguous.contains(track.id), let original = originals[track.id],
-               track.matchesRetainedOriginal(original) {
+            guard !ambiguous.contains(track.id), let original = originals[track.id] else { continue }
+            if track.matchesRetainedOriginal(original) {
                 saved.insert(track.id)
+            } else if track.id.belongsToSearchAccount(account) {
+                // A Set cannot show a badge on just one of two rows whose
+                // identifiers compare equal as text but name different sources.
+                ambiguous.insert(track.id)
+                saved.remove(track.id)
             }
         }
         return saved
@@ -56,7 +68,7 @@ extension MusicSearchIndex {
             let saved = downloadedOnly ? MusicSearchLibrary.downloadedIDs(in: originals, retained: originals, account: account) : []
             for (index, track) in (downloadedOnly ? originals : tracks).enumerated() {
                 if index.isMultiple(of: 128) { try Task.checkCancellation() }
-                guard !account.isEmpty, track.id.account == account,
+                guard track.id.belongsToSearchAccount(account),
                       !downloadedOnly || saved.contains(track.id) else { continue }
                 candidates.append(track)
             }

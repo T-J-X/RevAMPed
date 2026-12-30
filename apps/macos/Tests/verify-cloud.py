@@ -59,6 +59,7 @@ def source_checks(text):
     admission = model.partition("func downloadedPlaylistQueueEntries(")[2].partition("func playDownloadedPlaylist(")[0]
     reservation = admission.partition("func reserveSavedPlaylistCheck(")[2].partition("func prepareDownloadedPlaylist(")[0]
     song = model.partition("func play(_ selection: MacQueueSelection)")[2].partition("func playNext(_ tracks:")[0]
+    dispatch_play = model.partition("private func dispatchPlayback(")[2].partition("private static func nextReplacesSource(")[0]
     status = player.partition("struct MacSavedPlayProgress: View")[2].partition("struct MacPlayerBar:")[0]
     cancel = model.partition("func cancelSavedPlayCheck(")[2].partition("func play(_ selection:")[0]
     authorization = re.compile(r"\bmodel\.(?:connect|disconnectPlex|selectServer|selectLibrary|"
@@ -78,7 +79,8 @@ def source_checks(text):
         value, re.MULTILINE)]
     return {
         "distinctTypeNames": len(names) == len(set(names)),
-        "onePlayer": sum(value.count("PlaybackController()") for value in text.values()) == 1,
+        "onePlayer": sum(len(re.findall(r"\bPlaybackController\s*\(", value)) for value in text.values()) == 1
+            and "PlaybackController(spatialPreferences: visualizerDefaults)" in model,
         "settingsRoute": all(key in commands for key in ["model.settingsCategory = .connectedServices", "openSettings()"])
             and "MacCommandMenuButton(command: .connectedServices" in app
             and "MacConnectedServicesLink(model: model)" in library
@@ -166,8 +168,9 @@ def source_checks(text):
             "if request?.scope != next.scope { worker = nil }", "groupCollections && catalog.groups == nil"])
             and "model.tracks.lazy.filter" not in search and "localizedStandardContains" not in library,
         "searchPolicy": all(token in lookup for token in ["downloadedOnly: request.policy == .downloadedOnly",
-            "guard matches.playbackPolicy == request.policy", "track == row.track",
-            "policy == .automatic || downloadedIDs.contains(row.track.id)", "intersection(inventory.ready)",
+            "guard matches.playbackPolicy == request.policy", "$0.track.matchesDisplayedTrack(row.track)",
+            "policy == .automatic || downloadedIDs.containsSource(row.track.id)",
+            "inventory.ready.containsSource(original.id)", "$0.id.hasSameScope(as: selected)",
             "availableOnly: request.onlyOnDisk"])
             and "model.append(selection, playNext: true)" in search and "model.play(selection)" in search
             and "music.current(musicRequest)?.selection(" in search and "model.tracks.first(" not in search
@@ -223,7 +226,10 @@ def source_checks(text):
             and "retainedMusic.file(for: track)" in model,
         "savedSearchMeasurement": "editions: retainedOriginals" in model
             and "request.policy == .downloadedOnly ? catalog.retained : catalog.editions" in lookup
-            and "let match = measured[original.id], original.matchesRetainedOriginal(match)" in lookup
+            and "guard saved.containsSource(original.id), inventory.ready.containsSource(original.id)" in lookup
+            and "guard let index = measured.index(forKey: original.id)" in lookup
+            and "measured[index].key.hasSameSource(as: original.id)" in lookup
+            and "original.matchesRetainedOriginal(measured[index].value)" in lookup
             and all("editions: model.retainedOriginals" in view for view in [daily, mix])
             and "track.matchesRetainedOriginal(editions?[track.id] ?? copy)" in discovery,
         "manualReason": all(key in storage for key in ["!collections.contains(reason)",
@@ -278,16 +284,32 @@ def source_checks(text):
             and model.count("let (dispatch, originals) = admitQueueAction(selection)") == 2
             and song.count("canDispatchQueueAction(dispatch)") == 3
             and "await playback.play(entries: dispatch.entries, selectedOriginals: originals" in song,
+        "currentDiscoveryAction": "var catalogRevision: UUID? = nil" in discovery
+            and "var queueRevision: UUID? = nil" in discovery
+            and "catalogRevision: model.musicSearchScope.revision" in daily
+            and "queueRevision: model.personalQueueStamp.revision" in daily
+            and "queueRevision: model.personalQueueStamp.revision" in mix
+            and "model.songMixSource(for: launch.owner, occurrence: launch.occurrence) == launch" in mix,
         "downloadedSongChoice": "retainedMusic.playbackOriginals(for: dispatch.entries)" in model
             and "ids.updateValue(original.artifactID, forKey: entry.id)" in storage
-            and "savedRevision: downloadsOnly ? model.musicSearchScope.revision : nil" in daily
+            and "catalogRevision: model.musicSearchScope.revision" in daily
             and "let expected = playback.selectedOriginalID(for: current), expected != file.artifactID" in model
             and 0 <= song.find("try await store.verifyOriginal(first.track, expectedArtifactID: expected)") <
                 song.find("self.canDispatchQueueAction(dispatch)") < song.find("self.musicIntentCommands.admit()") <
                 song.find("self.startQueuePlay(dispatch") <
-                song.find("playbackTask?.cancel()") < song.find("retireDeviceReceiverSourceOwner()")
+                song.find("pendingPlaybackTask = Task") < song.find("retireDeviceReceiverSourceOwner()") <
+                song.rfind("canDispatchQueueAction(dispatch)") < song.find("dispatchPlayback(command)") <
+                song.find("await playback.play(entries: dispatch.entries")
+            and "playbackTask?.cancel()" not in song
             and song.count("self.downloadedPlaylistPlaybackRequest == request") == 3
             and song.count("self.queueCommand == capture") == 3,
+        "admittedPlaybackOnly": "if oldValue.current != musicIntentCommands.current" in model
+            and "pendingPlaybackTask?.cancel()" in model
+            and 0 <= dispatch_play.find("musicIntentCommands.recordDispatch(command)") <
+                dispatch_play.find("let proposed = pendingPlaybackTask") <
+                dispatch_play.find("pendingPlaybackTask = nil") < dispatch_play.find("guard replacingSource") <
+                dispatch_play.find("let previous = playbackTask") < dispatch_play.find("playbackTask = proposed") <
+                dispatch_play.find("previous?.cancel()"),
         "retiredDownloads": "guard await store.manifestRequiresReopen, self.store === store" in model
             and "guard retainedMusic != ready, !downloadsRequireReopen" in model
             and "guard !downloadsRequireReopen, matchesDownloadedPlaylistContext(context)" in model
@@ -414,6 +436,21 @@ def source_checks(text):
     }
 
 
+def portable_coverage(sources, output):
+    """Require one named pass per Swift Testing declaration, including actor-isolated tests."""
+    # A parameterized test reports a pass for its declaration, plus a case count.
+    # Reject unknown annotation shapes instead of silently reducing the inventory.
+    source = "\n".join(sources)
+    expected = re.findall(r"(?m)^[ \t]*(?:@MainActor\s+)?@Test\b(?:\([^\n]*\))?\s+"
+                          r"(?:@MainActor\s+)?func\s+(\w+)\s*\(", source)
+    passed = re.findall(r"(?m)^.*?\bTest (\w+)\([^)\n]*\)(?: with [1-9]\d* test cases?)? passed after ", output)
+    totals = re.findall(r"Test run with (\d+) tests in (\d+) suites passed", output)
+    numbers = [int(value) for value in totals[0]] if len(totals) == 1 else [0, 0]
+    exact = (len(expected) == len(set(expected)) == len(re.findall(r"@Test\b", source))
+             and sorted(expected) == sorted(passed) and numbers == [len(expected), 2])
+    return len(expected), numbers, exact
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--wave", type=int, required=True, choices=range(1, 10000), metavar="NUMBER")
@@ -429,8 +466,10 @@ def main():
         "downloadFixture": TESTS / "MacDownloadedPlaylistFlowChecks.swift.fixture",
         "intentFixture": TESTS / "MacMusicIntentChecks.swift.fixture",
         "deviceFixture": TESTS / "MacDeviceCollectionChecks.swift.fixture",
+        "visualizerFixture": TESTS / "MacVisualizerDevicePaletteChecks.swift.fixture",
     }
     adapters = [SOURCES / "App" / (name + ".swift") for name in ADAPTERS]
+    adapters.append(SOURCES / "Views/EQReactivePolicy.swift")
     inputs = sources + tests + list(fixtures.values()) + [Path(__file__).resolve(), MAC / "RevAMPed.xcodeproj" / "project.pbxproj"]
     # Include the shared source contracts used by this wave. Do not inspect
     # any live provider, listening ledger, user home or generated build path.
@@ -480,10 +519,13 @@ def main():
         "let row = retainedEdition(bytes: bytes)",
         "let seed = selected.retainedEdition(bytes: bytes)",
         "actual.matchesDiscoverySeed(anchor, retained: witness)",
-        "let witness = offlineReady.contains(anchor.id) ? retainedAnchor : nil",
+        "let witness = containsSource(anchor.id, in: offlineReady) ? retainedAnchor : nil",
+        "artistID.hasSameSource(as: current)",
+        "albumID.hasSameSource(as: current)",
     ))
     checks["sharedContracts"] = (
         all(name in package for name in ADAPTERS)
+        and 'selection("MacEQPolicy", "apps/macos/Sources/Views", files("EQReactivePolicy")' in package
         and "func matchesRetainedOriginal(" in domain
         and "func retainedEdition(bytes: Int64)" in domain
         and "func removeRetention(_ retentionID: String, account: String, matching original: OfflineTrack)" in store
@@ -546,13 +588,12 @@ def main():
             fresh = library.stat().st_mtime_ns >= newest
             result = subprocess.run([str(runner), "--testing-library", "swift-testing"],
                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
-            summary = re.search(rb"Test run with (\d+) tests in (\d+) suites passed", result.stdout)
-            expected = sum(len(re.findall(r"@Test\s+func\b", path.read_text())) for path in tests)
-            numbers = [int(value) for value in summary.groups()] if summary else [0, 0]
-            ok = fresh and result.returncode == 0 and numbers == [expected, 2] and expected >= 62
+            expected, numbers, exact = portable_coverage(
+                [path.read_text() for path in tests], result.stdout.decode("utf-8", errors="replace"))
+            ok = fresh and result.returncode == 0 and exact and expected >= 78
             record["portableTests"] = {
                 "status": "passed" if ok else "failed", "tests": numbers[0], "suites": numbers[1],
-                "expected": expected, "freshByModificationTime": fresh,
+                "expected": expected, "namedPassesMatch": exact, "freshByModificationTime": fresh,
                 "testLibrarySHA256": hashlib.sha256(library.read_bytes()).hexdigest()
             }
     record["stableInputs"] = digest(inputs) == before

@@ -33,7 +33,7 @@ Read `docs/FEATURES_AND_OPTIONS.md` as the **required first-release feature cont
 ## Skills and tools
 
 - Run `python3 -B scripts/bootstrap_skills.py --check-project` from the repository root.
-- The curated checkout includes five project skills in `.agents/skills/`. Use [the iOS routing guide](skills.md) to distinguish them from historical references.
+- The curated checkout includes eleven project skills in `.agents/skills/`. Use [the iOS routing guide](skills.md) to distinguish them from historical references.
 - Read the relevant skill and referenced topic material before code generation or review.
 - Check Swift 6 isolation and concurrency with the compiler. Use Apple documentation and verified SDK declarations for SwiftUI and glass availability.
 - Apply the project player and typography guidance to glass and motion work. Record native checks that still need an Apple host.

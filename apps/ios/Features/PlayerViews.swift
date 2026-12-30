@@ -366,17 +366,21 @@ private struct PlayerTimeline: View {
 
     var body: some View {
         let context = playbackContext
+        let timeline = PlayerScrubRange(duration: model.duration)
         let isCurrentScrub = isScrubbing && scrubContext != nil && scrubContext == context
+        let elapsed = timeline.timeLabel(isCurrentScrub ? scrubPosition : model.elapsed, clock: clock)
+        let total = timeline.timeLabel(timeline.duration, clock: clock)
         VStack(spacing: 6) {
             Slider(
                 value: Binding(
                     get: {
                         let isCurrentScrub = isScrubbing && scrubContext != nil
                             && scrubContext == context && context == playbackContext
-                        return isCurrentScrub ? scrubPosition : min(model.elapsed, max(model.duration, 1))
+                        return timeline.position(isCurrentScrub ? scrubPosition : model.elapsed)
                     },
-                    set: { position in
-                        guard isVisible, let context, context == playbackContext else { return }
+                    set: { value in
+                        guard isVisible, let context, context == playbackContext,
+                              timeline.duration == model.duration, let position = timeline.seekTarget(value) else { return }
                         if isScrubbing {
                             guard scrubContext == context else { return }
                             scrubPosition = position
@@ -386,34 +390,36 @@ private struct PlayerTimeline: View {
                         }
                     }
                 ),
-                in: 0...max(model.duration, 1),
+                in: timeline.bounds,
                 onEditingChanged: { editing in
                     guard isVisible, let context, context == playbackContext else { return }
                     if editing {
-                        guard !isScrubbing else { return }
+                        guard !isScrubbing, timeline.isAvailable, timeline.duration == model.duration else { return }
                         scrubContext = context
-                        scrubPosition = model.elapsed
+                        scrubPosition = timeline.position(model.elapsed)
                         isScrubbing = true
                     } else {
                         guard isScrubbing, scrubContext == context else { return }
-                        let position = scrubPosition
+                        // A refined duration can arrive during a drag. End the
+                        // gesture even if that update made seeking unavailable.
+                        let target = PlayerScrubRange(duration: model.duration).seekTarget(scrubPosition)
                         resetScrub()
-                        commitSeek(to: position, context: context)
+                        if let target { commitSeek(to: target, context: context) }
                     }
                 }
             )
             .id(context)
-            .disabled(model.duration <= 0)
+            .disabled(!timeline.isAvailable || context == nil)
             .accessibilityLabel("Playback position")
-            .accessibilityValue(Duration.seconds(isCurrentScrub ? scrubPosition : model.elapsed).formatted(.time(pattern: .minuteSecond)))
+            .accessibilityValue(timeline.isAvailable ? Text("\(elapsed) of \(total)") : Text("Duration unavailable"))
             HStack {
-                Text(Duration.seconds(isCurrentScrub ? scrubPosition : model.elapsed).formatted(.time(pattern: .minuteSecond)))
+                Text(elapsed)
                 Spacer()
                 if !dynamicTypeSize.isAccessibilitySize {
                     Text(model.playbackStatus)
                     Spacer()
                 }
-                Text(Duration.seconds(max(0, model.duration)).formatted(.time(pattern: .minuteSecond)))
+                Text(total)
             }
             .font(.caption.monospacedDigit())
             .foregroundStyle(.primary)
@@ -427,15 +433,22 @@ private struct PlayerTimeline: View {
             guard newContext == playbackContext, scrubContext != newContext else { return }
             resetScrub()
         }
+        .onChange(of: timeline.isAvailable) { _, available in
+            if !available { resetScrub() }
+        }
         .onDisappear {
             isVisible = false
             resetScrub()
         }
     }
 
+    private func clock(_ seconds: Double) -> String {
+        Duration.seconds(seconds).formatted(.time(pattern: .minuteSecond))
+    }
+
     private func resetScrub() {
         scrubContext = nil
-        scrubPosition = model.elapsed
+        scrubPosition = 0
         isScrubbing = false
     }
 }
@@ -1150,9 +1163,15 @@ private struct SleepTimerControl: View {
 private struct AudioDetailsView: View {
     let model: AppModel
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var inspectsNext = false
     @State private var inspection: UpcomingAudioInspection?
     @State private var unavailableID: UUID?
+
+    private func sampleRate(_ hertz: Double?) -> String? {
+        guard let hertz, hertz.isFinite, hertz > 0 else { return nil }
+        return "\((hertz / 1_000).formatted()) kHz"
+    }
 
     var body: some View {
         NavigationStack {
@@ -1161,7 +1180,7 @@ private struct AudioDetailsView: View {
                     Section {
                         LabeledContent("Codec", value: quality.codec?.uppercased() ?? "Unknown")
                         LabeledContent("Container", value: quality.container?.uppercased() ?? "Unknown")
-                        LabeledContent("Sample rate", value: quality.sampleRate.map { "\(($0 / 1_000).formatted()) kHz" } ?? "Unknown")
+                        LabeledContent("Sample rate", value: sampleRate(quality.sampleRate) ?? "Unknown")
                         LabeledContent("Bit depth", value: quality.bitDepth.map { "\($0) bit" } ?? "Unknown")
                         LabeledContent("Bitrate", value: quality.bitrateKbps.map { "\($0) kbps" } ?? "Unknown")
                     } header: {
@@ -1173,17 +1192,18 @@ private struct AudioDetailsView: View {
                             Text("Source · reported by Plex")
                         }
                     }
-                } else {
+                } else if model.playback.spatialSourceSummary == nil {
                     Section("Source") { Text("Source format details are unavailable.") }
                 }
                 Section("Delivery") { Text(model.deliveryDescription) }
                 Section("Decode and processing") {
                     Text(model.playback.processingDescription)
-                    if let status = model.playback.equalizerStatus, let rate = status.sampleRate {
-                        LabeledContent("Observed PCM rate", value: "\((rate / 1_000).formatted()) kHz")
+                    if let status = model.playback.equalizerStatus, let rate = sampleRate(status.sampleRate) {
+                        LabeledContent("Observed PCM rate", value: rate)
                         LabeledContent("PCM channels", value: status.channelCount.formatted())
                     }
                 }
+                spatialAudio
                 if let id = model.playback.upcomingInspectionID {
                     Section {
                         DisclosureGroup("Next track’s opening", isExpanded: $inspectsNext) {
@@ -1213,12 +1233,62 @@ private struct AudioDetailsView: View {
                 }
                 Section("Output") {
                     Text(model.playback.outputDescription)
+                    if let rendering = model.playback.spatialRenderingSummary {
+                        LabeledContent("Observed rendering", value: rendering)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("audio.spatial.rendering")
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Head tracking · Managed by the system").font(.subheadline.weight(.medium))
+                        Text(model.playback.spatialTrackingSummary)
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("audio.spatial.tracking")
                     Text("Source format does not establish Bluetooth, AirPlay or wired output quality.")
                         .font(.footnote).foregroundStyle(.primary)
                 }
             }
             .navigationTitle("Audio details")
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+        }
+    }
+
+    private var spatialAudio: some View {
+        let context = model.libraryPresentationID
+        let preference = model.playback.spatialAudioPreference
+        let picker = Picker("Preference", selection: Binding(
+            get: { model.playback.spatialAudioPreference },
+            set: { value in
+                guard context == model.libraryPresentationID, preference == model.playback.spatialAudioPreference,
+                      value != preference else { return }
+                model.playback.setSpatialAudioPreference(value)
+            }
+        )) {
+            ForEach(SpatialAudioPreference.allCases, id: \.self) { option in
+                Text(option.title).tag(option)
+            }
+        }
+        .accessibilityLabel("Spatial audio preference")
+        .accessibilityIdentifier("audio.spatial.preference")
+
+        return Section {
+            if let source = model.playback.spatialSourceSummary {
+                LabeledContent("Source format", value: source)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("audio.spatial.source")
+            }
+            if dynamicTypeSize >= .xxxLarge {
+                picker.pickerStyle(.inline)
+            } else {
+                picker.pickerStyle(.menu)
+            }
+        } header: {
+            Text("Spatial audio")
+        } footer: {
+            Text(preference.detail)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 

@@ -2031,6 +2031,9 @@ extension QueueLifetime {
     for confirmedEmpty in [true, false] {
       cases.append(("saved.read.overlap", { try await overlappingSavedRead($0, confirmedEmpty: confirmedEmpty) }))
     }
+    for change in MixRefresh.allCases {
+      cases.append(("mix.listing." + change.rawValue, { try await mixListing($0, change: change) }))
+    }
     for change in DirectSelection.allCases {
       cases.append(("saved.song." + change.rawValue, { try await savedSong($0, change) }))
     }
@@ -2104,6 +2107,9 @@ extension QueueLifetime {
     }
     for event in CarTrackEvent.allCases {
       cases.append(("car.track." + event.rawValue, { try await carTrack($0, event) }))
+    }
+    for event in CarSourceEvent.allCases {
+      cases.append(("car.source." + event.rawValue, { try await carSource($0, event) }))
     }
     for event in CarListEvent.allCases {
       cases.append(("car.list." + event.rawValue, { try await carPlaylist($0, event: event) }))

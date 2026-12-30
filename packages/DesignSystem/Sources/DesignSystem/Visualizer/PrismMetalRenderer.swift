@@ -81,6 +81,15 @@ struct PrismBoundedClock: Sendable {
     var colorPhase: Float { Self.packedUnit(colorTurns) }
 }
 
+extension PrismVisualizerStatus {
+    /// Preserve the motion request so Metal can retry without requesting audio.
+    mutating func drawableUnavailable() {
+        actualWidth = nil
+        actualHeight = nil
+        detail = "A Metal drawable is temporarily unavailable. Waiting to retry."
+    }
+}
+
 #if canImport(MetalKit)
 /// UI and delegate callbacks are MainActor-isolated by the installed MetalKit SDK.
 @MainActor
@@ -97,6 +106,7 @@ final class PrismMetalRenderer: NSObject, MTKViewDelegate {
     private let availableFrames = DispatchSemaphore(value: 2)
     private var configuration = 0
     private var needsVerification = true
+    private var waitingForDrawable = false
     private var needsStill = false
     private var lastTime: CFTimeInterval?
     private var clock = PrismBoundedClock()
@@ -145,6 +155,7 @@ final class PrismMetalRenderer: NSObject, MTKViewDelegate {
         if changedQuality || changedContent {
             configuration += 1
             needsVerification = true
+            waitingForDrawable = false
             if changedQuality {
                 currentStatus = PrismVisualizerStatus(quality: newInput.quality)
             } else {
@@ -191,7 +202,8 @@ final class PrismMetalRenderer: NSObject, MTKViewDelegate {
         if !running { lastTime = nil }
         currentStatus.isAnimating = running
         if currentStatus.failure == nil {
-            if let pauseReason = input.pauseReason { currentStatus.detail = pauseReason }
+            if waitingForDrawable, input.allowsStill, view.isOnscreen, available { currentStatus.drawableUnavailable() }
+            else if let pauseReason = input.pauseReason { currentStatus.detail = pauseReason }
             else if !view.isOnscreen { currentStatus.detail = "Paused while offscreen." }
             else if !available { currentStatus.detail = "Preparing Metal visualizer…" }
             else if currentStatus.actualWidth == nil { currentStatus.detail = "Waiting to verify the requested drawable resolution…" }
@@ -221,11 +233,18 @@ final class PrismMetalRenderer: NSObject, MTKViewDelegate {
         var committed = false
         defer { if !committed { availableFrames.signal() } }
         guard let drawable = view.currentDrawable else {
+            // Fence a pending completion from before the loss, even at the same
+            // quality. An active MTKView retries on its own next draw.
+            if !waitingForDrawable { configuration &+= 1 }
+            waitingForDrawable = true
             needsVerification = true
-            currentStatus.detail = "A Metal drawable is temporarily unavailable. Waiting to resume motion."
+            needsStill = true
+            lastTime = nil
+            currentStatus.drawableUnavailable()
             emitStatus()
             return
         }
+        waitingForDrawable = false
         let width = drawable.texture.width
         let height = drawable.texture.height
         guard width == input.quality.pixelWidth, height == input.quality.pixelHeight else {
@@ -243,7 +262,8 @@ final class PrismMetalRenderer: NSObject, MTKViewDelegate {
         let now = CACurrentMediaTime()
         if input.animates, let lastTime { clock.advance(delta: now - lastTime) }
         lastTime = input.animates ? now : nil
-        let reactive = input.animates && input.hasAudioLevels
+        let reactive = input.animates && currentStatus.actualWidth == width && currentStatus.actualHeight == height
+            && input.hasAudioLevels
         let rms = reactive ? Float(min(1, max(0, input.rms ?? 0))) : 0
         let peak = reactive ? Float(min(1, max(0, input.peak ?? 0))) : 0
         uniforms.motion = SIMD4(clock.angularPhase, rms, peak, reactive ? 1 : 0)

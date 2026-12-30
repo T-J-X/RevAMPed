@@ -7,6 +7,7 @@ struct EqualizerView: View {
     let model: AppModel
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
     @State private var showsProfiles = false
 
     var body: some View {
@@ -17,15 +18,26 @@ struct EqualizerView: View {
                     EqualizerPresetBar(profiles: model.playback.equalizerProfiles,
                                        openProfiles: { showsProfiles = true })
                     VStack(alignment: .leading, spacing: 24) {
-                        EqualizerResponseView(settings: model.playback.equalizerSettings,
-                                              sampleRate: model.playback.equalizerStatus?.sampleRate)
+                        if let reason = model.playback.systemAudioProcessingReason {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text(reason).font(.subheadline)
+                                Text("You can still edit your profile. Changes won’t affect this playback.")
+                                    .font(.footnote).foregroundStyle(.secondary)
+                            }
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityElement(children: .combine)
+                            .accessibilityIdentifier("equalizer.systemPlayback")
+                        } else {
+                            EqualizerResponseView(settings: model.playback.equalizerSettings,
+                                                  sampleRate: model.playback.equalizerStatus?.sampleRate)
+                        }
                         Divider()
                         EqualizerBandBank(model: model)
                         Divider()
                         EqualizerHeadroomView(model: model)
                     }
                     .padding(20)
-                    .background(.background.opacity(reduceTransparency ? 1 : 0.88), in: .rect(cornerRadius: 24))
+                    .background(.background.opacity(reduceTransparency || contrast == .increased ? 1 : 0.88), in: .rect(cornerRadius: 24))
                 }
                 .frame(maxWidth: 840)
                 .padding(16)
@@ -45,32 +57,63 @@ struct EqualizerView: View {
     }
 }
 
+/// A control belongs to the sound and render rate shown when SwiftUI created it.
+/// A draft edit keeps this identity, so a drag or VoiceOver adjustment can continue.
+private struct EqualizerEditContext: Hashable {
+    let profile: EqualizerProfileContext
+    let sampleRate: Double?
+
+    @MainActor
+    init(_ playback: PlaybackController) {
+        profile = EqualizerProfileContext(playback.equalizerProfiles)
+        sampleRate = playback.equalizerStatus?.sampleRate
+    }
+
+    @MainActor
+    func binding<Value: Sendable>(
+        in playback: PlaybackController,
+        get: @escaping @MainActor (EqualizerSettings) -> Value,
+        set: @escaping @MainActor (inout EqualizerSettings, Value) -> Void
+    ) -> Binding<Value> {
+        let displayed = get(playback.equalizerSettings)
+        return Binding(get: {
+            self == Self(playback) ? get(playback.equalizerSettings) : displayed
+        }, set: { value in
+            guard self == Self(playback) else { return }
+            // Merge into the latest draft to preserve adjustments to other bands.
+            var settings = playback.equalizerSettings
+            set(&settings, value)
+            guard settings != playback.equalizerSettings else { return }
+            playback.updateEqualizer(settings)
+        })
+    }
+}
+
 @MainActor
 private struct EqualizerStatusHeader: View {
     let model: AppModel
 
     var body: some View {
+        let context = EqualizerEditContext(model.playback)
         VStack(alignment: .leading, spacing: 12) {
-            Toggle(isOn: Binding(
-                get: { model.playback.equalizerSettings.enabled },
-                set: { enabled in
-                    var settings = model.playback.equalizerSettings
-                    settings.enabled = enabled
-                    model.playback.updateEqualizer(settings)
-                }
+            Toggle(isOn: context.binding(
+                in: model.playback, get: { $0.enabled }, set: { $0.enabled = $1 }
             )) {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("10-band equalizer").font(.title2.weight(.bold)).fontDesign(.rounded)
-                    Text(state).font(.subheadline).foregroundStyle(.secondary)
-                }
+                Text("10-band equalizer").font(.title2.weight(.bold)).fontDesign(.rounded)
             }
+            .id(context)
             .accessibilityLabel("Equalizer")
-            .accessibilityHint("Bypassing preserves your band and preamp settings")
+            .accessibilityHint(model.playback.systemAudioProcessingReason == nil
+                ? Text("Bypassing preserves your band and preamp settings")
+                : Text("Changes the profile. System playback bypasses the equalizer."))
             .accessibilityIdentifier("equalizer.enabled")
+            Text(state).font(.subheadline).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("equalizer.processingState")
             Label(model.playback.equalizerProfiles.output.displayName, systemImage: "speaker.wave.2")
                 .font(.subheadline).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            if let error = model.playback.equalizerError {
+            if model.playback.systemAudioProcessingReason == nil, let error = model.playback.equalizerError {
                 Label(error, systemImage: "exclamationmark.triangle")
                     .font(.subheadline).foregroundStyle(.primary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -79,6 +122,7 @@ private struct EqualizerStatusHeader: View {
     }
 
     private var state: LocalizedStringResource {
+        if model.playback.systemAudioProcessingReason != nil { return "System playback bypasses your EQ profile" }
         let status = model.playback.equalizerStatus
         if !model.playback.equalizerSettings.enabled {
             return status?.isProcessing == true ? "Bypassing equalizer…" : "Bypassed · your settings are kept"
@@ -148,9 +192,11 @@ private struct EqualizerPresetMenu: View {
     let profiles: EqualizerProfiles
 
     var body: some View {
+        let context = EqualizerProfileContext(profiles)
         Menu {
             ForEach(profiles.presets) { preset in
                 Button {
+                    guard context == EqualizerProfileContext(profiles) else { return }
                     profiles.selectPreset(id: preset.id)
                 } label: {
                     if preset.id == profiles.selectedPresetID {
@@ -162,10 +208,16 @@ private struct EqualizerPresetMenu: View {
             }
             if profiles.hasUnsavedChanges {
                 Divider()
-                Button("Revert unsaved changes", systemImage: "arrow.uturn.backward") { profiles.revertChanges() }
+                Button("Revert unsaved changes", systemImage: "arrow.uturn.backward") {
+                    guard context == EqualizerProfileContext(profiles) else { return }
+                    profiles.revertChanges()
+                }
             }
             if profiles.hasSessionOverride {
-                Button("Use saved output or default", systemImage: "speaker.wave.2") { profiles.clearSessionOverride() }
+                Button("Use saved output or default", systemImage: "speaker.wave.2") {
+                    guard context == EqualizerProfileContext(profiles) else { return }
+                    profiles.clearSessionOverride()
+                }
             }
         } label: {
             Label(profiles.selectedPresetName ?? "Custom settings", systemImage: "line.3.horizontal.decrease")
@@ -194,9 +246,44 @@ private struct EqualizerBandBank: View {
     let model: AppModel
     @Environment(\.dynamicTypeSize) private var dynamicType
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @SceneStorage("ios.equalizer.basic") private var usesBasicControls = false
     @State private var prefersSliders = false
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            if dynamicType.isAccessibilitySize {
+                LabeledContent("Controls") {
+                    modePicker.pickerStyle(.menu)
+                }
+            } else {
+                modePicker.pickerStyle(.segmented)
+            }
+            if usesBasicControls {
+                ForEach(EqualizerZone.allCases) { zone in
+                    EqualizerZoneRow(model: model, zone: zone)
+                }
+                Text("Each slider shows the average gain. Moving it shifts the active bands together and keeps their relative levels.")
+                    .font(.footnote).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                fullControls
+            }
+        }
+        .animation(reduceMotion ? nil : Prism.response(reduceMotion: false), value: usesBasicControls)
+    }
+
+    private var modePicker: some View {
+        Picker("Equalizer controls", selection: $usesBasicControls) {
+            Text("Basic").tag(true)
+            Text("Full").tag(false)
+        }
+        .frame(minHeight: 44)
+        .accessibilityIdentifier("equalizer.mode")
+        .accessibilityHint("Basic groups related bands. Full lets you adjust each band separately.")
+    }
+
+    private var fullControls: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(alignment: .firstTextBaseline) {
                 Text("Ten bands").font(.headline)
@@ -229,11 +316,109 @@ private struct EqualizerBandBank: View {
                 .font(.footnote).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             if let rate = model.playback.equalizerStatus?.sampleRate,
-               EqualizerBand.all.contains(where: { $0.frequency >= rate / 2 }) {
-                Text("Inactive bands are above this track’s render range.")
+               model.playback.equalizerSettings.activeBandIndices(sampleRate: rate).count < EqualizerBand.all.count {
+                Text("Some bands are unavailable at this sample rate. Their settings are saved.")
                     .font(.footnote).foregroundStyle(.secondary)
             }
         }
+    }
+}
+
+@MainActor
+private struct EqualizerZoneRow: View {
+    let model: AppModel
+    let zone: EqualizerZone
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    private var title: LocalizedStringResource {
+        switch zone {
+        case .bass: "Bass"
+        case .midrange: "Midrange"
+        case .treble: "Treble"
+        }
+    }
+
+    private var tint: Color {
+        if contrast == .increased { return Prism.actionTint }
+        switch zone {
+        case .bass: return Prism.azure
+        case .midrange: return Prism.actionTint
+        case .treble: return Prism.orchid
+        }
+    }
+
+    var body: some View {
+        let context = EqualizerEditContext(model.playback)
+        VStack(alignment: .leading, spacing: 6) {
+            if let control = model.playback.equalizerSettings.zoneControl(zone, sampleRate: context.sampleRate) {
+                let canAdjust = control.rangeDB.lowerBound < control.rangeDB.upperBound
+                let frequencies = frequencyLabel(control.activeFrequencies)
+                LabeledContent {
+                    Text("\(decibels(control.gainDB)) dB")
+                        .font(.headline.monospacedDigit())
+                } label: {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(title).font(.headline)
+                        frequencies.font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
+                    }
+                }
+                .accessibilityHidden(canAdjust)
+                if canAdjust {
+                    slider(control, context: context, frequencies: frequencies)
+                } else {
+                    Text("Bands are at both gain limits. Switch to Full to adjust them individually.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+            } else {
+                Text(title).font(.headline)
+                Text("No bands in this group are available at the current sample rate.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func slider(_ control: EqualizerZoneControl, context: EqualizerEditContext, frequencies: Text) -> some View {
+        let gain = context.binding(
+            in: model.playback,
+            get: { $0.zoneControl(zone, sampleRate: context.sampleRate)?.gainDB ?? control.gainDB },
+            set: { $0.setZoneGain($1, for: zone, sampleRate: context.sampleRate) }
+        )
+        let value = decibels(control.gainDB)
+        let lower = decibels(control.rangeDB.lowerBound)
+        let upper = decibels(control.rangeDB.upperBound)
+        let enabled = model.playback.equalizerSettings.enabled && model.playback.systemAudioProcessingReason == nil
+        // A preset's mean and range can fall between the Full editor's half-decibel steps.
+        return Slider(value: gain, in: control.rangeDB)
+            .id(context)
+            .frame(minHeight: 44)
+            .tint(tint)
+            .accessibilityLabel(Text("\(Text(title)) average gain, \(frequencies)"))
+            .accessibilityValue(enabled ? Text("\(value) decibels") : Text("\(value) decibels, bypassed"))
+            .accessibilityHint("Adjusts the group from \(lower) to \(upper) decibels.")
+            .accessibilityAdjustableAction { direction in
+                switch direction {
+                case .increment: gain.wrappedValue += 0.5
+                case .decrement: gain.wrappedValue -= 0.5
+                @unknown default: break
+                }
+            }
+            .accessibilityIdentifier("equalizer.zone.\(zone.rawValue)")
+    }
+
+    private func decibels(_ value: Double) -> String {
+        value.formatted(.number.precision(.fractionLength(1...2)))
+    }
+
+    private func frequencyLabel(_ frequencies: [Double]) -> Text {
+        guard let first = frequencies.first, let last = frequencies.last else { return Text("") }
+        if first == last {
+            return first >= 1_000 ? Text("\((first / 1_000).formatted()) kHz") : Text("\(first.formatted()) Hz")
+        }
+        if first >= 1_000 {
+            return Text("\((first / 1_000).formatted())–\((last / 1_000).formatted()) kHz")
+        }
+        return Text("\(first.formatted())–\(last.formatted()) Hz")
     }
 }
 
@@ -258,15 +443,16 @@ private struct EqualizerBandControl: View {
     let band: EqualizerBand
     let usesFader: Bool
 
-    private var gain: Double { model.playback.equalizerSettings.gains[band.id] }
-    private var isInactive: Bool {
-        model.playback.equalizerStatus?.sampleRate.map { band.frequency >= $0 / 2 } ?? false
-    }
-    private var gainBinding: Binding<Double> {
-        Binding(get: { model.playback.equalizerSettings.gains[band.id] }, set: updateGain)
-    }
-
     var body: some View {
+        let context = EqualizerEditContext(model.playback)
+        let gain = model.playback.equalizerSettings.gains[band.id]
+        let isInactive = context.sampleRate.map {
+            !model.playback.equalizerSettings.activeBandIndices(sampleRate: $0).contains(band.id)
+        } ?? false
+        let gainBinding = context.binding(in: model.playback, get: { $0.gains[band.id] }, set: { settings, value in
+            guard !isInactive, value.isFinite else { return }
+            settings.gains[band.id] = value
+        })
         if usesFader {
             VStack(spacing: 8) {
                 Text(band.compactLabel).font(.caption.weight(.semibold).monospacedDigit())
@@ -285,14 +471,15 @@ private struct EqualizerBandControl: View {
                 Text(isInactive ? "Inactive" : "dB")
                     .font(.caption2).foregroundStyle(.secondary)
                     .accessibilityHidden(true)
-                Button { updateGain(0) } label: {
+                Button { gainBinding.wrappedValue = 0 } label: {
                     Text("Reset").font(.caption)
                         .frame(minWidth: 44, minHeight: 44)
                         .contentShape(.rect)
                 }
-                    .disabled(gain == 0)
+                    .disabled(isInactive || gain == 0)
                     .accessibilityLabel("Reset \(band.label) gain")
             }
+            .id(context)
         } else {
             VStack(alignment: .leading, spacing: 5) {
                 HStack(alignment: .top) {
@@ -302,11 +489,11 @@ private struct EqualizerBandControl: View {
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
-                    Button { updateGain(0) } label: {
+                    Button { gainBinding.wrappedValue = 0 } label: {
                         Image(systemName: "arrow.counterclockwise").frame(width: 44, height: 44)
                             .contentShape(.rect)
                     }
-                    .disabled(gain == 0)
+                    .disabled(isInactive || gain == 0)
                     .accessibilityLabel("Reset \(band.label) gain")
                 }
                 Slider(value: gainBinding, in: -12...12, step: 0.5)
@@ -316,16 +503,11 @@ private struct EqualizerBandControl: View {
                     .accessibilityValue("\(gain, specifier: "%.1f") decibels")
                     .accessibilityIdentifier("equalizer.band.\(band.id)")
                 if isInactive {
-                    Text("Above this track’s render range").font(.caption).foregroundStyle(.secondary)
+                    Text("Unavailable at this sample rate.").font(.caption).foregroundStyle(.secondary)
                 }
             }
+            .id(context)
         }
-    }
-
-    private func updateGain(_ gain: Double) {
-        var settings = model.playback.equalizerSettings
-        settings.gains[band.id] = gain
-        model.playback.updateEqualizer(settings)
     }
 }
 
@@ -335,17 +517,14 @@ private struct EqualizerHeadroomView: View {
     @State private var attenuation: Double?
 
     var body: some View {
+        let context = EqualizerEditContext(model.playback)
         VStack(alignment: .leading, spacing: 16) {
             Text("Headroom").font(.headline)
             EqualizerPreampControl(model: model)
-            Toggle("Automatic headroom", isOn: Binding(
-                get: { model.playback.equalizerSettings.autoHeadroom },
-                set: { enabled in
-                    var settings = model.playback.equalizerSettings
-                    settings.autoHeadroom = enabled
-                    model.playback.updateEqualizer(settings)
-                }
+            Toggle("Automatic headroom", isOn: context.binding(
+                in: model.playback, get: { $0.autoHeadroom }, set: { $0.autoHeadroom = $1 }
             ))
+            .id(context)
             .accessibilityIdentifier("equalizer.autoHeadroom")
             if let attenuation {
                 LabeledContent("Calculated auto adjustment") {
@@ -378,18 +557,20 @@ private struct EqualizerPreampControl: View {
     let model: AppModel
 
     var body: some View {
+        let context = EqualizerEditContext(model.playback)
         VStack(alignment: .leading, spacing: 8) {
             LabeledContent("Preamp") {
                 Text("\(model.playback.equalizerSettings.preampDB, specifier: "%.1f") dB").monospacedDigit()
             }
-            Slider(value: Binding(
-                get: { model.playback.equalizerSettings.preampDB },
-                set: { gain in
-                    var settings = model.playback.equalizerSettings
+            Slider(value: context.binding(
+                in: model.playback,
+                get: { $0.preampDB },
+                set: { settings, gain in
+                    guard gain.isFinite else { return }
                     settings.preampDB = gain
-                    model.playback.updateEqualizer(settings)
                 }
             ), in: -24...0, step: 0.5)
+            .id(context)
             .frame(minHeight: 44)
             .accessibilityLabel("Preamp attenuation")
             .accessibilityValue("\(model.playback.equalizerSettings.preampDB, specifier: "%.1f") decibels")
@@ -407,18 +588,34 @@ private struct EqualizerPreampControl: View {
 private struct EqualizerResponseView: View {
     let settings: EqualizerSettings
     let sampleRate: Double?
+    @ScaledMetric(relativeTo: .caption2) private var responseHeight: CGFloat = 190
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var plot: EqualizerResponsePlot?
+    @State private var completed: ResponseInput?
 
     var body: some View {
+        let request = ResponseInput(settings: settings, sampleRate: sampleRate)
         VStack(alignment: .leading, spacing: 12) {
             Text("Filter response").font(.headline)
-            if sampleRate != nil, let plot {
-                EqualizerResponseCanvas(plot: plot)
-                    .frame(height: 190)
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel("Calculated equalizer filter response, including preamp and headroom")
-                    .accessibilityValue(plot.enabled ? "Equalizer enabled" : "Bypassed, zero decibel response")
-                Text("Calculated at \((plot.sampleRate / 1_000).formatted()) kHz, the playback render rate.")
+            if let sampleRate, sampleRate.isFinite, sampleRate > 0 {
+                Group {
+                    if completed == request, let plot {
+                        EqualizerResponseCanvas(plot: plot)
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel("Calculated equalizer filter response, including preamp and headroom")
+                            .accessibilityValue(plot.accessibilitySummary)
+                    } else {
+                        Text(completed == request ? "No response at this sample rate" : "Updating response…")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity)
+                    }
+                }
+                .frame(height: min(300, max(190, responseHeight)))
+                if typeSize.isAccessibilitySize, completed == request, let plot {
+                    plot.accessibilitySummary.font(.footnote).fixedSize(horizontal: false, vertical: true)
+                        .accessibilityHidden(true)
+                }
+                Text("Calculated at \((sampleRate / 1_000).formatted()) kHz, the playback render rate.")
                     .font(.footnote).foregroundStyle(.secondary)
             } else {
                 Label("Play a track to see its filter response", systemImage: "waveform.path")
@@ -428,8 +625,11 @@ private struct EqualizerResponseView: View {
                     .font(.footnote).foregroundStyle(.secondary)
             }
         }
-        .task(id: ResponseInput(settings: settings, sampleRate: sampleRate)) {
-            plot = sampleRate.flatMap { EqualizerResponsePlot(settings: settings, sampleRate: $0) }
+        .task(id: request) {
+            let updated = await request.calculateResponse()
+            guard !Task.isCancelled else { return }
+            plot = updated
+            completed = request
         }
     }
 }
@@ -440,35 +640,10 @@ private struct EqualizerResponseCanvas: View {
 
     var body: some View {
         Canvas { context, size in
-            let area = CGRect(x: 34, y: 12, width: max(1, size.width - 40), height: max(1, size.height - 44))
-            for level in [plot.upperDB, 0, plot.lowerDB] {
-                let y = area.minY + (plot.upperDB - level) / (plot.upperDB - plot.lowerDB) * area.height
-                var axis = Path()
-                axis.move(to: CGPoint(x: area.minX, y: y))
-                axis.addLine(to: CGPoint(x: area.maxX, y: y))
-                context.stroke(axis, with: .color(.secondary.opacity(contrast == .increased ? 0.65 : 0.25)), lineWidth: 1)
-                context.draw(Text("\(level, specifier: "%.0f")")
-                    .font(.caption2.monospacedDigit()).foregroundStyle(.secondary),
-                             at: CGPoint(x: area.minX - 8, y: y), anchor: .trailing)
-            }
-            for frequency in [100.0, 1_000, 10_000] where frequency < plot.upperFrequency {
-                let x = area.minX + log10(frequency / 20) / log10(plot.upperFrequency / 20) * area.width
-                var axis = Path()
-                axis.move(to: CGPoint(x: x, y: area.minY))
-                axis.addLine(to: CGPoint(x: x, y: area.maxY))
-                context.stroke(axis, with: .color(.secondary.opacity(contrast == .increased ? 0.5 : 0.15)), lineWidth: 1)
-                // Omit an intermediate label when it would collide with the endpoint label.
-                if x > area.minX + 38, x < area.maxX - 46 {
-                    let label = frequency >= 1_000 ? "\((frequency / 1_000).formatted())k" : frequency.formatted()
-                    context.draw(Text(label).font(.caption2.monospacedDigit()).foregroundStyle(.secondary),
-                                 at: CGPoint(x: x, y: area.maxY + 16))
-                }
-            }
-            context.draw(Text("20 Hz").font(.caption2.monospacedDigit()).foregroundStyle(.secondary),
-                         at: CGPoint(x: area.minX, y: area.maxY + 16), anchor: .leading)
-            context.draw(Text("\((plot.upperFrequency / 1_000).formatted(.number.precision(.fractionLength(0...2)))) kHz")
-                .font(.caption2.monospacedDigit()).foregroundStyle(.secondary),
-                         at: CGPoint(x: area.maxX, y: area.maxY + 16), anchor: .trailing)
+            guard let scale = EqualizerAxisLayout.Scale(lowerDB: plot.lowerDB, upperDB: plot.upperDB,
+                                                       upperFrequency: plot.upperFrequency),
+                  let area = scale.drawAxes(in: &context, size: size, increasedContrast: contrast == .increased)
+            else { return }
             var line = Path()
             for (index, point) in plot.points.enumerated() {
                 let position = CGPoint(x: area.minX + point.x * area.width, y: area.minY + point.y * area.height)
@@ -477,32 +652,36 @@ private struct EqualizerResponseCanvas: View {
             context.stroke(line, with: .color(contrast == .increased ? .primary : Prism.azure),
                            style: StrokeStyle(lineWidth: 3, lineCap: .round, lineJoin: .round))
         }
-        .overlay(alignment: .topLeading) {
-            Text("dB").font(.caption2).foregroundStyle(.secondary).offset(y: -8)
-        }
     }
 }
 
-private struct EqualizerResponsePlot {
+private struct EqualizerResponsePlot: Sendable {
     let points: [CGPoint]
     let lowerDB: Double
     let upperDB: Double
     let upperFrequency: Double
-    let sampleRate: Double
-    let enabled: Bool
+    let settings: EqualizerSettings
+    let minimumDB: Double
+    let maximumDB: Double
+
+    var accessibilitySummary: Text {
+        guard settings.enabled else { return Text("Bypassed, zero decibel response") }
+        return Text("Calculated response from \(minimumDB, specifier: "%.1f") to \(maximumDB, specifier: "%.1f") decibels between 20 and \(EqualizerAxisLayout.Scale.hertz(upperFrequency)) hertz.")
+    }
 
     init?(settings: EqualizerSettings, sampleRate: Double) {
         let response = settings.responseCurve(sampleRate: sampleRate)
         guard let first = response.first, let last = response.last,
               first.frequency > 0, last.frequency > first.frequency,
               response.allSatisfy({ $0.decibels.isFinite }) else { return nil }
-        let lower = min(-24, floor((response.map(\.decibels).min() ?? -24) / 12) * 12)
-        let upper = max(12, ceil((response.map(\.decibels).max() ?? 12) / 12) * 12)
+        minimumDB = response.map(\.decibels).min() ?? 0
+        maximumDB = response.map(\.decibels).max() ?? 0
+        let lower = min(-24, floor(minimumDB / 12) * 12)
+        let upper = max(12, ceil(maximumDB / 12) * 12)
         lowerDB = lower
         upperDB = upper
         upperFrequency = last.frequency
-        self.sampleRate = sampleRate
-        enabled = settings.enabled
+        self.settings = settings
         let width = log10(last.frequency / first.frequency)
         points = response.map {
             CGPoint(x: log10($0.frequency / first.frequency) / width,
@@ -511,7 +690,13 @@ private struct EqualizerResponsePlot {
     }
 }
 
-private struct ResponseInput: Equatable {
+private struct ResponseInput: Equatable, Sendable {
     let settings: EqualizerSettings
     let sampleRate: Double?
+
+    @concurrent
+    func calculateResponse() async -> EqualizerResponsePlot? {
+        guard !Task.isCancelled, let sampleRate else { return nil }
+        return EqualizerResponsePlot(settings: settings, sampleRate: sampleRate)
+    }
 }

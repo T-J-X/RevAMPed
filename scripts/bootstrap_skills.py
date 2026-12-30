@@ -31,6 +31,41 @@ PROJECT_SKILLS = {
     "revamped-native-typography",
 }
 
+# Current project guidance lives beside the original five. These reviewed
+# Markdown-only additions never change the historical lock or archive pins.
+CODEC_SKILLS = {
+    "revamped-codec-qualification": "cad32c7c25ee5d5e2aed4138265170028f2cfcffd31046f99b83e242afd8af5e",
+    "revamped-ffmpeg-transport": "b63767bacd982d409aa946eb444d502a3be9d2b5397464e2ec2cb709dbd6ae57",
+    "revamped-spatial-audio": "61c14ca92e382c3533ba2a9e3856a275c6345a6c0e6e8d7dba1ec9319f07ec29",
+}
+
+
+EXPERIENCE_SKILLS = {
+    "revamped-library-intelligence": "460f4f4cdea851c1581e34b55d48195c175a6bc428cba0d0e5e260727dea649a",
+    "revamped-playback-motion": "c9870d100f6bff1970d0521c8e6a05e4af79bc62bde7d0e6d5ad0884e29dad7d",
+    "revamped-prism-materials": "b1b9ea07c569990c31c5b1768fd70d3ffc38cb4c2b283afcfda788e2d182172d",
+}
+
+
+def current_skills() -> dict[str, str]:
+    if CODEC_SKILLS.keys() & EXPERIENCE_SKILLS.keys() or PROJECT_SKILLS & (CODEC_SKILLS.keys() | EXPERIENCE_SKILLS.keys()):
+        raise ValueError("Overlapping project skill names")
+    return CODEC_SKILLS | EXPERIENCE_SKILLS
+
+
+def check_current_skills() -> None:
+    if SKILLS.is_symlink() or SKILLS.parent.is_symlink():
+        raise ValueError("Expected a local skill root")
+    for name, digest in current_skills().items():
+        directory = SKILLS / name
+        file = directory / "SKILL.md"
+        if (directory.is_symlink() or not directory.is_dir() or list(directory.iterdir()) != [file]
+                or file.is_symlink() or not file.is_file() or file.stat().st_nlink != 1
+                or file.stat().st_size > 8192 or file.stat().st_mode & 0o111
+                or hashlib.sha256(file.read_bytes()).hexdigest() != digest
+                or check_header(file.read_text(), name, file)):
+            raise ValueError(f"Expected a reviewed Markdown-only skill: {name}")
+
 
 def ignored(path: Path) -> bool:
     return any(part in IGNORED for part in path.parts) or path.suffix == ".pyc"
@@ -151,7 +186,8 @@ def archive_evidence(path: Path) -> tuple[dict, dict[Path, bytes], set[Path]]:
         authored = {e["directory"] for e in entries if e["source_type"] == "project-authored"}
         if authored != PROJECT_SKILLS:
             raise ValueError("Authored skill set mismatch")
-        registered = {e["directory"] for e in entries}
+        check_current_skills()
+        registered = {e["directory"] for e in entries} | current_skills().keys()
         if any(p.is_symlink() or p.name not in registered for p in SKILLS.iterdir()):
             raise ValueError("Unexpected local skill or link")
         for entry in entries:
@@ -189,7 +225,8 @@ def archive_evidence(path: Path) -> tuple[dict, dict[Path, bytes], set[Path]]:
                 lockSHA256=hashlib.sha256(lock).hexdigest(), lockedTrees=len(entries),
                 lockedFiles=len(members) - 1, localTrees=len(entries) - archived_trees,
                 archivedOnlyTrees=archived_trees, archivedOnlyFiles=len(absent),
-                projectTrees=len(authored), frontmatter=len(entries)), absent, handoffs
+                projectTrees=len(authored), frontmatter=len(entries), codecTrees=len(CODEC_SKILLS),
+                experienceTrees=len(EXPERIENCE_SKILLS)), absent, handoffs
 
 
 def download_pinned(entry: dict, destination: Path) -> None:
@@ -285,7 +322,7 @@ def main() -> int:
     action = parser.add_mutually_exclusive_group()
     action.add_argument("--check", action="store_true", help="Offline integrity check only; make no changes")
     action.add_argument("--check-project", action="store_true",
-                        help="Check the five project-authored skill trees offline without restoring mirrors")
+                        help="Check the original and current project skills offline without restoring mirrors")
     action.add_argument("--refresh-lock", action="store_true", help="Explicitly update only authored skill hashes")
     parser.add_argument("--archive", type=Path, help="Check missing vendor trees in a pinned recovery ZIP with --check")
     args = parser.parse_args()
@@ -300,6 +337,7 @@ def main() -> int:
         print(json.dumps(facts, sort_keys=True))
         return 0
     try:
+        check_current_skills()
         manifest = load_lock()
         entries = manifest["skills"]
         if args.check_project:
@@ -315,7 +353,7 @@ def main() -> int:
                 if not (SKILLS / entry["directory"]).exists():
                     restore(entry)
         problems = [problem for entry in entries for problem in inspect_skill(entry)]
-        registered = {entry["directory"] for entry in manifest["skills"]}
+        registered = {entry["directory"] for entry in manifest["skills"]} | current_skills().keys()
         if SKILLS.exists():
             problems.extend(f"Unregistered skill: {path.name} (review provenance before locking it)"
                             for path in SKILLS.iterdir()
@@ -325,7 +363,8 @@ def main() -> int:
             print("Existing/edited skill trees were not overwritten.", file=sys.stderr)
             return 1
         if args.check_project:
-            print(f"OK: {len(entries)} project-authored skill trees match the lock (offline verification).")
+            print(f"OK: {len(entries)} original project skills, {len(CODEC_SKILLS)} codec skills "
+                  f"and {len(EXPERIENCE_SKILLS)} experience skills verified offline.")
         else:
             print(f"OK: {len(manifest['skills'])} skill trees match the lock (offline verification).")
         return 0

@@ -1,3 +1,4 @@
+import DesignSystem
 import PlaybackKit
 import RevAMPedDomain
 import SwiftUI
@@ -714,57 +715,62 @@ struct MacPlaybackTimeline: View {
     var usesVividBackdrop = false
     @State private var scrub = MacPlaybackScrub()
 
-    private var duration: Double {
-        let duration = model.transport.duration
-        return duration.isFinite ? max(duration, 0) : 0
-    }
-    private var position: Double {
-        scrub.display(occurrence: model.transport.currentEntryID, live: model.transport.position, duration: duration)
-    }
-    private var canSeek: Bool { !model.isDemo && model.transport.canSeek && duration > 0 }
-    private var spokenTime: Text {
-        duration > 0 ? Text("\(MacTime.string(position)) of \(MacTime.string(duration))") : Text("Duration unavailable")
+    private var timeline: PlayerScrubRange { .init(duration: model.transport.duration) }
+    private var canSeek: Bool { !model.isDemo && model.transport.canSeek && timeline.isAvailable }
+
+    private func position(in timeline: PlayerScrubRange) -> Double {
+        scrub.display(current: model.transport.scrubContext, live: model.transport.position, duration: timeline.duration)
     }
 
     var body: some View {
+        let timeline = self.timeline
+        let context = model.transport.scrubContext
+        let elapsed = timeline.timeLabel(position(in: timeline), clock: MacTime.string)
+        let total = timeline.timeLabel(timeline.duration, clock: MacTime.string)
+        let spokenTime = timeline.isAvailable ? Text("\(elapsed) of \(total)") : Text("Duration unavailable")
         MacMeasuredPlayerLayout(kind: .timeline) {
-            Text(MacTime.string(position))
+            Text(elapsed)
                 .fixedSize()
                 .accessibilityHidden(true)
 
             Slider(
-                value: Binding(get: { position }, set: updatePosition),
-                in: 0...max(duration, 1),
-                onEditingChanged: editingChanged
+                value: Binding(
+                    get: { position(in: timeline) },
+                    set: { value in
+                        guard canSeek, timeline == self.timeline, let target = timeline.seekTarget(value) else { return }
+                        if let position = scrub.update(target, from: context, current: model.transport.scrubContext,
+                                                       duration: timeline.duration) {
+                            model.seek(to: position)
+                        }
+                    }
+                ),
+                in: timeline.bounds,
+                onEditingChanged: { editing in editingChanged(editing, from: context) }
             )
+            .id(context)
             .controlSize(.small)
             .disabled(!canSeek)
             .accessibilityLabel("Playback position")
             .accessibilityIdentifier("player-position")
             .accessibilityValue(spokenTime)
 
-            Text(duration > 0 ? MacTime.string(duration) : "–:––")
+            Text(total)
                 .fixedSize()
                 .accessibilityHidden(true)
         }
         .font(.callout.monospacedDigit())
         .foregroundStyle(usesVividBackdrop ? Color.primary : Color.secondary)
-        .onChange(of: model.transport.currentEntryID) { scrub.cancelDrag() }
-        .onChange(of: canSeek) { if !canSeek { scrub.cancelDrag() } }
+        .onChange(of: canSeek) {
+            if !canSeek, context == model.transport.scrubContext { scrub.cancelDrag() }
+        }
         .onDisappear { scrub = .init() }
     }
 
-    private func updatePosition(_ value: Double) {
-        guard canSeek else { scrub.cancelDrag(); return }
-        if let target = scrub.update(value, occurrence: model.transport.currentEntryID, duration: duration) {
-            model.seek(to: target)
-        }
-    }
-
-    private func editingChanged(_ editing: Bool) {
+    private func editingChanged(_ editing: Bool, from context: MacPlaybackScrub.Context?) {
         if editing {
-            scrub.begin(occurrence: canSeek ? model.transport.currentEntryID : nil, position: model.transport.position)
-        } else if let target = scrub.end(occurrence: model.transport.currentEntryID, duration: duration), canSeek {
+            guard canSeek else { return }
+            scrub.begin(from: context, current: model.transport.scrubContext, position: timeline.position(model.transport.position))
+        } else if let target = scrub.end(from: context, current: model.transport.scrubContext, duration: timeline.duration), canSeek {
             model.seek(to: target)
         }
     }
@@ -832,6 +838,7 @@ private struct MacAudioDetailsButton: View {
         .popover(isPresented: $isPresented) {
             MacAudioDetails(model: model)
         }
+        .onChange(of: model.libraryPresentationID) { isPresented = false }
     }
 }
 
@@ -840,10 +847,16 @@ private struct MacAudioDetails: View {
     let model: MacAppModel
     private var transport: MacTransportModel { model.transport }
 
+    private var popoverHeight: CGFloat {
+        guard model.canUseSelectedLibrary || model.isDemo, transport.currentTrack != nil else { return 210 }
+        if model.isDemo { return 320 }
+        return model.preparedOpeningKey == nil ? 488 : 536
+    }
+
     var body: some View {
         ScrollView { details }
             .scrollBounceBehavior(.basedOnSize)
-            .frame(width: 336, height: model.preparedOpeningKey == nil ? 288 : 374)
+            .frame(width: 376, height: popoverHeight)
             .accessibilityIdentifier("audio-details-popover")
     }
 
@@ -851,6 +864,7 @@ private struct MacAudioDetails: View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Audio Details")
                 .font(.headline)
+                .accessibilityAddTraits(.isHeader)
 
             if model.canUseSelectedLibrary || model.isDemo, let track = transport.currentTrack {
                 Text(track.title)
@@ -888,6 +902,10 @@ private struct MacAudioDetails: View {
                 Text("Choose a track to inspect its source metadata.")
                     .foregroundStyle(.secondary)
             }
+            if !model.isDemo {
+                Divider()
+                MacSpatialAudioControls(model: model)
+            }
         }
         .padding(20)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -902,6 +920,62 @@ private struct MacAudioDetails: View {
             facts.append("\((rate / 1_000).formatted(.number.precision(.fractionLength(0...2)))) kHz")
         }
         return facts.isEmpty ? "Unknown" : facts.joined(separator: " · ")
+    }
+}
+
+/// A playback preference describes what the system may do. The selected
+/// source and any observed rendering mode come from separate player facts.
+@MainActor
+private struct MacSpatialAudioControls: View {
+    let model: MacAppModel
+    private var transport: MacTransportModel { model.transport }
+
+    var body: some View {
+        let presentation = model.libraryPresentationID
+        let preference = transport.spatialAudioPreference
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 12) {
+                Text("Spatial Audio")
+                    .font(.headline)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 0)
+                Picker("Spatial Audio preference", selection: Binding(get: { transport.spatialAudioPreference }, set: { value in
+                    guard presentation == model.libraryPresentationID, !model.isDemo,
+                          transport.spatialAudioPreference == preference, value != preference else { return }
+                    transport.setSpatialAudioPreference(value)
+                })) {
+                    ForEach(SpatialAudioPreference.allCases, id: \.self) { option in
+                        Text(option.title).tag(option)
+                    }
+                }
+                .pickerStyle(.menu)
+                .labelsHidden()
+                .help(preference.detail)
+                .accessibilityLabel("Spatial Audio preference")
+                .accessibilityIdentifier("audio.spatial.preference")
+            }
+            Text(preference.detail)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if model.canUseSelectedLibrary, transport.currentTrack != nil {
+                LabeledContent("Source format", value: transport.spatialSourceSummary ?? String(localized: "Not identified"))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("audio.spatial.source")
+                LabeledContent("Observed rendering", value: transport.spatialRenderingSummary ?? String(localized: "Not reported"))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("audio.spatial.rendering")
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Head tracking · Managed by the system").fontWeight(.medium)
+                    Text(transport.spatialTrackingSummary)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("audio.spatial.tracking")
+            }
+        }
+        .font(.callout)
     }
 }
 

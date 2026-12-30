@@ -140,6 +140,56 @@ struct DailyListeningTests {
         #expect(none.picks.isEmpty)
     }
 
+    @Test func plexScopeAndPlaylistOwnerUseExactProviderBytes() async {
+        let selected = PlexLibraryScope(account: "K", server: "K", library: "K")
+        let alias = "\u{212A}" // Kelvin sign compares equal to K in Swift.
+        #expect(alias == "K")
+        func study(_ source: PlexLibraryScope, owner: String = "K", host: String = "K") -> DailyLibrary {
+            func scoped(_ key: String) -> MediaID {
+                id(key, account: source.account, server: source.server, library: source.library)
+            }
+            let songs = [0, 1].map { index in
+                var song = track(index, scoped("song-\(index)"))
+                song.albumID = scoped("album")
+                song.artistID = scoped("artist")
+                return song
+            }
+            // An authored Plex playlist may span music sections on the same server.
+            let playlist = MusicPlaylist(id: id("list", account: owner, server: host, library: "playlists"),
+                title: "Study", entries: [.init(id: "1", track: songs[0])])
+            return DailyLibrary(scope: .plex(selected), tracks: songs, records: [], retained: songs,
+                playlists: [playlist], devicePlaylists: [], queue: [], current: nil, downloadsOnly: true, day: day)
+        }
+        let valid = await study(selected).prepare(favourites: [])
+        #expect(valid.hasDownloads && valid.basis == .playlists && valid.picks.count == 1)
+        for source in [PlexLibraryScope(account: alias, server: "K", library: "K"),
+                       PlexLibraryScope(account: "K", server: alias, library: "K"),
+                       PlexLibraryScope(account: "K", server: "K", library: alias)] {
+            let foreign = await study(source).prepare(favourites: [])
+            #expect(!foreign.hasDownloads && foreign.picks.isEmpty)
+        }
+        for foreign in [study(selected, owner: alias), study(selected, host: alias)] {
+            let ignored = await foreign.prepare(favourites: [])
+            #expect(ignored.hasDownloads && ignored.picks.isEmpty)
+        }
+    }
+
+    @Test func equivalentTextCannotTransferAFavouriteOrListeningHistory() async {
+        let song = track(0, id("K"))
+        let alias = id("\u{212A}")
+        #expect(song.id == alias && !song.id.hasSameSource(as: alias))
+        var study = request([song, track(1)])
+        let fact = DiscoveryListening(qualifyingPlays: 3)
+        study.history = [alias: fact]
+        let foreign = await study.prepare(favourites: [alias])
+        #expect(foreign.picks.isEmpty && foreign.basis == nil)
+        let favourite = await study.prepare(favourites: [song.id])
+        #expect(favourite.basis == .favourites)
+        study.history = [song.id: fact]
+        let history = await study.prepare(favourites: [alias])
+        #expect(history.basis == .history)
+    }
+
     @Test func authoredMembershipCountsOnceAndNeverUsesSmartMembership() async {
         let tracks = [track(0), track(1)]
         var playlist = MusicPlaylist(id: id("playlist"), title: "Study",
@@ -164,6 +214,44 @@ struct DailyListeningTests {
         #expect(stale.picks.isEmpty && stale.basis == nil)
         library.currentEdition = songs[0]
         #expect(await library.prepare(favourites: []).picks.map(\.id) == [songs[1].id])
+    }
+
+    @Test func dailyRequestRetiresAChangedAlbumAndItsIdenticalReturn() async {
+        var anchor = track(0), related = track(1)
+        anchor.artistID = nil
+        related.artistID = nil
+        anchor.genres = []
+        related.genres = []
+        anchor.albumID = id("Caf\u{e9}")
+        related.albumID = anchor.albumID
+        var changed = related
+        changed.albumID = id("Cafe\u{301}")
+        #expect(related == changed)
+
+        let entry = QueueEntry(track: anchor)
+        func snapshot(_ item: Track, revision: UUID) -> DailyLibrary {
+            var result = request([anchor, item], current: anchor.id, queued: [entry])
+            result.catalogRevision = revision
+            return result
+        }
+        let revision = UUID()
+        let original = snapshot(related, revision: revision)
+        let refreshed = snapshot(changed, revision: UUID())
+        let restored = snapshot(related, revision: UUID())
+        #expect(original == snapshot(related, revision: revision))
+        #expect(original != refreshed && original != restored)
+        let before = await original.prepare(favourites: [])
+        #expect(before.picks.map(\.track) == [related] && before.picks.first?.reason == .album)
+        #expect(await refreshed.prepare(favourites: []).picks.isEmpty)
+        #expect(await restored.prepare(favourites: []).picks == before.picks)
+    }
+
+    @Test func songMixMenuRequiresItsOriginalVisitAndPublication() {
+        let visit = UUID(), publication = UUID()
+        let menu = SongMixRequest(track: track(0), contextID: visit, catalogRevision: publication, retainedOnly: false)
+        #expect(menu.matchesPublication(contextID: visit, catalogRevision: publication))
+        #expect(!menu.matchesPublication(contextID: visit, catalogRevision: UUID()))
+        #expect(!menu.matchesPublication(contextID: UUID(), catalogRevision: publication))
     }
 
     @Test func measuredCopyCanStartAMixWhenTheServerOmittedSizeButCannotHideAConflict() async throws {

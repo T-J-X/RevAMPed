@@ -49,11 +49,12 @@ struct MacPlayerVisualizerStage: View {
         isPresented && isVisible && drawableIsVisible && suspensionReason == nil && status.failure == nil
     }
 
-    private var requestsMotion: Bool {
-        canRender && !reduceMotion && model.transport.isActivelyPlaying
+    private func activity(for report: PrismVisualizerStatus) -> PrismVisualizerActivity {
+        .init(quality: quality, status: report, canRender: canRender,
+              isActivelyPlaying: model.transport.isActivelyPlaying, reduceMotion: reduceMotion)
     }
 
-    private var shouldSample: Bool { requestsMotion && status.isAnimating }
+    private var shouldSample: Bool { activity(for: status).requestsLevels }
 
     private var drawingSuspensionReason: String? {
         suspensionReason ?? (drawableIsVisible ? nil : "Paused while the visualizer is offscreen.")
@@ -94,7 +95,7 @@ struct MacPlayerVisualizerStage: View {
                 if canRender {
                     MacPlayerVisualizerSurface(visualization: model.transport.visualization,
                         palette: palette, quality: quality, style: model.visualizerPreferences.style,
-                        colors: overrideColors, isActive: requestsMotion, isSampling: shouldSample,
+                        colors: overrideColors, isActive: activity(for: status).requestsMotion, isSampling: shouldSample,
                         status: rendererStatusBinding)
                         .id(generation)
                 } else {
@@ -115,7 +116,7 @@ struct MacPlayerVisualizerStage: View {
             .overlay {
                 RoundedRectangle(cornerRadius: 20).strokeBorder(.primary.opacity(0.12), lineWidth: 1)
             }
-            .onScrollVisibilityChange(threshold: 0.1) { visible in
+            .onScrollVisibilityChange(threshold: PrismVisualizerActivity.minimumVisibleFraction) { visible in
                 guard drawableVisibilityGeneration == visibilityGeneration,
                       model.visualizerPreferences.contextID == context else { return }
                 let wasVisible = drawableIsVisible
@@ -289,7 +290,7 @@ struct MacPlayerVisualizerStage: View {
                   model.visualizerPreferences.style == style,
                   overrideColors == colors, palette == artwork else { return }
             status = value
-            model.setVisualizationEnabled(requestsMotion && value.isAnimating, requester: requesterID)
+            model.setVisualizationEnabled(activity(for: value).requestsLevels, requester: requesterID)
         })
     }
 
@@ -339,8 +340,8 @@ private struct MacPlayerVisualizerSurface: View {
     @Binding var status: PrismVisualizerStatus
 
     var body: some View {
-        let levels = visualization.snapshot
-        let available = isSampling && levels.isAvailable && levels.rms.isFinite && levels.peak.isFinite
+        let levels = isSampling ? visualization.snapshot : .unavailable
+        let available = levels.isAvailable && levels.rms.isFinite && levels.peak.isFinite
         PrismVisualizerView(palette: palette, rms: available ? levels.rms : nil,
                             peak: available ? levels.peak : nil, quality: quality,
                             style: style, colors: colors, isActive: isActive, status: $status)
@@ -352,8 +353,8 @@ private struct MacPlayerVisualizerSignal: View {
     let sampling: Bool
 
     var body: some View {
-        let levels = visualization.snapshot
-        Text(sampling && levels.isAvailable && levels.rms.isFinite && levels.peak.isFinite
+        let levels = sampling ? visualization.snapshot : .unavailable
+        Text(levels.isAvailable && levels.rms.isFinite && levels.peak.isFinite
              ? "Measured post-EQ response · abstract visualization."
              : "Ambient colours · no measured audio response.")
             .font(.caption)

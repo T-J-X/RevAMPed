@@ -43,6 +43,40 @@ struct LibraryStoreTests {
         }
     }
 
+    @Test func byteDistinctOwnerCannotReplaceQueueCatalogOrPlaylistRows() async throws {
+        let root = try directory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let owner = "Caf\u{e9}", other = "Cafe\u{301}"
+        let store = try LibraryStore(root: root)
+        let song = track(account: owner)
+        let foreign = track(account: other, key: "other")
+        let queue = QueueSnapshot(entries: [QueueEntry(track: song)])
+        let index = MusicPlaylist(id: .init(account: owner, server: "server", library: "music", key: "list"),
+                                  title: "Index", entries: [.init(id: "row", track: song)], totalCount: 1)
+        try await store.saveCatalog([song], account: owner, server: "server", library: "music")
+        try await store.saveQueue(queue, account: owner)
+        try await store.saveRemotePlaylists([index], account: owner, server: "server", library: "music")
+        await #expect(throws: LibraryStoreError.invalidScope) {
+            try await store.saveCatalog([foreign], account: owner, server: "server", library: "music")
+        }
+        await #expect(throws: LibraryStoreError.invalidScope) {
+            try await store.saveQueue(.init(entries: [QueueEntry(track: foreign)]), account: owner)
+        }
+        await #expect(throws: LibraryStoreError.invalidScope) {
+            try await store.saveRemotePlaylists([index], account: other, server: "server", library: "music")
+        }
+        let mixed = MusicPlaylist(id: index.id, title: "Mixed",
+                                  entries: [.init(id: "row", track: foreign)], totalCount: 1)
+        await #expect(throws: LibraryStoreError.invalidScope) {
+            try await store.saveRemotePlaylists([mixed], account: owner, server: "server", library: "music")
+        }
+        let reopened = try LibraryStore(root: root)
+        #expect(await reopened.queue(account: owner) == queue)
+        #expect(await reopened.catalog(account: owner, server: "server", library: "music") == [song])
+        #expect(await reopened.remotePlaylists(account: owner, server: "server", library: "music") == [index])
+        #expect(await reopened.remotePlaylists(account: other, server: "server", library: "music").isEmpty)
+    }
+
     @Test func verifiedOriginalRetainsSharedMembershipAndPlaybackLease() async throws {
         let root = try directory(); defer { try? FileManager.default.removeItem(at: root) }
         let source = try wave(at: root); let song = track(size: Int64(try Data(contentsOf: source).count))

@@ -28,7 +28,8 @@ class Guidance(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.multiple(skills, ROOT=self.root, SKILLS=self.root / PREFIX,
-                                        LOCK=self.root / LOCK, PROJECT_SKILLS={"project"}))
+                                        LOCK=self.root / LOCK, PROJECT_SKILLS={"project"}, CODEC_SKILLS={},
+                                        EXPERIENCE_SKILLS={}))
         self.enterContext(patch.multiple(pack, ROOT=self.root, REQUIRED_DOCS=("AGENTS.md", "TASKS.md")))
         self.archive = self.root / "sample.zip"
         self.tasks = self.root / "TASKS.md"
@@ -78,6 +79,74 @@ class Guidance(unittest.TestCase):
     def reject(self):
         with self.assertRaises(ValueError):
             pack.archive_pack(self.archive)
+
+    def codec_file(self):
+        body = b"---\nname: codec\ndescription: Synthetic transport checks\n---\n"
+        skills.CODEC_SKILLS["codec"] = sha256(body).hexdigest()
+        folder = self.root / PREFIX / "codec"
+        folder.mkdir()
+        path = folder / "SKILL.md"
+        path.write_bytes(body)
+        return path
+
+    def test_experience_guides_stay_outside_the_historical_lock(self):
+        before = skills.LOCK.read_bytes()
+        path = self.root / PREFIX / "experience" / "SKILL.md"
+        path.parent.mkdir()
+        body = b"---\nname: experience\ndescription: Synthetic interface checks\n---\n"
+        path.write_bytes(body)
+        skills.EXPERIENCE_SKILLS["experience"] = sha256(body).hexdigest()
+        codec = self.codec_file()
+        facts = pack.archive_pack(self.archive)
+        self.assertEqual((facts["experienceTrees"], facts["codecTrees"], facts["projectTrees"]), (1, 1, 1))
+        self.assertEqual(skills.LOCK.read_bytes(), before)
+        path.write_bytes(codec.read_bytes())
+        self.reject()
+        path.write_bytes(body)
+        path.chmod(0o700)
+        self.reject()
+        path.unlink()
+        self.reject()
+
+    def test_project_skill_families_cannot_shadow_one_another(self):
+        self.codec_file()
+        for key in ("project", "codec"):
+            with self.subTest(key=key):
+                skills.EXPERIENCE_SKILLS[key] = skills.CODEC_SKILLS["codec"]
+                with self.assertRaisesRegex(ValueError, "Overlapping"):
+                    skills.current_skills()
+                skills.EXPERIENCE_SKILLS.clear()
+
+    def test_codec_files_remain_separate_from_the_historical_lock(self):
+        before = skills.LOCK.read_bytes()
+        path = self.codec_file()
+        facts = pack.archive_pack(self.archive)
+        self.assertEqual(facts["codecTrees"], 1)
+        self.assertEqual(facts["projectTrees"], 1)
+        self.assertEqual(skills.LOCK.read_bytes(), before)
+        path.write_bytes(path.read_bytes() + b"extra")
+        self.reject()
+        path.unlink()
+        self.reject()
+
+    def test_codec_skills_are_text_only_and_cannot_be_redirected(self):
+        path = self.codec_file()
+        extra = path.with_name(".hidden")
+        extra.mkdir()
+        self.reject()
+        extra.rmdir()
+        extra.write_bytes(path.read_bytes())
+        self.reject()
+        backup = self.root / "original"
+        extra.rename(backup)
+        path.chmod(0o700)
+        self.reject()
+        path.unlink()
+        path.hardlink_to(backup)
+        self.reject()
+        path.unlink()
+        path.symlink_to(backup)
+        self.reject()
 
     def test_read_only(self):
         before = set(self.root.rglob("*"))

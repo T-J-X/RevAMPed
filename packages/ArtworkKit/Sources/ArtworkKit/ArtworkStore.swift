@@ -149,7 +149,7 @@ public actor ArtworkStore {
             return palette(entry.palette, for: source)
         }
         guard let data = await provider(),
-              isCurrent(key, generation: generation, localGeneration: localGeneration) else { return nil }
+              isCurrent(key, generation: generation, localGeneration: localGeneration, allowFirstValidation: true) else { return nil }
         let waiter = UUID()
         let flight: PaletteFlight
         if var existing = paletteFlights[key] {
@@ -167,7 +167,7 @@ public actor ArtworkStore {
         } onCancel: {
             Task { await self.cancelPalette(waiter: waiter, key: key, flightID: flight.id) }
         }
-        guard isCurrent(key, generation: generation, localGeneration: localGeneration),
+        guard isCurrent(key, generation: generation, localGeneration: localGeneration, allowFirstValidation: true),
               paletteFlights[key]?.id == flight.id || palettes[key]?.flightID == flight.id else { return nil }
         if paletteFlights[key]?.id == flight.id {
             paletteFlights.removeValue(forKey: key)
@@ -326,7 +326,9 @@ public actor ArtworkStore {
         if flights[key]?.id == flight.id {
             flights.removeValue(forKey: key)
             if let data = validData {
-                invalidatePalettes(for: key)
+                // Device variants share a verified original digest. prepareLocal retires
+                // replaced revisions. A Plex path can change contents at the same URL.
+                if key.localRevision == nil { invalidatePalettes(for: key) }
                 remember(data, for: key)
                 persist(data, for: key)
             }
@@ -515,9 +517,15 @@ public actor ArtworkStore {
         key.localOwner.flatMap { localRequests[$0]?.generation }
     }
 
-    private func isCurrent(_ key: ArtworkIdentity, generation: UInt64, localGeneration: UUID?) -> Bool {
+    private func isCurrent(_ key: ArtworkIdentity, generation: UInt64, localGeneration: UUID?,
+                           allowFirstValidation: Bool = false) -> Bool {
         guard !Task.isCancelled, generations[key.accountDirectory, default: 0] == generation else { return false }
         guard let owner = key.localOwner else { return true }
+        // A cold palette can start from disk before a larger cover verifies the
+        // original for the first time. A replacement still retires the flight ID.
+        if allowFirstValidation, localGeneration == nil, let accepted = localRequests[owner] {
+            return accepted.revision == key.localRevision
+        }
         return self.localGeneration(for: key) == localGeneration &&
             (localRevisions[owner] == nil || localRevisions[owner] == key.localRevision)
     }

@@ -20,22 +20,53 @@ struct MacTrackArtwork: View {
     @Environment(\.macPlaybackPolicy) private var playbackPolicy
     @State private var loadedArtwork: LoadedArtwork?
 
-    private struct RequestIdentity: Hashable {
+    // The same cover may be requested at several pixel sizes during a resize.
+    // Keep the displayed bitmap only while its source and access still match.
+    struct ArtworkSource: Equatable {
+        struct Resource: Equatable {
+            let id: MediaID
+            let path: String?
+
+            static func == (lhs: Self, rhs: Self) -> Bool {
+                guard lhs.id.hasSameSource(as: rhs.id) else { return false }
+                if let a = lhs.path, let b = rhs.path { return a.utf8.elementsEqual(b.utf8) }
+                return lhs.path == rhs.path
+            }
+        }
+
         let libraryPresentationID: UUID
+        let canUseLibrary: Bool
         let deviceLibraryID: DeviceLibraryID?
-        let mediaID: MediaID?
-        let path: String?
+        let resource: Resource?
+        let artifactID: UUID?
+        let availability: LocalMusicAvailability?
         let originalSHA256: String?
         let localArtwork: LocalMusicEmbeddedReference?
-        let pixels: Int
         let cacheOnly: Bool
         let reference: ListeningRecordingReference?
         let lifetime: UUID?
 
         var canLoadArtwork: Bool {
+            guard canUseLibrary, availability != .removed, let resource else { return false }
             if reference != nil { return lifetime != nil }
             if deviceLibraryID != nil { return localArtwork != nil }
-            return path?.isEmpty == false
+            return resource.path?.isEmpty == false
+        }
+
+        // A personal list can reference an import outside the selected registry.
+        // A failed read may mean the retained edition no longer validates.
+        var invalidatesOnLoadFailure: Bool {
+            guard let reference, case .device = reference.recordingID else { return false }
+            return true
+        }
+    }
+
+    struct RequestIdentity: Equatable {
+        let source: ArtworkSource
+        let pixels: Int
+
+        func canDisplay(_ loaded: Self) -> Bool {
+            source.canLoadArtwork && source == loaded.source
         }
     }
 
@@ -44,24 +75,35 @@ struct MacTrackArtwork: View {
         let image: NSImage
     }
 
+    private func artworkLifetime(for reference: ListeningRecordingReference?) -> UUID? {
+        guard let reference, let track, let context = model.personalPlaylistContext,
+              model.personal.lists.access(for: context)?.includes(reference.recordingID) == true,
+              reference.representsRetainedEdition(of: track) else { return nil }
+        return context.profileID
+    }
+
     private var requestIdentity: RequestIdentity {
         let requested = Int(max(size, 1) * displayScale)
         let pixels = requested <= 128 ? 128 : requested <= 256 ? 256 : requested <= 512 ? 512 : 1_024
         let record = track.flatMap { model.localRecord(for: $0) }
         let reference = personalReference ?? model.playingPersonalReference(for: track)
-        return RequestIdentity(libraryPresentationID: model.libraryPresentationID,
-                               deviceLibraryID: model.deviceLibraryID,
-                               mediaID: track?.id, path: track?.artworkPath,
-                               originalSHA256: record?.originalSHA256,
-                               localArtwork: record?.artwork, pixels: pixels, cacheOnly: playbackPolicy == .downloadedOnly,
-                               reference: reference, lifetime: reference == nil ? nil : model.personalPlaylistContext?.profileID)
+        let source = ArtworkSource(
+            libraryPresentationID: model.libraryPresentationID, canUseLibrary: model.canUseSelectedLibrary,
+            deviceLibraryID: model.deviceLibraryID, resource: track.map { .init(id: $0.id, path: $0.artworkPath) },
+            artifactID: record?.artifactID, availability: record?.availability,
+            originalSHA256: record?.originalSHA256, localArtwork: record?.artwork,
+            cacheOnly: playbackPolicy == .downloadedOnly, reference: reference,
+            lifetime: artworkLifetime(for: reference)
+        )
+        return RequestIdentity(source: source, pixels: pixels)
     }
 
     var body: some View {
         let identity = requestIdentity
+        let displayed = loadedArtwork.flatMap { identity.canDisplay($0.identity) ? $0.image : nil }
         ZStack {
-            if let loadedArtwork, loadedArtwork.identity == identity {
-                Image(nsImage: loadedArtwork.image)
+            if let displayed {
+                Image(nsImage: displayed)
                     .resizable()
                     .scaledToFit()
             } else {
@@ -70,20 +112,24 @@ struct MacTrackArtwork: View {
         }
         .frame(width: size, height: size)
         .clipShape(.rect(cornerRadius: max(5, size * 0.055)))
-        .accessibilityLabel(loadedArtwork?.identity == identity ? "Album artwork" : "Abstract artwork placeholder")
+        .accessibilityLabel(displayed != nil ? "Album artwork" : "Abstract artwork placeholder")
         .task(id: identity) {
-            guard let track, identity.canLoadArtwork, identity == requestIdentity else { return }
+            guard let track, identity.source.canLoadArtwork, identity == requestIdentity else { return }
             let image: NSImage?
-            if let reference = identity.reference {
-                guard let context = model.personalPlaylistContext, context.profileID == identity.lifetime,
-                      let data = await model.personalArtwork(for: track, reference: reference,
-                                                            in: context, pixels: identity.pixels) else { return }
-                image = NSImage(data: data)
+            if let reference = identity.source.reference {
+                guard let context = model.personalPlaylistContext, context.profileID == identity.source.lifetime else { return }
+                let data = await model.personalArtwork(for: track, reference: reference,
+                                                       in: context, pixels: identity.pixels)
+                image = data.flatMap { NSImage(data: $0) }
             } else {
-                image = await model.artwork(for: track, maxDimension: identity.pixels, cacheOnly: identity.cacheOnly)
+                image = await model.artwork(for: track, maxDimension: identity.pixels, cacheOnly: identity.source.cacheOnly)
             }
-            guard let image, !Task.isCancelled, identity == requestIdentity else { return }
-            loadedArtwork = LoadedArtwork(identity: identity, image: image)
+            guard !Task.isCancelled, identity == requestIdentity else { return }
+            if let image {
+                loadedArtwork = LoadedArtwork(identity: identity, image: image)
+            } else if identity.source.invalidatesOnLoadFailure {
+                loadedArtwork = nil
+            }
         }
     }
 }

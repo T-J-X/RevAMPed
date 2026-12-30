@@ -97,7 +97,7 @@ extension MacPersonalJourney {
         let checking = try #require(app.savedPlaylistCheck)
         let progress = ReviewSavedPlayProgress(app, request: request)
         #expect(app.pendingSavedPlayTitle == (control == .play ? "Waiting to play" : "Preparing your queue"))
-        #expect(app.playback.snapshot == prior && app.commandID == command && app.playbackTask == nil)
+        #expect(app.playback.snapshot == prior && app.commandID == command && app.latestPlaybackTask == nil)
         switch action {
         case .cancel: progress.cancel()
         case .shortcut: progress.cancelFromMenu()

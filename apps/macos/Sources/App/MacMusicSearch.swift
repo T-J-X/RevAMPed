@@ -4,6 +4,15 @@ import Observation
 import Synchronization
 import RevAMPedDomain
 
+private extension Set where Element == MediaID {
+    /// Swift's lookup can find a canonically equivalent spelling. Verify the
+    /// actual stored provider key before treating that row as ready.
+    func containsSource(_ id: MediaID) -> Bool {
+        guard let index = firstIndex(of: id) else { return false }
+        return self[index].hasSameSource(as: id)
+    }
+}
+
 struct MacArtist: Identifiable, Sendable {
     let id: MediaID
     let name: String
@@ -58,6 +67,23 @@ struct MacMusicSearchScope: Equatable, Sendable {
         case sample(String)
         case device(DeviceLibraryID, session: UUID)
         case server(person: String, server: String?, library: String?, savedSession: UUID?)
+
+        // Search terms can fold accents. Identifiers that own a cached
+        // catalogue or a pending command must retain their original bytes.
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            func sameID(_ left: String?, _ right: String?) -> Bool {
+                guard let left, let right else { return left == nil && right == nil }
+                return left.utf8.elementsEqual(right.utf8)
+            }
+            switch (lhs, rhs) {
+            case (.locked, .locked): return true
+            case let (.sample(a), .sample(b)): return sameID(a, b)
+            case let (.device(a, session), .device(b, other)): return a == b && session == other
+            case let (.server(person, server, library, saved), .server(owner, host, section, session)):
+                return saved == session && sameID(person, owner) && sameID(server, host) && sameID(library, section)
+            default: return false
+            }
+        }
     }
 
     let presentation: UUID
@@ -109,6 +135,7 @@ struct MacMusicSearchInventory: Sendable {
 
 struct MacBrowseIndex: Sendable {
     let id = UUID()
+    fileprivate var sourceScope: MacMusicSearchScope?
     var albums: [MacAlbum] = []
     var artists: [MacArtist] = []
     var visibleAlbums: [MacAlbum] = []
@@ -125,15 +152,18 @@ struct MacBrowseIndex: Sendable {
     /// saved edition which may differ from the current online catalogue.
     func selection(_ row: MacSongRow, request: MacMusicSearchRequest,
                    current: MacMusicSearchScope) -> MacQueueSelection? {
-        guard current == request.scope, policy == request.policy,
-              playableIDs.contains(row.track.id),
-              songs.contains(where: { $0.id == row.id && $0.track == row.track }),
-              policy == .automatic || downloadedIDs.contains(row.track.id) else { return nil }
+        guard sourceScope == current, current == request.scope, policy == request.policy,
+              playableIDs.containsSource(row.track.id),
+              songs.contains(where: { $0.id == row.id && $0.track.matchesDisplayedTrack(row.track) }),
+              policy == .automatic || downloadedIDs.containsSource(row.track.id) else { return nil }
         switch current.access {
         case .sample, .locked: return nil
-        case .device, .server:
-            return .init(tracks: [row.track], policy: policy, presentation: current.presentation)
+        case .device: break
+        case .server:
+            // A repeated key can have a part on only one of the rows.
+            guard !row.track.parts.isEmpty || downloadedIDs.containsSource(row.track.id) else { return nil }
         }
+        return .init(tracks: [row.track], policy: policy, presentation: current.presentation)
     }
 }
 
@@ -169,6 +199,7 @@ actor MacMusicSearchWorker {
         try Task.checkCancellation()
         guard request.scope == scope, inventory.scope == scope else { throw CancellationError() }
         var output = MacBrowseIndex()
+        output.sourceScope = scope
         output.policy = request.policy
         guard !request.query.isTooLong, scope.access != .locked else { return output }
 
@@ -205,7 +236,7 @@ actor MacMusicSearchWorker {
         } else {
             output.playableIDs = Set(matches.playableMatches.lazy.filter {
                 if case .device = request.scope.access { return true }
-                return !$0.parts.isEmpty || matches.downloadedIDs.contains($0.id)
+                return !$0.parts.isEmpty || matches.downloadedIDs.containsSource($0.id)
             }.map(\.id))
         }
         output.songs = MacSongRow.library(matches.matches)
@@ -218,9 +249,9 @@ actor MacMusicSearchWorker {
             output.artists = request.policy == .downloadedOnly ? groups.retainedArtists : groups.artists
             output.retainedAlbums = groups.retainedAlbums
             let visible = request.policy == .downloadedOnly ? groups.retainedAlbums : groups.albums
-            output.visibleAlbums = visible.filter { output.matchingAlbumIDs.contains($0.id) }
+            output.visibleAlbums = visible.filter { output.matchingAlbumIDs.containsSource($0.id) }
             let artistIDs = Set(matches.matches.map { $0.artistID ?? $0.id })
-            output.visibleArtists = output.artists.filter { artistIDs.contains($0.id) }
+            output.visibleArtists = output.artists.filter { artistIDs.containsSource($0.id) }
         }
         try Task.checkCancellation()
         return output
@@ -231,7 +262,7 @@ actor MacMusicSearchWorker {
         switch scope.access {
         case .locked: break
         case .sample(let account):
-            prepared.tracks = inventory.tracks.filter { !account.isEmpty && $0.id.account == account }
+            prepared.tracks = inventory.tracks.filter { !account.isEmpty && $0.id.account.utf8.elementsEqual(account.utf8) }
         case .device(let library, _):
             if let projection = inventory.projection {
                 guard projection.libraryID == library, inventory.tracks.isEmpty, inventory.records.isEmpty,
@@ -256,18 +287,22 @@ actor MacMusicSearchWorker {
         case .server(let account, let server, let library, let savedSession):
             guard !account.isEmpty, inventory.projection == nil else { break }
             if let server, let library, !server.isEmpty, !library.isEmpty {
+                let selected = MediaID(account: account, server: server, library: library, key: "")
                 prepared.tracks = inventory.tracks.filter {
-                    $0.id.account == account && $0.id.server == server && $0.id.library == library
+                    !$0.id.key.isEmpty && $0.id.hasSameScope(as: selected)
                 }
             }
             if savedSession != nil {
                 let saved = MusicSearchLibrary.downloadedIDs(in: inventory.retained,
-                    retained: inventory.retained, account: account).intersection(inventory.ready)
-                for original in inventory.retained where saved.contains(original.id) {
+                    retained: inventory.retained, account: account)
+                for original in inventory.retained {
+                    guard saved.containsSource(original.id), inventory.ready.containsSource(original.id) else { continue }
                     let edition: Track
                     if let measured = inventory.editions {
-                        guard let match = measured[original.id], original.matchesRetainedOriginal(match) else { continue }
-                        edition = match
+                        guard let index = measured.index(forKey: original.id),
+                              measured[index].key.hasSameSource(as: original.id),
+                              original.matchesRetainedOriginal(measured[index].value) else { continue }
+                        edition = measured[index].value
                     } else {
                         edition = original
                     }
@@ -292,14 +327,15 @@ actor MacMusicSearchWorker {
         var included = Set<MediaID>()
         let members = catalog.tracks.compactMap { track -> Track? in
             let albumID = track.albumID ?? track.id
-            guard downloaded.contains(albumID) else { return nil }
-            if let saved = byID[track.id], (saved.albumID ?? saved.id) == albumID {
+            guard downloaded.containsSource(albumID) else { return nil }
+            if let saved = byID[track.id], saved.id.hasSameSource(as: track.id),
+               (saved.albumID ?? saved.id).hasSameSource(as: albumID) {
                 included.insert(track.id)
                 return saved
             }
             return track
         }
-        let orphans = catalog.retained.filter { !included.contains($0.id) }
+        let orphans = catalog.retained.filter { !included.containsSource($0.id) }
         let retainedArtists = MacArtist.grouped(catalog.retained)
         try Task.checkCancellation()
         return Groups(albums: albums, artists: artists, retainedArtists: retainedArtists,

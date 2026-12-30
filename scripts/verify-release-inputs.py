@@ -30,13 +30,28 @@ IMPORT_PARENT = "a759ed2b3982769c7c564c2ddea07e8eef76a6b0"
 IMPORT_MANIFEST = "docs/import/source-manifest.json"
 MANIFEST_SHA = "828b5054dd6e1802bc6fb4af2e74efd4fc0ba5eb16efaac6c6c76b6bb25e36f2"
 IMPORT_INVENTORY = "e716f4d1dfa458054031d253e8378ed41ebd4a80217c0a9459cdd6df93ea9803"
-ART = "d999caf4213ce7256ef5dcd503fd181e1c337397dfd0f16a998809c0c08c6b08"
+ART = "a0dfb99ee8cbdfcf643283c14cc52d09578a87a81249079d9d8f1782382034fd"
 HISTORY = "43c562f6de57446e5d79c4ad98397ba6197fa9a2ae18d327423e64d66c9df409"
 PRESERVE = (".agents/", "research/")
 ART_SUFFIXES = {".png", ".icns", ".svg"}
+TRANSPORT_PATCH = "tests/NativeCodecs/ffmpeg-7.1.6-transport.patch"
+TRANSPORT_SHA256 = "aa5e06c7ca240306aef1e6ed24c7bbeb039a7f6f5e4f0c7b289ebb4805d45ce2"
 MAX_ENTRIES, MAX_FILE, MAX_TOTAL = 8000, 16 << 20, 160 << 20
 HEX = re.compile(r"[0-9a-f]{64}")
-PROJECT_SKILLS = set("""
+CODEC_SKILLS = {
+    ".agents/skills/revamped-codec-qualification/SKILL.md",
+    ".agents/skills/revamped-ffmpeg-transport/SKILL.md",
+    ".agents/skills/revamped-spatial-audio/SKILL.md",
+}
+CODEC_GUIDES_SHA256 = "271a0227ff2aba605a645febe56d2a9d4647045997213c8c37d685010a3d93c4"
+EXPERIENCE_SKILLS = {
+    ".agents/skills/revamped-library-intelligence/SKILL.md",
+    ".agents/skills/revamped-playback-motion/SKILL.md",
+    ".agents/skills/revamped-prism-materials/SKILL.md",
+}
+EXPERIENCE_GUIDES_SHA256 = "21d7fbcfd7c65d7a2a3a5b1c3cf5bc3c22bbd3ef0a0e5534af82527b626385ed"
+CURRENT_SKILLS = CODEC_SKILLS | EXPERIENCE_SKILLS
+PROJECT_SKILLS = CURRENT_SKILLS | set("""
     .agents/skills.lock.json
     .agents/skills/revamped-audio-fidelity/SKILL.md
     .agents/skills/revamped-native-typography/SKILL.md
@@ -84,11 +99,21 @@ def inventory(index):
     return digest.hexdigest()
 
 
+def validate_codec_guides(index, original):
+    additions = {p: d for p, d in index.items() if p in CODEC_SKILLS}
+    require(not additions if original else inventory(additions) == CODEC_GUIDES_SHA256, "codecGuidance")
+
+
+def validate_experience_guides(index, original):
+    additions = {p: d for p, d in index.items() if p in EXPERIENCE_SKILLS}
+    require(not additions if original else inventory(additions) == EXPERIENCE_GUIDES_SHA256, "experienceGuidance")
+
+
 def category(path):
     suffix = PurePosixPath(path).suffix
     if suffix in ART_SUFFIXES:
         return "art"
-    if suffix in CODE:
+    if suffix in CODE or path == TRANSPORT_PATCH:
         return "code"
     if suffix in {".md", ".txt"} and not path.endswith("CMakeLists.txt"):
         return "documents"
@@ -133,7 +158,7 @@ class Paths:
         self.total += size
         suffix = PurePosixPath(name).suffix
         special = parts[-1] == ".gitignore"
-        require(special or suffix in EXTENSIONS, "nonSourceType")
+        require(special or suffix in EXTENSIONS or name == TRANSPORT_PATCH, "nonSourceType")
         if suffix == ".lock":
             require(name == "apps/android/tools/cloud.lock", "lockArtifact")
         if suffix == ".txt":
@@ -257,6 +282,8 @@ BINARY = (b"PK\x03\x04", b"\x7fELF", b"SQLite format 3", b"RIFF", b"fLaC", b"Ogg
 
 
 def check_contents(path, raw, review):
+    if path == TRANSPORT_PATCH:
+        require(sha256(raw).hexdigest() == TRANSPORT_SHA256, "unreviewedTransportPatch")
     if path.endswith((".png", ".icns")):
         return  # Byte-for-byte art inventory pin is checked at the end.
     require(not raw.startswith(BINARY) and b"\0" not in raw, "binary")
@@ -423,9 +450,12 @@ LANDMARKS = {
         scripts/build-ios.sh scripts/build_macos.sh scripts/run_macos.sh
         scripts/verify-apple-sources.py scripts/verify-apple-adapters.py scripts/verify-contracts.py
         scripts/verify-native-core.sh scripts/verify-codecs.py scripts/validate_pack.py
+        tests/NativeCore/EqualizerHeadroom.c tests/NativeCore/EqualizerResponse.c
         tests/NativeCodecs/PCMWindowProbe.swift tests/NativeCodecs/seek_recovery.py
         tests/NativeCodecs/transport_parity.py tests/NativeCodecs/transport_controls.py
         tests/NativeCodecs/transport_routes.py tests/verify-codec-routes.py
+        tests/verify-ffmpeg-study.py tests/NativeCodecs/ffmpeg_reference.py tests/NativeCodecs/ffmpeg-7.1.6-transport.patch
+        tests/NativeCodecs/TransportPolicyProbe.c tests/NativeCodecs/library_transport.py tests/NativeCodecs/encoder_timing.py
         tests/ListeningBridgeTests/CarPlayLibraryTests.swift tests/NativeCodecs/BoundaryProbe.c""",
 }
 
@@ -533,7 +563,9 @@ def inspect_source(args, report):
     baseline = load_baseline(manifest)
     report["import"] = difference(index, baseline)
     require(report["import"]["missing"]["total"] == 0, "missingOriginal")
-    require(inventory({p: d for p, d in index.items() if p.startswith(PRESERVE)}) == HISTORY
+    validate_codec_guides(index, args.verify_import)
+    validate_experience_guides(index, args.verify_import)
+    require(inventory({p: d for p, d in index.items() if p.startswith(PRESERVE) and p not in CURRENT_SKILLS}) == HISTORY
             and index["README.recovered.md"] == baseline["README.recovered.md"], "preservedFilesChanged")
     source = {"files": len(index), "bytes": size, "sha256": inventory(index)}
     if args.verify_import:

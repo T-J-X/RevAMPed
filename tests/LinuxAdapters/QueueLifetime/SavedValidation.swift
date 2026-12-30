@@ -7,6 +7,55 @@ import RevAMPedDomain
 @testable import PlaybackKit
 
 extension QueueLifetime {
+  enum MixRefresh: String, CaseIterable { case deferred, reading, activating, unchanged }
+
+  @MainActor private final class MixListing {
+    var revision = UUID()
+    var admissions = 0
+    var activations = 0
+  }
+
+  // A mix can be rebuilt from the same titles while playback is being admitted.
+  // Keep the command and verified original current. Only the listing changes.
+  static func mixListing(_ world: World, change: MixRefresh) async throws {
+    let tag = "mix.listing." + change.rawValue + "."
+    _ = try await savedControls(world)
+    let model = world.model, track = world.saved.track, listing = MixListing()
+    let displayed = listing.revision, before = model.playback.queueRevisionID
+    let claim = try unwrap(model.admitPlay([track], playbackPolicy: .downloadedOnly))
+    let hold = SavedReadHold()
+    model.prepareHook = {
+      listing.activations += 1
+      if change == .activating { listing.revision = UUID() }
+    }
+    defer { model.prepareHook = nil }
+    if change == .deferred { listing.revision = UUID() }
+    let task = SavedReadHold.$current.withValue(change == .deferred ? nil : hold) {
+      Task { @MainActor in
+        await model.play([track], startingAtIndex: 0, admitted: claim,
+                         playbackPolicy: .downloadedOnly) {
+          listing.admissions += 1
+          return displayed == listing.revision
+        }
+        return model.playback.queueRevisionID != before
+      }
+    }
+    if change != .deferred {
+      try await awaitHold(hold.gate, during: task)
+      if change == .reading { listing.revision = UUID() }
+    }
+    hold.gate.release()
+    let replaced = await task.value
+    let accepted = change == .unchanged
+    check(tag + "verified", change == .deferred ? listing.admissions > 0 : hold.route == .song && hold.verified)
+    check(tag + "activation", listing.activations == (accepted || change == .activating ? 1 : 0))
+    check(tag + "queue", replaced == accepted && (accepted
+      ? model.queue.count == 1 && model.queue.first?.track.id == track.id
+      : model.queue == world.legacy.entries))
+    let leases = await world.store.leases
+    check(tag + "balanced", leases.isEmpty && model.playbackLeaseIDs.isEmpty && model.plex.attempts == 0)
+  }
+
   enum SavedInterruption: String, CaseIterable {
     case caller, pause, advance, revision, restore, departure, rejected
   }

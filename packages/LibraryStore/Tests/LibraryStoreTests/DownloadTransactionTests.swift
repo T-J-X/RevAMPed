@@ -531,6 +531,79 @@ struct DownloadTransactionTests {
         #expect(state.jobs.isEmpty && state.offlineTracks.isEmpty)
     }
 
+    @Test func byteDistinctProfileCannotSeeOrRemoveAnotherProfilesDownload() async throws {
+        let owner = "Café", other = "Cafe\u{301}"
+        let f = try DownloadTransactionFixture(account: owner); defer { f.remove() }
+        let item = try await f.download()
+        try await f.store.saveDownloadCollection(.init(id: "album", account: owner,
+            title: "Record", kind: .album, tracks: [item.track]))
+        let store = try LibraryStore(root: f.root)
+        let lease = try #require(await store.acquireOriginalPlaybackLease(matching: item.track))
+        let hidden = try await store.downloadsSnapshot(account: other)
+        #expect(hidden.offlineTracks.isEmpty && hidden.jobs.isEmpty && hidden.collections.isEmpty)
+        #expect(hidden.protectedBytes == 0 && !hidden.retains(item.artifactID, for: "manual"))
+        #expect(await store.downloads(account: other).isEmpty)
+        #expect(await store.downloadJobs(account: other).isEmpty)
+        #expect(await store.downloadCollections(account: other).isEmpty)
+        await #expect(throws: LibraryStoreError.invalidScope) {
+            try await store.removeRetention("manual", account: other, matching: item)
+        }
+        await #expect(throws: LibraryStoreError.invalidScope) {
+            try await store.saveDownloadCollection(.init(id: "album", account: other,
+                title: "Mismatch", kind: .album, tracks: [item.track]))
+        }
+        try await store.saveDownloadCollection(.init(id: "album", account: other,
+            title: "Empty", kind: .album, tracks: []))
+        try await store.removeRetention("album", account: other)
+        try await store.removeRetention("manual", account: other)
+        let current = try await store.downloadsSnapshot(account: owner)
+        #expect(current.offlineTracks == [item] && current.jobs.count == 1)
+        #expect(current.collections.map(\.title) == ["Record"])
+        #expect(current.retains(item.artifactID, for: "manual") && current.retains(item.artifactID, for: "album"))
+        try await store.removeRetention("manual", account: owner, matching: item)
+        #expect(await store.downloads(account: owner) == [item])
+        try await store.removeRetention("album", account: owner)
+        #expect(await store.downloads(account: owner).isEmpty)
+        #expect(try Data(contentsOf: lease.url) == f.bytes)
+        try await store.releasePlaybackLease(lease.id)
+        #expect(!FileManager.default.fileExists(atPath: lease.url.path))
+    }
+
+    @Test func byteDistinctReceiverSourceOrVersionCannotBorrowOriginalProofOrPin() async throws {
+        let f = try DownloadTransactionFixture(account: "Café"); defer { f.remove() }
+        let id = f.track.id
+        let other = MediaID(account: "Cafe\u{301}", server: id.server, library: id.library, key: id.key)
+        func version(_ value: String) -> MediaPart {
+            MediaPart(id: f.part.id, path: f.part.path, size: f.part.size, mediaVersionID: value)
+        }
+        let part = version("Édition"), different = version("E\u{301}dition")
+        var track = f.track
+        track.parts = [part]
+        let source = f.root.appendingPathComponent("source.bin")
+        try f.bytes.write(to: source)
+        let item = try await f.store.importOriginalFile(source, track: track, part: part, retentionID: "manual",
+            metadataInspector: { _ in AudioQuality() })
+        let lease = try #require(await f.store.acquireOriginalPlaybackLease(matching: item.track))
+        #expect(try await f.store.receiverOriginalSelection(for: other, part: part) == nil)
+        await #expect(throws: ReceiverDeliveryLeaseError.invalidSelection) {
+            try await f.store.receiverOriginalSelection(for: id, part: different)
+        }
+        await #expect(throws: ReceiverDeliveryLeaseError.invalidSelection) {
+            try await f.store.acquireReceiverDeliveryLease(for: .plex(recording: id, part: different,
+                expectedContent: lease.content))
+        }
+        #expect(await f.store.receiverDeliveryReferences.isEmpty)
+        #expect(await f.store.leases[lease.id] == 1)
+        let selection = try #require(await f.store.receiverOriginalSelection(for: id, part: part))
+        let receipt = try #require(await f.store.acquireReceiverDeliveryLease(for: selection))
+        #expect(receipt.expectedContent == lease.content)
+        try await f.store.removeRetention("manual", account: id.account)
+        try await f.store.releasePlaybackLease(lease.id)
+        #expect(try Data(contentsOf: lease.url) == f.bytes)
+        #expect(try await f.store.releaseReceiverDeliveryLease(receipt))
+        #expect(!FileManager.default.fileExists(atPath: lease.url.path))
+    }
+
     @Test(arguments: ["before", "during"])
     func byteDistinctLibraryCannotBorrowOrReplaceAnOriginal(_ timing: String) async throws {
         let f = try DownloadTransactionFixture(); defer { f.remove() }
@@ -885,6 +958,49 @@ struct DownloadTransactionTests {
         await #expect(throws: MusicError.cancelled) { try await task.value }
         #expect(try Data(contentsOf: f.manifestURL) == before)
         #expect(try await f.snapshot().offlineTracks.isEmpty)
+        let staged = try #require(await gate.url)
+        #expect(!FileManager.default.fileExists(atPath: staged.path))
+    }
+
+    @Test(arguments: ["account", "recording", "version", "retention"], [false, true])
+    func byteDistinctReplacementJobSurvivesMetadataCompletion(change: String, inspectorFails: Bool) async throws {
+        let f = try DownloadTransactionFixture(); defer { f.remove() }
+        let original = "Café", alternate = "Cafe\u{301}"
+        func row(_ value: String) -> Track {
+            let id = MediaID(account: change == "account" ? value : f.track.id.account, server: "server",
+                             library: "music", key: change == "recording" ? value : "song")
+            let part = MediaPart(id: f.part.id, path: f.part.path, size: f.part.size,
+                                 mediaVersionID: change == "version" ? value : nil)
+            return Track(id: id, title: "Fixture", artist: "Fixture", album: "Fixture", parts: [part])
+        }
+        let track = row(original), replacement = row(alternate)
+        let retention = change == "retention" ? alternate : original
+        #expect(track == replacement && retention == original)
+        #expect(!track.matchesDisplayedTrack(replacement) || !retention.utf8.elementsEqual(original.utf8))
+        let gate = DownloadTransactionGate()
+        let task = Task {
+            try await f.store.downloadOriginal(track: track, part: track.parts[0], request: f.request, retentionID: original,
+                maximumBytes: 1_024, minimumFreeBytes: 0, transfer: f.transfer(), metadataInspector: { url in
+                    await gate.hold(url)
+                    if inspectorFails { throw LibraryStoreError.unplayable }
+                    return AudioQuality()
+                })
+        }
+        await gate.wait()
+        var next = await f.store.manifest
+        let job = try #require(next.jobs.first)
+        next.jobs[0] = DownloadJob(id: job.id, track: replacement, retentionID: retention,
+            state: job.state, bytesReceived: job.bytesReceived, expectedBytes: job.expectedBytes, createdAt: job.createdAt)
+        try await f.store.commit(next)
+        let before = try Data(contentsOf: f.manifestURL)
+        await gate.release()
+        if inspectorFails {
+            await #expect(throws: LibraryStoreError.unplayable) { try await task.value }
+        } else {
+            await #expect(throws: MusicError.cancelled) { try await task.value }
+        }
+        #expect(try Data(contentsOf: f.manifestURL) == before)
+        #expect(await f.store.manifest.artifacts.isEmpty)
         let staged = try #require(await gate.url)
         #expect(!FileManager.default.fileExists(atPath: staged.path))
     }

@@ -50,6 +50,34 @@ class ReleaseChecks(unittest.TestCase):
         self.assertEqual([diff[k]["total"] for k in ("missing", "changed", "added", "unchanged")],
                          [1, 1, 1, 462])
 
+    def test_pinned_codec_guides(self):
+        check = V["validate_codec_guides"]
+        index = {name: sha256((ROOT / name).read_bytes()).hexdigest() for name in V["CODEC_SKILLS"]}
+        self.assertEqual(len(index), 3)
+        check(index, False)
+        check({}, True)
+        self.reject("codecGuidance", check, index, True)
+        for name in index:
+            V["Paths"]().add(name, False, 10)
+            self.reject("codecGuidance", check, {**index, name: DIGEST}, False)
+            self.reject("codecGuidance", check, {k: v for k, v in index.items() if k != name}, False)
+            self.reject("unknownSkill", V["Paths"]().add, name.replace("SKILL.md", "other.md"), False, 10)
+
+    def test_pinned_experience_guides(self):
+        check = V["validate_experience_guides"]
+        paths = V["EXPERIENCE_SKILLS"]
+        self.assertEqual(len(paths), 3)
+        self.assertTrue(paths.isdisjoint(V["CODEC_SKILLS"]))
+        index = {name: sha256((ROOT / name).read_bytes()).hexdigest() for name in paths}
+        check(index, False)
+        check({}, True)
+        self.reject("experienceGuidance", check, index, True)
+        for name in paths:
+            V["Paths"]().add(name, False, 10)
+            self.reject("experienceGuidance", check, {**index, name: DIGEST}, False)
+            self.reject("experienceGuidance", check, {k: v for k, v in index.items() if k != name}, False)
+            self.reject("unknownSkill", V["Paths"]().add, name.replace("SKILL.md", "other.md"), False, 10)
+
     def test_cloud_source_coverage(self):
         names = ["apps/" + item for item in ("android/Test.java", "ios/Test.swift", "macos/Test.swift",
                                                "shared/Test.swift", "windows/Test.cs")]
@@ -79,6 +107,20 @@ class ReleaseChecks(unittest.TestCase):
         self.reject("pathCollision", paths.add, "docs/File.md/a.md", False, 1)
         self.reject("duplicateOrCount", paths.add, "docs/File.md", False, 1)
         self.reject("size", paths.add, "docs/large.md", False, V["MAX_FILE"] + 1)
+
+    def test_reference_patch(self):
+        name = V["TRANSPORT_PATCH"]
+        raw = (ROOT / name).read_bytes()
+        paths = V["Paths"]()
+        paths.add(name, False, len(raw))
+        review = {key: [] for key in V["REVIEW"]}
+        V["check_contents"](name, raw, review)
+        self.assertEqual(V["category"](name), "code")
+        self.reject("nonSourceType", paths.add, "tests/NativeCodecs/extra.patch", False, len(raw))
+        self.reject("unreviewedTransportPatch", V["check_contents"], name, raw + b"x", review)
+        study = runpy.run_path(str(ROOT / "tests/NativeCodecs/ffmpeg_reference.py"))
+        self.assertEqual(study["PATCH_SHA256"], V["TRANSPORT_SHA256"])
+        self.assertEqual(study["PATCH"], ROOT / name)
 
     def test_archive(self):
         def scan(data):

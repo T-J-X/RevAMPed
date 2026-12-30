@@ -122,6 +122,43 @@ struct MusicSearchTests {
         #expect(ambiguous.matches.isEmpty && ambiguous.playbackPolicy == .downloadedOnly)
     }
 
+    @Test(arguments: [false, true])
+    func searchAndDownloadsRequireExactProfileBytes(_ offline: Bool) async throws {
+        let index = MusicSearchIndex(), scope = UUID()
+        let profile = "Caf\u{e9}", other = "Cafe\u{301}"
+        func row(_ account: String, _ key: String, _ title: String) -> Track {
+            Track(id: .init(account: account, server: "source", library: "music", key: key),
+                  title: title, artist: "Café", album: "Study", parts: song().parts)
+        }
+        let first = row(profile, "1", "First"), last = row(profile, "2", "Last")
+        let collision = row(other, "1", "Foreign alias"), foreign = row(other, "3", "Foreign")
+        #expect(first.id == collision.id)
+        let rows = [foreign, last, collision, row(profile, "", "Missing key"), first]
+        let result = try await index.search(.server(account: profile, tracks: rows, retained: rows,
+                                                    downloadedOnly: offline), query: .init("artist:cafe"), scope: scope)
+        #expect(result.searchedCount == 2)
+        #expect(result.matches == [last, first])
+        #expect(result.playableMatches == result.matches)
+        #expect(result.downloadedIDs == [first.id, last.id])
+        #expect(result.playbackPolicy == (offline ? .downloadedOnly : .automatic))
+        #expect(MusicSearchLibrary.downloadedIDs(in: [foreign], retained: [foreign], account: profile).isEmpty)
+    }
+
+    @Test(arguments: ["server", "library", "key"])
+    func equalTextCannotShareABadgeAcrossDistinctRecordings(_ field: String) {
+        func row(_ changed: Bool) -> Track {
+            func value(_ component: String) -> String { changed && field == component ? "e\u{301}" : "\u{e9}" }
+            let id = MediaID(account: "test", server: value("server"), library: value("library"), key: value("key"))
+            return Track(id: id, title: "Study", artist: "Fixture", album: "Collection", parts: song().parts)
+        }
+        let saved = row(false), alias = row(true)
+        #expect(saved.id == alias.id)
+        #expect(MusicSearchLibrary.downloadedIDs(in: [saved, saved], retained: [saved], account: "test") == [saved.id])
+        for rows in [[saved, alias], [alias, saved]] {
+            #expect(MusicSearchLibrary.downloadedIDs(in: rows, retained: [saved], account: "test").isEmpty)
+        }
+    }
+
     @Test func deviceSearchUsesInspectedCodecAndKeepsUnavailableRowsOutOfTheQueue() async throws {
         let index = MusicSearchIndex(), scope = UUID()
         let id = DeviceLibraryID(rawValue: UUID())

@@ -135,6 +135,8 @@ struct MacDevicePlaylistShelf: View {
     }
 }
 
+private enum MacDevicePlaylistRowAction { case remove, earlier, later, front, end }
+
 /// Canonical occurrence detail; table filtering never changes persisted order or hidden selection.
 struct MacDevicePlaylistDetail: View {
     let model: MacAppModel
@@ -163,10 +165,13 @@ struct MacDevicePlaylistDetail: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             if let context, context.matches(model), playlistID.libraryID == context.library {
-                if let snapshot {
+                if let snapshot, snapshot.playlist.id == playlistID {
                     let status = MacDevicePlaylistAdmission.state(of: snapshot.playlist, session: context.session,
                                                                   in: model.deviceCollection)
                     let current = status == .ready
+                    let canEditRows = current && model.deviceCollection.canEdit && operationID == nil
+                        && !filtered.isSearching && hiddenSelectionCount == 0
+                    let editRows = rowAction(from: snapshot.playlist)
                     MacDevicePlaylistDetailHeading(model: model, playlist: snapshot.playlist,
                                                    covers: MacDevicePlaylistCardValue.covers(from: snapshot.entries.lazy.map(\.record)),
                                                    playlistState: status,
@@ -180,23 +185,23 @@ struct MacDevicePlaylistDetail: View {
                                                    export: export, reload: reloadLibrary, delete: { confirmsDelete = true })
                     MacDevicePlaylistSelectionBar(count: selection.count, hiddenCount: hiddenSelectionCount,
                                                    isFiltered: !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                                                   canEdit: model.deviceCollection.canEdit && operationID == nil,
+                                                   canEdit: canEditRows,
                                                    canEarlier: canMoveEarlier, canLater: canMoveLater,
                                                    clear: { selection = [] }, reveal: { query = "" },
-                                                   earlier: { move(later: false) }, later: { move(later: true) },
-                                                   remove: { remove(selection) })
+                                                   earlier: { editRows(selection, .earlier) }, later: { editRows(selection, .later) },
+                                                   remove: { editRows(selection, .remove) })
                     TextField("Find songs in this playlist", text: $query)
                         .textFieldStyle(.roundedBorder)
                         .accessibilityIdentifier("device-playlist-detail-search")
                     MacDevicePlaylistTable(model: model, rows: visibleRows, selection: tableSelection,
                                            selectedIDs: selection, playlistIsCurrent: current,
-                                           canEdit: model.deviceCollection.canEdit && operationID == nil,
+                                           canEdit: canEditRows,
                                            canReorder: query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                                            play: { submit(snapshot, ids: $0, enqueue: false) },
                                            enqueue: { submit(snapshot, ids: $0, enqueue: true) },
-                                           moveFront: { move($0, after: nil) },
-                                           moveEnd: { ids in move(ids, after: rows.last { !ids.contains($0.id) }?.id) },
-                                           remove: remove)
+                                           moveFront: { editRows($0, .front) },
+                                           moveEnd: { editRows($0, .end) },
+                                           remove: { editRows($0, .remove) })
                     .overlay {
                         if rows.isEmpty {
                             ContentUnavailableView {
@@ -327,18 +332,42 @@ struct MacDevicePlaylistDetail: View {
             else { errorMessage = model.deviceCollection.error ?? String(localized: "The playlist change could not be saved. Keep your selection and try again.") }
         }
     }
-    private func remove(_ ids: Set<UUID>) {
-        guard !ids.isEmpty else { return }
-        mutate { await model.deviceCollection.remove(ids, from: playlistID, expectedSessionID: $0.session) }
-    }
-    private func move(_ ids: Set<UUID>, after anchor: UUID?) {
-        guard !ids.isEmpty, query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        mutate { await model.deviceCollection.move(ids, in: playlistID, after: anchor, expectedSessionID: $0.session) }
-    }
-    private func move(later: Bool) {
-        guard later ? canMoveLater : canMoveEarlier else { return }
-        if later, let last = rows.lastIndex(where: { selection.contains($0.id) }) { move(selection, after: rows[last + 1].id) }
-        else if let first = rows.firstIndex(where: { selection.contains($0.id) }) { move(selection, after: first > 1 ? rows[first - 2].id : nil) }
+    private func rowAction(from playlist: DevicePlaylist) -> (Set<UUID>, MacDevicePlaylistRowAction) -> Void {
+        let displayed = selection, term = query
+        return { [self] ids, action in
+            guard !ids.isEmpty, playlist.id == playlistID, context?.matches(model) == true else { return }
+            // A menu can outlive its filter. A right-click can also supply only
+            // the visible part of the selection. Never edit a hidden batch.
+            guard !filtered.isSearching, term == query, displayed == selection,
+                  ids.union(displayed).isSubset(of: Set(visibleRows.map(\.id))) else {
+                errorMessage = String(localized: "Review all selected songs before trying again. Clear search to show hidden songs.")
+                return
+            }
+            let collection = model.deviceCollection
+            // Determine the destination from the reviewed occurrence order. The
+            // search results or a later snapshot can have a different order.
+            let entries = playlist.entries
+            guard action == .remove || (term.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                  && visibleRows.elementsEqual(entries, by: { $0.id == $1.id })) else {
+                errorMessage = String(localized: "Clear search and review the latest playlist order before moving songs.")
+                return
+            }
+            let anchor: UUID?
+            switch action {
+            case .remove:
+                mutate { await collection.remove(ids, from: playlist, expectedSessionID: $0.session) }
+                return
+            case .front: anchor = nil
+            case .end: anchor = entries.last { !ids.contains($0.id) }?.id
+            case .earlier:
+                guard let first = entries.firstIndex(where: { ids.contains($0.id) }), first > 0 else { return }
+                anchor = first > 1 ? entries[first - 2].id : nil
+            case .later:
+                guard let last = entries.lastIndex(where: { ids.contains($0.id) }), last + 1 < entries.count else { return }
+                anchor = entries[last + 1].id
+            }
+            mutate { await collection.move(ids, in: playlist, after: anchor, expectedSessionID: $0.session) }
+        }
     }
     private func submit(_ snapshot: DevicePlaylistSnapshot, ids: Set<UUID>?, enqueue: Bool) {
         guard let context, context.matches(model), snapshot.playlist.id == playlistID,
@@ -1164,13 +1193,18 @@ private struct MacDevicePlaylistSelectionActions: View {
     var body: some View {
         HStack(spacing: 10) {
             Button("Clear", action: clear).disabled(count == 0)
-            if hiddenCount > 0 { Button("Reveal", action: reveal) }
+            if hiddenCount > 0 {
+                Button("Reveal", action: reveal)
+                    .accessibilityLabel("Reveal hidden selections")
+                    .accessibilityHint("Show all selected songs before removing them.")
+            }
             Button("Earlier", systemImage: "arrow.up", action: earlier).disabled(!canEdit || !canEarlier || count == 0 || isFiltered)
             Button("Later", systemImage: "arrow.down", action: later).disabled(!canEdit || !canLater || count == 0 || isFiltered)
             Button("Remove", systemImage: "minus", role: .destructive, action: remove).disabled(!canEdit || count == 0)
         }
         .buttonStyle(.glass).controlSize(.small)
-        .help(isFiltered ? Text("Clear search before changing the canonical song order.") : Text("Actions include selected songs hidden by search."))
+        .help(hiddenCount > 0 ? Text("Reveal all selected songs before removing them.") :
+              isFiltered ? Text("Clear search before reordering songs.") : Text("Edit selected songs in this playlist."))
     }
 }
 

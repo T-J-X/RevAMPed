@@ -1,6 +1,11 @@
 #if canImport(AppIntents)
 import AppIntents
 #endif
+#if canImport(CryptoKit)
+import CryptoKit
+#else
+import Crypto
+#endif
 import Foundation
 import LibraryStore
 import RevAMPedDomain
@@ -13,6 +18,47 @@ struct IntegrationTrack: Identifiable, Equatable, Sendable {
     // A retained original can be replaced under unchanged metadata. This
     // value stays in the car display snapshot and never enters a route ID.
     var offlineArtifactID: UUID? = nil
+    private var displayedSource: Data?
+
+    init(id: String, title: String, artist: String, offlineArtifactID: UUID? = nil) {
+        self.id = id
+        self.title = title
+        self.artist = artist
+        self.offlineArtifactID = offlineArtifactID
+    }
+
+    /// Only projected car rows carry this comparison value. A route still uses
+    /// the stable media ID. Do not copy provider paths into the row or logs.
+    init(displaying track: Track, original: LocalMusicRecord? = nil) {
+        self.init(id: MusicIntentCatalog.mediaID(track.id), title: track.title, artist: track.artist)
+        var digest = SHA256()
+        func field(_ text: String?) {
+            // Nil is distinct from empty. Compare opaque identifiers by their
+            // original UTF-8 bytes, including canonically equivalent spellings.
+            var length = (text.map { UInt64($0.utf8.count) } ?? UInt64.max).bigEndian
+            withUnsafeBytes(of: &length) { digest.update(bufferPointer: $0) }
+            if var text { text.withUTF8 { digest.update(bufferPointer: UnsafeRawBufferPointer($0)) } }
+        }
+        field("carplay-source-v1")
+        field(track.advisory?.rawValue)
+        field(original?.artifactID.uuidString)
+        field(original?.originalSHA256)
+        field(original.map { String($0.bytes) })
+        field(String(track.parts.count))
+        for part in track.parts {
+            field(part.id)
+            field(part.path)
+            field(part.mediaVersionID)
+            field(part.size.map { String($0) })
+            field(part.quality.codec)
+            field(part.quality.container)
+            field(part.quality.sampleRate.map { String($0.bitPattern) })
+            field(part.quality.bitDepth.map { String($0) })
+            field(part.quality.channels.map { String($0) })
+            field(part.quality.bitrateKbps.map { String($0) })
+        }
+        displayedSource = Data(digest.finalize())
+    }
 
     func verifyOriginal(in store: isolated LibraryStore, account: String, matching track: Track) throws {
         try Task.checkCancellation()
@@ -139,10 +185,26 @@ struct CarPlayListening: Sendable {
             if recent.count > limit { recent.removeLast() }
         }
         try Task.checkCancellation()
-        func row(_ track: Track) -> IntegrationTrack {
-            .init(id: MusicIntentCatalog.mediaID(track.id), title: track.title, artist: track.artist)
-        }
         return .init(favourites: liked.map(row), recent: recent.map { row($0.track) })
+    }
+
+    private func row(_ track: Track) -> IntegrationTrack {
+        switch source {
+        case .device(_, let catalog): .init(displaying: track, original: catalog.record(for: track.id))
+        case .plex: .init(displaying: track)
+        }
+    }
+
+    // Ranking can still be displaying an older catalogue before the change
+    // observer has run. Resolve only the chosen song against the live source.
+    func stillOffers(_ choice: IntegrationTrack) -> Bool {
+        let account = switch source {
+        case .device(_, let catalog): catalog.tracks.first?.id.account
+        case .plex(let person, _, _): Optional(person.personID)
+        }
+        guard let current = MusicIntentCatalog.selected(choice.id, account: account, in: tracks),
+              isAvailable(current) else { return false }
+        return row(current) == choice
     }
 
     private func isAvailable(_ track: Track) -> Bool {
@@ -433,7 +495,19 @@ final class IntegrationBridge {
         guard choice.isEnabled, choice != .nowPlaying, let layout = scope.displayLayout,
               scope.displayed?.contains(choice) == true, let page = currentPage(),
               page.scope == scope, page.scope.displayLayout == layout, page.rows.contains(choice) else { return nil }
+        if case .song = choice {
+            guard let live = layout.displayPage(from: self), live.scope == scope,
+                  live.rows.contains(choice), matchesHighlight(choice) else { return nil }
+        }
         return .init(choice: choice, scope: scope, revision: configuration?.commandRevision?(), currentPage: currentPage)
+    }
+
+    private func matchesHighlight(_ choice: CarPlayNavigation.Choice) -> Bool {
+        switch choice {
+        case .song(let row, .recent), .song(let row, .favourites):
+            configuration?.listeningSource?()?.stillOffers(row) == true
+        default: true
+        }
     }
 
     @discardableResult
@@ -465,7 +539,7 @@ final class IntegrationBridge {
             browse(limit: Self.browseLimit)
         }
         try checkPending(selection)
-        guard let page, page.scope == scope, page.rows.contains(choice) else {
+        guard let page, page.scope == scope, page.rows.contains(choice), matchesHighlight(choice) else {
             throw IntegrationError.contentUnavailable
         }
         // No suspension between the last revision check and the callback.

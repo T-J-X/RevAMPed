@@ -4,7 +4,7 @@ import Testing
 @testable import ListeningBridge
 @testable import LibraryStore
 
-@Suite("Commands pending before CarPlay admission")
+@Suite("CarPlay command admission and playback")
 struct MusicCommandRevisionTests {
     private let context = MusicCommandContext(
         contextID: UUID(), profileGeneration: UUID(), accountID: nil,
@@ -54,6 +54,64 @@ struct MusicCommandRevisionTests {
         let dispatched = fence.recordDispatch(current)
         #expect(dispatched && fence.didDispatch(current))
         #expect(fence.revision == latest)
+    }
+
+    @Test(arguments: [MusicUserCommand.namedTrack("song"), .namedPlaylist("playlist"), .namedAlbum("album")], [false, true])
+    func phonePauseSupersedesDevicePlayback(_ command: MusicUserCommand, dispatched: Bool) throws {
+        var fence = MusicIntentCommandFence()
+        let device = MusicCommandContext(contextID: UUID(), profileGeneration: UUID(), accountID: nil,
+            authorizationAccountID: nil, deviceLibraryID: .init(rawValue: UUID()), devicePlaylistSessionID: UUID(),
+            collectionSessionID: UUID(), systemPlaybackSessionID: UUID())
+        let cancellation = MusicIntentCancellation()
+        let pending = fence.admit(command, context: device, snapshot: .init(), queueRevisionID: queueRevision,
+                                  isShuffled: false, eligible: true)
+        let claim = try #require(pending)
+        if dispatched {
+            let accepted = fence.recordDispatch(claim)
+            #expect(accepted)
+        }
+        try fence.requireOwnership(of: claim, in: device, cancellation: cancellation)
+        let pause = fence.admit(.pause, context: device, snapshot: .init(), queueRevisionID: queueRevision,
+                                isShuffled: false, eligible: true)
+        let current = try #require(pause)
+        #expect(throws: CancellationError.self) {
+            try fence.requireOwnership(of: claim, in: device, cancellation: cancellation)
+        }
+        #expect(fence.isCurrent(current) && !fence.didDispatch(claim) && !cancellation.isCancelled)
+    }
+
+    @Test func changedSessionStillRequiresANewSelection() throws {
+        var fence = MusicIntentCommandFence()
+        let admitted = admit(.namedPlaylist("playlist"), to: &fence)
+        let claim = try #require(admitted)
+        let replacement = MusicCommandContext(contextID: context.contextID, profileGeneration: context.profileGeneration,
+            accountID: context.accountID, authorizationAccountID: context.authorizationAccountID,
+            deviceLibraryID: context.deviceLibraryID, devicePlaylistSessionID: UUID(),
+            collectionSessionID: context.collectionSessionID, systemPlaybackSessionID: context.systemPlaybackSessionID)
+        fence.retire()
+        #expect(throws: MusicIntentError.contextChanged) {
+            try fence.requireOwnership(of: claim, in: replacement, cancellation: .init())
+        }
+        #expect(throws: CancellationError.self) {
+            try fence.requireOwnership(of: claim, in: context, cancellation: .init())
+        }
+    }
+
+    @Test func cancelledCallerCannotAcceptAStillCurrentCommand() async throws {
+        var fence = MusicIntentCommandFence()
+        let admitted = admit(.namedTrack("song"), to: &fence)
+        let claim = try #require(admitted)
+        let cancellation = MusicIntentCancellation()
+        cancellation.cancel()
+        #expect(throws: CancellationError.self) {
+            try fence.requireOwnership(of: claim, in: context, cancellation: cancellation)
+        }
+        let task = Task { [fence, context] in
+            withUnsafeCurrentTask { $0?.cancel() }
+            try fence.requireOwnership(of: claim, in: context, cancellation: .init())
+        }
+        await #expect(throws: CancellationError.self) { try await task.value }
+        #expect(fence.isCurrent(claim))
     }
 
     @Test func refusalAndOldCleanupPreservePendingTapsButFullRetirementCancelsThem() throws {

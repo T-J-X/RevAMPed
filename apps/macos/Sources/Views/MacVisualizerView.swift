@@ -45,11 +45,12 @@ struct MacVisualizerView: View {
         mode != .off && isVisible && drawableIsVisible && suspensionReason == nil && status.failure == nil
     }
 
-    private var requestsMotion: Bool {
-        canRender && !reduceMotion && model.transport.isActivelyPlaying
+    private func activity(for report: PrismVisualizerStatus) -> PrismVisualizerActivity {
+        .init(quality: mode.quality, status: report, canRender: canRender,
+              isActivelyPlaying: model.transport.isActivelyPlaying, reduceMotion: reduceMotion)
     }
 
-    private var shouldSample: Bool { requestsMotion && status.isAnimating }
+    private var shouldSample: Bool { activity(for: status).requestsLevels }
 
     private var drawingSuspensionReason: String? {
         suspensionReason ?? (drawableIsVisible || mode == .off ? nil : "Paused while the visualizer is offscreen.")
@@ -85,7 +86,8 @@ struct MacVisualizerView: View {
                             MacVisualizerSurface(visualization: model.transport.visualization, palette: palette,
                                                  quality: quality, style: model.visualizerPreferences.style,
                                                  colors: overrideColors,
-                                                 isActive: requestsMotion, isSampling: shouldSample, status: rendererStatusBinding)
+                                                 isActive: activity(for: status).requestsMotion,
+                                                 isSampling: shouldSample, status: rendererStatusBinding)
                                 .id(MacVisualizerRendererIdentity(mode: mode, generation: rendererGeneration))
                         } else {
                             MacVisualizerPlaceholder(mode: mode, failure: status.failure, suspensionReason: drawingSuspensionReason)
@@ -98,7 +100,7 @@ struct MacVisualizerView: View {
                         RoundedRectangle(cornerRadius: 20)
                             .strokeBorder(.primary.opacity(0.12), lineWidth: 1)
                     }
-                    .onScrollVisibilityChange(threshold: 0.1) { visible in
+                    .onScrollVisibilityChange(threshold: PrismVisualizerActivity.minimumVisibleFraction) { visible in
                         guard drawableVisibilityGeneration == visibilityGeneration, mode == requestedMode,
                               model.visualizerPreferences.contextID == context else { return }
                         let wasVisible = drawableIsVisible
@@ -207,7 +209,7 @@ struct MacVisualizerView: View {
                   model.visualizerPreferences.style == style,
                   overrideColors == colors, palette == artwork else { return }
             status = value
-            model.setVisualizationEnabled(requestsMotion && value.isAnimating, requester: visualizationRequesterID)
+            model.setVisualizationEnabled(activity(for: value).requestsLevels, requester: visualizationRequesterID)
         })
     }
 }
@@ -280,8 +282,8 @@ private struct MacVisualizerSurface: View {
     @Binding var status: PrismVisualizerStatus
 
     var body: some View {
-        let levels = visualization.snapshot
-        let available = isSampling && levels.isAvailable && levels.rms.isFinite && levels.peak.isFinite
+        let levels = isSampling ? visualization.snapshot : .unavailable
+        let available = levels.isAvailable && levels.rms.isFinite && levels.peak.isFinite
         PrismVisualizerView(palette: palette,
                             rms: available ? levels.rms : nil,
                             peak: available ? levels.peak : nil,
@@ -431,8 +433,8 @@ private struct MacVisualizerSignalStatus: View {
     let sampling: Bool
 
     var body: some View {
-        let levels = visualization.snapshot
-        Text(sampling && levels.isAvailable && levels.rms.isFinite && levels.peak.isFinite
+        let levels = sampling ? visualization.snapshot : .unavailable
+        Text(levels.isAvailable && levels.rms.isFinite && levels.peak.isFinite
              ? "Measured post-EQ response · abstract visualization."
              : "Ambient artwork · no measured audio response.")
             .font(.caption)

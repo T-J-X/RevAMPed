@@ -140,6 +140,64 @@ struct LocalArtworkTests {
         #expect(rebound.artworkRevision == palette.artworkRevision)
     }
 
+    @Test(arguments: [false, true])
+    func alternateSizePreservesPendingAndCachedLocalPalette(cold: Bool) async throws {
+        let directory = root()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let original = try image(width: 1600, height: 800)
+        let local = try identity(original), source = track().id
+        let gate = FirstLocalResultGate<ArtworkPalette?>()
+        let store = ArtworkStore(root: directory, maxMemoryBytes: 1_048_576, maxDiskBytes: 1_048_576,
+            paletteExtractor: { data, source in
+                await gate.holdFirst(await ArtworkPaletteExtractor.extract(from: data, source: source))
+            }, loader: { _, _ in nil })
+        if cold {
+            let prior = ArtworkStore(root: directory)
+            let saved = try #require(await prior.imageData(forLocal: local, data: original, pixelSize: 600))
+            try #require(await store.imageData(forLocal: local, data: nil, pixelSize: 600) == saved)
+        }
+        let pending = Task { await store.palette(forLocal: local, source: source, data: cold ? nil : original) }
+        await gate.waitUntilStarted()
+        // Now Playing asks for a larger cover while the 600 px palette is being extracted.
+        let cover = await store.imageData(forLocal: local, data: original, pixelSize: 1200)
+        await gate.finish()
+        let palette = try #require(await pending.value)
+        let sampled = try #require(await store.imageData(forLocal: local, data: nil, pixelSize: 600))
+        let larger = try #require(cover)
+        #expect(larger != sampled)
+        #expect(palette.artworkRevision == digest(sampled))
+        #expect(palette.source == source && palette.primary.red > 0.99)
+
+        // A subsequent size miss must also preserve an already cached palette.
+        #expect(await store.imageData(forLocal: local, data: original, pixelSize: 1600) != nil)
+        #expect(await store.palette(forLocal: local, source: source, data: nil) == palette)
+        #expect(await gate.calls == 1)
+    }
+
+    @Test func alternateSizeReplacementRetiresColdPaletteEvenAfterOriginalReturns() async throws {
+        let directory = root()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let red = try image(), blue = try image(blue: true), original = try identity(red)
+        let replacement = try identity(blue, library: original.libraryID, recording: original.recordingID)
+        let source = track().id, gate = FirstLocalResultGate<ArtworkPalette?>()
+        let prior = ArtworkStore(root: directory)
+        let saved = try #require(await prior.imageData(forLocal: original, data: red, pixelSize: 600))
+        let store = ArtworkStore(root: directory, maxMemoryBytes: 1_048_576, maxDiskBytes: 1_048_576,
+            paletteExtractor: { data, source in
+                await gate.holdFirst(await ArtworkPaletteExtractor.extract(from: data, source: source))
+            }, loader: { _, _ in nil })
+        try #require(await store.imageData(forLocal: original, data: nil, pixelSize: 600) == saved)
+        let pending = Task { await store.palette(forLocal: original, source: source, data: nil) }
+        await gate.waitUntilStarted()
+        #expect(await store.imageData(forLocal: replacement, data: blue, pixelSize: 1200) != nil)
+        #expect(await store.imageData(forLocal: original, data: red, pixelSize: 1200) != nil)
+        await gate.finish()
+        #expect(await pending.value == nil)
+        let current = try #require(await store.palette(forLocal: original, source: source, data: nil))
+        #expect(current.artworkRevision == digest(saved))
+        #expect(await gate.calls == 2)
+    }
+
     @Test func localAndPlexCachesHaveIndependentClearScopesAndColdOfflineReads() async throws {
         let directory = root()
         defer { try? FileManager.default.removeItem(at: directory) }

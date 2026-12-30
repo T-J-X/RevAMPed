@@ -6,7 +6,18 @@ Native implementation now exists alongside this instruction pack. Skill examples
 
 ## Active cloud inventory
 
-`python3 -B scripts/bootstrap_skills.py --check-project` checks the five included project-authored trees against the [lock](.agents/skills.lock.json) offline. Read the relevant entries below. Start with `revamped-player-experience` and `revamped-native-typography` for interface work, `revamped-audio-fidelity` for playback, `revamped-plex-integration` for provider calls and `revamped-playlist-sync` for ordered updates. Use each platform guide for host details.
+`python3 -B scripts/bootstrap_skills.py --check-project` verifies five original project-authored trees against the [historical lock](.agents/skills.lock.json) and three codec plus three experience skills against [separate SHA-256 pins](scripts/bootstrap_skills.py). Read the relevant entries below. Start with `revamped-player-experience` and `revamped-native-typography` for interface work, `revamped-audio-fidelity` for playback, `revamped-plex-integration` for provider calls and `revamped-playlist-sync` for ordered updates. Use each platform guide for host details.
+
+| Use this project skill | For |
+| --- | --- |
+| [FFmpeg transport](.agents/skills/revamped-ffmpeg-transport/SKILL.md) | Exact seeks, pipes, explicit recovery and stock versus patched decoder evidence |
+| [Codec qualification](.agents/skills/revamped-codec-qualification/SKILL.md) | PCM, lossless, lossy, multichannel and long-tail format controls, presentation timing and licensing |
+| [Spatial audio](.agents/skills/revamped-spatial-audio/SKILL.md) | Dolby Atmos and head-tracking evidence, native rendering, Basic and Full EQ, output profiles and sample-level comparisons |
+| [Prism materials](.agents/skills/revamped-prism-materials/SKILL.md) | Cover-derived colour, native glass hierarchy, semantic tints, contrast and focus |
+| [Playback motion](.agents/skills/revamped-playback-motion/SKILL.md) | Interruptible transitions, visualizer lifetimes, meter freshness and accessible energy limits |
+| [Library intelligence](.agents/skills/revamped-library-intelligence/SKILL.md) | Explainable local discovery, private listening and exact preview identity at dispatch |
+
+These are original, repository-scoped Markdown guides. They contain no plug-in, decoder, media or install script. Review changes against official references, run `python3 -B tests/verify-guidance.py` and verify the source inventory before accepting new pins. Keep the historical archive unchanged.
 
 The curated import omits 26 third-party trees, including the previous SwiftUI and screenshot helpers. Their paths below document the original bundle. No global skill or external account is assumed. Keep the full checks and their diagnostics intact. Skip automatic installation and lock refresh. Consult available official SDK documents and [verified tools](docs/TOOLCHAIN_BASELINE.md) where necessary.
 
@@ -20,7 +31,7 @@ python3 -B scripts/validate_pack.py --archive "$recovery_zip"
 python3 -B tests/verify-guidance.py
 ```
 
-The checks verify the pinned archive and lock, 31 skill trees and 206 files. Five project trees must be present locally. The curated checkout uses the archive to account for the remaining 26 trees, 51 references to their files and 20 handoff links. Validation does not extract, install or execute archived tools. The default checks still report missing local material. An archive match supplies provenance only and grants no new tool access.
+The checks verify the pinned archive and lock, 31 skill trees and 206 files. Five historical project trees must be present locally. The three current audio guides and three experience guides are checked separately. The curated checkout uses the archive to account for the remaining 26 trees, 51 references to their files and 20 handoff links. Validation does not extract, install or execute archived tools. The default checks still report missing local material. An archive match supplies provenance only and grants no new tool access.
 
 ## What was provisioned in September
 

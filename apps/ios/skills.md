@@ -2,7 +2,7 @@
 
 This is the iOS routing manifest, not a second installation of the skills.
 The authoritative installation/provenance records are [`../../skills.md`](../../skills.md) and `.agents/skills.lock.json`.
-Skill directory names refer to the lockfile. Only the five project-authored trees are present in this checkout.
+The historical lock supplies five project-authored trees. Six current project guides have separate pins.
 Read the available `SKILL.md` and its relevant references before starting work in that domain.
 
 Follow the [active queue](../../docs/POLISH_WORK_QUEUE.md) for assignments and the [shared contract](../../AGENTS.md) for current model and workflow guidance. Preserve [the production polish handover](../../docs/PRODUCTION_POLISH_HANDOVER.md) and [shared polish skill routing](../../skills.md#production-polish-routing--2026-09-30) as historical context.
@@ -13,7 +13,7 @@ Follow the [active queue](../../docs/POLISH_WORK_QUEUE.md) for assignments and t
 python3 -B scripts/bootstrap_skills.py --check-project
 ```
 
-This offline check covers the five project-authored skills. The curated import intentionally omits 26 third-party trees. Treat their entries below as historical reference topics. Do not install them automatically. Verify APIs against official documentation and the active SDK. Check the [toolchain baseline](../../docs/TOOLCHAIN_BASELINE.md) before claiming native tools or test results.
+This offline check covers eleven project guides. Use the [active catalog](../../skills.md#active-cloud-inventory) for FFmpeg, codec coverage, spatial audio, Prism materials, motion and local discovery. The curated import intentionally omits 26 third-party trees. Treat their entries below as historical reference topics. Do not install them automatically. Verify APIs against official documentation and the active SDK. Check the [toolchain baseline](../../docs/TOOLCHAIN_BASELINE.md) before claiming native tools or test results.
 Changed or incomplete existing trees are reported, not overwritten; investigate intentional changes rather than silently refreshing vendor hashes.
 Preserve provenance and licenses; do not replace pinned skills with arbitrary downloads or copy untrusted installation commands.
 Do not claim a skill was downloaded or tools were activated unless actual bootstrap/tool evidence supports that statement.

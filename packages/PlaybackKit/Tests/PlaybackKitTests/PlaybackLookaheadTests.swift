@@ -8,7 +8,7 @@ import Testing
 @MainActor @Suite(.serialized)
 struct PlaybackLookaheadTests {
     @Test func distinctSameFileAcquisitionsTransferWholeLifecycleWithoutResolvingAgain() async throws {
-        let file = try LookaheadFile(); defer { file.remove() }
+        let file = try PCMDecodeFile(); defer { file.remove() }
         let releases = LookaheadCounter(), calls = LookaheadCounter()
         let factory = PreparedPlaybackAssetFactory(), current = PlaybackSourceLifecycle()
         let box = LookaheadContext(), owner = PlaybackTransitionCoordinator(factory: factory)
@@ -79,7 +79,7 @@ struct PlaybackLookaheadTests {
     }
 
     @Test func deliberateResumeCanPrepareSameBoundaryAfterActualRetirement() async throws {
-        let file = try LookaheadFile(); defer { file.remove() }
+        let file = try PCMDecodeFile(); defer { file.remove() }
         let box = LookaheadContext(), owner = PlaybackTransitionCoordinator(), calls = LookaheadCounter(), releases = LookaheadCounter()
         let first = PlaybackSourceAcquisition(source: .local(file.url)) { await releases.increment() }
         let second = PlaybackSourceAcquisition(source: .local(file.url)) { await releases.increment() }
@@ -157,7 +157,7 @@ struct PlaybackLookaheadTests {
     }
 
     @Test func capturedExpiryRetiresIgnoredResolverAndOldExpiryCannotRetireReadyAsset() async throws {
-        let file = try LookaheadFile(); defer { file.remove() }
+        let file = try PCMDecodeFile(); defer { file.remove() }
         let box = LookaheadContext(), gate = LookaheadResolverGate(), releases = LookaheadCounter()
         defer { gate.finish(error: true) }
         let owner = PlaybackTransitionCoordinator()
@@ -184,7 +184,7 @@ struct PlaybackLookaheadTests {
     }
 
     @Test func failedOutgoingByteDrainBlocksNewLookaheadAndNeverRetriesRelease() async throws {
-        let file = try LookaheadFile(); defer { file.remove() }
+        let file = try PCMDecodeFile(); defer { file.remove() }
         let box = LookaheadContext(), old = PlaybackSourceLifecycle(), releases = LookaheadCounter(), calls = LookaheadCounter()
         let oldSource = PlaybackSourceAcquisition(source: .local(file.url)) { await releases.increment() }
         let oldTicket = PlaybackSourceResolutionTicket(generation: box.capture.generation, entry: box.capture.outgoing)
@@ -213,7 +213,7 @@ struct PlaybackLookaheadTests {
     }
 
     @Test func terminalReleaseFailureIsRecordedWithoutRetryAndDoesNotOccupyUndrainedCapacity() async throws {
-        let file = try LookaheadFile(); defer { file.remove() }
+        let file = try PCMDecodeFile(); defer { file.remove() }
         let box = LookaheadContext(), owner = PlaybackTransitionCoordinator(), calls = LookaheadCounter()
         let source = PlaybackSourceAcquisition(source: .local(file.url)) {
             await calls.increment(); throw LookaheadFailure.release
@@ -302,17 +302,6 @@ private enum LookaheadFailure: Error { case provider, release, drain, deadline }
         if !error, let source { completion?.resume(returning: source) }
         else { completion?.resume(throwing: LookaheadFailure.provider) }
     }
-}
-private struct LookaheadFile {
-    let root: URL
-    let url: URL
-    init() throws {
-        root = FileManager.default.temporaryDirectory.appendingPathComponent("RevAMPed-lookahead-\(UUID())", isDirectory: true)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        url = root.appendingPathComponent("unencoded.bin")
-        try Data((0..<64).map { UInt8($0) }).write(to: url)
-    }
-    func remove() { try? FileManager.default.removeItem(at: root) }
 }
 private enum LookaheadChange: CaseIterable, Sendable {
     case generation, registration, queueRevision, queueRevisionID, completionCycle

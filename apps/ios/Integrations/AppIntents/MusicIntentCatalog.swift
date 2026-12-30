@@ -268,6 +268,16 @@ struct MusicIntentCommandFence: Sendable {
 
     func isCurrent(_ claim: MusicUserCommandClaim) -> Bool { current == claim }
 
+    /// A newer phone command owns feedback in the same library. A changed
+    /// device, profile or playlist session still requires a fresh selection.
+    func requireOwnership(of claim: MusicUserCommandClaim, in context: MusicCommandContext,
+                          cancellation: MusicIntentCancellation) throws {
+        try Task.checkCancellation()
+        guard !cancellation.isCancelled else { throw CancellationError() }
+        guard claim.context == context else { throw MusicIntentError.contextChanged }
+        guard isCurrent(claim) else { throw CancellationError() }
+    }
+
     @discardableResult mutating func recordDispatch(_ claim: MusicUserCommandClaim) -> Bool {
         guard isCurrent(claim) else { return false }
         dispatchedID = claim.id

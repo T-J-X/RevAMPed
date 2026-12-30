@@ -271,7 +271,14 @@ public enum OutputRouteSelectionResult: Sendable {
 @MainActor
 public final class OutputRoutingCoordinator {
     public private(set) var desired: OutputDevicePreference
-    public private(set) var status: OutputRoutingStatus = .idle
+    public private(set) var status: OutputRoutingStatus = .idle {
+        didSet {
+            // Overlapping retries can supersede each other while both display .resolving.
+            if case .resolving = status { return }
+            settledStatus = status
+        }
+    }
+    private var settledStatus: OutputRoutingStatus = .idle
     public private(set) var inventory: OutputInventorySnapshot?
     public private(set) var context: OutputRoutingContext
     private let provider: any OutputInventoryProvider
@@ -292,9 +299,16 @@ public final class OutputRoutingCoordinator {
 
     /// An explicit person action may preserve already-playing intent after current, valid native configuration.
     public func select(_ preference: OutputDevicePreference, in expectedContext: OutputRoutingContext) async {
-        guard context == expectedContext else { return }
-        desired = preference
+        guard context == expectedContext, !Task.isCancelled else { return }
+        commitPreference(preference)
         await resolve(reason: .userSelection, in: expectedContext)
+    }
+
+    private func commitPreference(_ preference: OutputDevicePreference) {
+        // A committed choice can be interrupted before configuration. Keep the actual
+        // device cache, but never present the old status as acceptance of a new choice.
+        if desired != preference { status = .idle }
+        desired = preference
     }
 
     /// Resolve first, then synchronously admit and commit an explicit choice through the existing
@@ -319,7 +333,7 @@ public final class OutputRoutingCoordinator {
 
         // This is the accepted-intent boundary. Callback reentry may retire subsequent effects,
         // but must not turn an already committed choice into a claimed zero-effect rejection.
-        desired = preference
+        commitPreference(preference)
         persist(preference)
         var nativeResult: OutputRouteApplyResult?
         var cached = false
@@ -479,25 +493,25 @@ public final class OutputRoutingCoordinator {
     }
 
     private func resolve(reason: OutputRouteCommandReason, in expectedContext: OutputRoutingContext) async {
-        guard context == expectedContext else { return }
+        guard context == expectedContext, !Task.isCancelled else { return }
         let token = UUID()
         generation = token
         status = .resolving
-        do {
-            try Task.checkCancellation()
-            let snapshot = try await provider.snapshot()
-            try Task.checkCancellation()
-            guard generation == token, context == expectedContext else { return }
-            inventory = snapshot
-            apply(snapshot, reason: reason, token: token)
-        } catch {
-            guard generation == token, context == expectedContext else { return }
-            confirmedUID = nil
-            configuredUID = nil
-            configuredHardwareID = nil
+        let snapshot = try? await provider.snapshot()
+        guard generation == token, context == expectedContext else { return }
+        // A cancelled read can return a snapshot or throw. Neither proves device loss.
+        guard !Task.isCancelled else {
+            status = settledStatus
+            return
+        }
+        guard let snapshot else {
+            clearSelectionConfiguration()
             status = .unavailable(.inventoryUnavailable)
             transport.pauseForOutputSafety(issue: .inventoryUnavailable, context: context)
+            return
         }
+        inventory = snapshot
+        apply(snapshot, reason: reason, token: token)
     }
 
     /// An observer delivers a fresh snapshot under the current authority context. Never auto-resume on hot-plug.

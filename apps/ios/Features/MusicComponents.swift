@@ -397,13 +397,14 @@ struct TrackActions: View {
 
     var body: some View {
         let context = model.libraryPresentationID
+        let catalogRevision = model.listeningCatalogRevision
         let queueRequest = DeviceQueueActionRequest(model: model, tracks: [track])
         let openingMountID = queueMenuMountID
         Menu {
             if model.isUsingDeviceLibrary {
                 if model.canPlay(track) {
                     playAction(context: context)
-                    songMixAction(context: context, mount: openingMountID)
+                    songMixAction(context: context, catalogRevision: catalogRevision, mount: openingMountID)
                     if let queueRequest, let openingMountID {
                         DeviceQueueActions(model: model, request: queueRequest, playbackPolicy: playbackPolicy, isCurrentMount: {
                             queueMenuVisible && queueMenuMountID == openingMountID && !hasActionPresentation
@@ -438,7 +439,7 @@ struct TrackActions: View {
                 }
             } else if model.canStart(track, policy: playbackPolicy) {
                 playAction(context: context)
-                songMixAction(context: context, mount: openingMountID)
+                songMixAction(context: context, catalogRevision: catalogRevision, mount: openingMountID)
                 if !model.isPersonalQueue {
                     Button("Play next", systemImage: "text.line.first.and.arrowtriangle.forward") {
                         append(playNext: true, context: context, mountID: openingMountID)
@@ -537,12 +538,14 @@ struct TrackActions: View {
         .onChange(of: track.id) { _, _ in resetActions() }
     }
 
-    private func songMixAction(context: UUID, mount: UUID?) -> some View {
+    private func songMixAction(context: UUID, catalogRevision: UUID, mount: UUID?) -> some View {
         Button("Make a Song Mix", systemImage: "music.note.list") {
             guard scenePhase == .active, queueMenuVisible, let mount, mount == queueMenuMountID,
-                  !hasActionPresentation, context == model.libraryPresentationID, model.canPlay(track) else { return }
-            mix = SongMixRequest(track: track, contextID: context,
+                  !hasActionPresentation else { return }
+            let request = SongMixRequest(track: track, contextID: context, catalogRevision: catalogRevision,
                 retainedOnly: !model.isUsingDeviceLibrary && playbackPolicy == .downloadedOnly)
+            guard request.isCurrent(in: model) else { return }
+            mix = request
         }
         .accessibilityIdentifier("track.songMix")
     }

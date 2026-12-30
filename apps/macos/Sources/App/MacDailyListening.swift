@@ -7,8 +7,9 @@ enum MacListeningSource: Hashable, Sendable {
     case plex(PlexListeningPrincipal, server: String, library: String)
 
     func plexRecording(for id: MediaID) -> ListeningRecordingID? {
-        guard case let .plex(principal, server, library) = self, id.account == principal.personID,
-              id.server == server, id.library == library,
+        guard case let .plex(principal, server, library) = self,
+              id.account.utf8.elementsEqual(principal.personID.utf8),
+              id.server.utf8.elementsEqual(server.utf8), id.library.utf8.elementsEqual(library.utf8),
               let recording = try? PlexListeningRecording(principal: principal, serverMachineID: server,
                                                           libraryID: library, recordingKey: id.key) else { return nil }
         return .plex(recording)
@@ -19,7 +20,8 @@ enum MacListeningSource: Hashable, Sendable {
         case let (.device(library, _), .device(record)) where record.libraryID == library:
             return record.mediaID
         case let (.plex(principal, server, library), .plex(record))
-            where record.principal == principal && record.serverMachineID == server && record.libraryID == library:
+            where record.principal == principal && record.serverMachineID.utf8.elementsEqual(server.utf8)
+                && record.libraryID.utf8.elementsEqual(library.utf8):
             return .init(account: principal.personID, server: server, library: library, key: record.recordingKey)
         default: return nil
         }
@@ -47,6 +49,11 @@ struct MacDailyListening: Equatable, Sendable {
     }
 
     let source: MacListeningSource
+    // A refreshed catalogue can look equal even when an opaque key has
+    // changed bytes. Check its revision before comparing the song arrays.
+    var catalogRevision: UUID? = nil
+    // Undo can restore every occurrence without restoring an older action.
+    var queueRevision: UUID? = nil
     let tracks: [Track]
     var records: [LocalMusicRecord] = []
     var retained: [Track] = []
@@ -105,7 +112,10 @@ struct MacDailyListening: Equatable, Sendable {
             var saved = [MediaID: Track]()
             for track in retained where source.plexRecording(for: track.id) != nil {
                 guard !Task.isCancelled else { return empty }
-                guard readyIDs?.contains(track.id) != false else { continue }
+                if let readyIDs {
+                    guard let index = readyIDs.firstIndex(of: track.id),
+                          readyIDs[index].hasSameSource(as: track.id) else { continue }
+                }
                 if let editions {
                     guard let edition = editions[track.id], track.matchesRetainedOriginal(edition) else { continue }
                 }
@@ -143,7 +153,7 @@ struct MacDailyListening: Equatable, Sendable {
         }
         let rated = eligible.values.contains { ($0.rating?.halfStars ?? 0) >= 8 }
         let known = history.filter { id, fact in
-            guard let track = candidate(id) else { return false }
+            guard let track = candidate(id), track.id.hasSameSource(as: id) else { return false }
             return PersonalDiscovery.acceptsHistorySignal(for: track, fact: fact, favourite: liked.contains(id), day: day)
         }
         let excluded = Set(queue.map(\.track.id))
@@ -206,8 +216,9 @@ struct MacDailyListening: Equatable, Sendable {
                     seeds.insert(entry.track.id)
                 }
             }
-            for playlist in playlists where !playlist.isSmart && playlist.id.account == principal.personID &&
-                playlist.id.server == server {
+            for playlist in playlists where !playlist.isSmart &&
+                playlist.id.account.utf8.elementsEqual(principal.personID.utf8) &&
+                playlist.id.server.utf8.elementsEqual(server.utf8) {
                 guard !Task.isCancelled else { return empty }
                 collect(playlist.entries)
             }
@@ -242,11 +253,14 @@ struct MacSongMixSource: Equatable, Sendable {
         case let (.device(library, session), .device(registered, epoch)):
             guard owner.policy == .automatic, library == registered, session == epoch else { return nil }
         case let (.plex(principal, server, library), .server(person, selectedServer, selectedLibrary, saved)):
-            guard source.plexRecording(for: track.id) != nil, principal.personID == person else { return nil }
+            guard source.plexRecording(for: track.id) != nil, principal.personID.utf8.elementsEqual(person.utf8)
+            else { return nil }
             if owner.policy == .downloadedOnly {
                 guard saved != nil else { return nil }
             } else {
-                guard server == selectedServer, library == selectedLibrary else { return nil }
+                guard let selectedServer, let selectedLibrary,
+                      server.utf8.elementsEqual(selectedServer.utf8),
+                      library.utf8.elementsEqual(selectedLibrary.utf8) else { return nil }
             }
         default: return nil
         }

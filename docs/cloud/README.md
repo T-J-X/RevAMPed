@@ -18,7 +18,7 @@ Start from the [active board](../POLISH_WORK_QUEUE.md) and [toolchain](../TOOLCH
 
 ## Reproduce in a private Linux workspace
 
-Verify [toolchain selection](../TOOLCHAIN_BASELINE.md#current-cloud-checks--28-december-2026) in the shell used for the run. The approved Swift executables may be outside the default `PATH`. The root manifest is for portable testing only. The original Apple Xcode projects and package manifests remain the native entry points. Use Swift 6.4.4, Python 3, Clang, GCC, Git, plutil, FFmpeg and ffprobe. The Swift dependencies are pinned. Use the existing external SwiftPM cache with `--swift-cache` when available. Only public package sources may be needed on a cold build. All fixtures are synthetic.
+Verify [toolchain selection](../TOOLCHAIN_BASELINE.md#current-cloud-checks--2830-december-2026) in the shell used for the run. The approved Swift executables may be outside the default `PATH`. The root manifest is for portable testing only. The original Apple Xcode projects and package manifests remain the native entry points. Use Swift 6.4.4, Python 3, Clang, GCC, Git, plutil, FFmpeg and ffprobe. The Swift dependencies are pinned. Use the existing external SwiftPM cache with `--swift-cache` when available. Only public package sources may be needed on a cold build. All fixtures are synthetic.
 
 ```sh
 python3 -B scripts/bootstrap_skills.py --check-project

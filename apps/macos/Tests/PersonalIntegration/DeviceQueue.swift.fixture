@@ -279,6 +279,7 @@ private extension String {
 }
 
 // INSERT Device fileprivate struct MacDevicePlaylistContext:
+// INSERT Device private enum MacDevicePlaylistRowAction
 @MainActor private final class DeviceActions {
     let model: ReviewHost
     let snapshot: DevicePlaylistSnapshot
@@ -294,6 +295,26 @@ private extension String {
     }
 
     // INSERT Device private func submit(_ snapshot:
+    // INSERT Device private func rowAction(from playlist:
+
+    var selection: Set<UUID> = []
+    var query = ""
+    let filtered = MacOrderedSearch<DevicePlaylistResolvedEntry>()
+    var visibleRows: [DevicePlaylistResolvedEntry] { filtered.rows }
+    var edit: Task<Bool, Never>?
+
+    // Keep the view's captured command and the real model/store. Only the
+    // SwiftUI progress indicator, refresh and error presentation are absent.
+    private func mutate(_ operation: @escaping @MainActor (MacDevicePlaylistContext) async -> Bool) {
+        guard let context else { return }
+        edit = Task { await operation(context) }
+    }
+
+    func capturedEdit() -> (Set<UUID>, MacDevicePlaylistRowAction) -> Void { rowAction(from: snapshot.playlist) }
+    func removalAction() -> (Set<UUID>) -> Void {
+        let editRows = capturedEdit()
+        return { editRows($0, .remove) }
+    }
 
     func tap(_ tap: MacPersonalJourney.DeviceTap) {
         let ids: Set<UUID> = [snapshot.entries[2].id, snapshot.entries[1].id]
@@ -333,6 +354,88 @@ extension MacPersonalJourney {
         return (DeviceActions(app, snapshot: view), old)
     }
 
+    @Test func devicePlaylistRemovalKeepsHiddenAndRepeatedSelectionsIntact() async throws {
+        let (view, old) = try await playlistDetail()
+        let rows = view.snapshot.entries, selected: Set<UUID> = [rows[1].id, rows[2].id]
+        let repeated = rows[0].record.id, model = view.model.deviceCollection
+        let journal = model.journal
+        view.selection = selected
+        view.filtered.update(rows, term: "", accepts: { _, _ in true })
+        let oldMenu = view.removalAction()
+        view.query = "repeated"
+        let search = view.filtered.update(rows, term: view.query, accepts: { row, _ in row.record.id == repeated })
+        view.removalAction()(selected)
+        #expect(view.edit == nil)
+        await search?.value
+        #expect(view.visibleRows.map(\.id) == [rows[0].id, rows[2].id])
+        view.removalAction()(selected)      // Delete and the selection bar
+        view.removalAction()([rows[2].id])  // Context menu with only the visible subset
+        #expect(view.selection == selected && view.edit == nil && view.errorMessage != nil)
+        view.selection = [rows[2].id]
+        oldMenu(selected)
+        let secondCopy = view.removalAction()
+        view.selection = [rows[0].id]
+        secondCopy([rows[2].id])
+        #expect(view.edit == nil && model.journal == journal)
+
+        view.selection = [rows[2].id]
+        view.removalAction()(view.selection)
+        let edit = try #require(view.edit)
+        try #require(await edit.value)
+        #expect(model.playlist(view.playlistID)?.entries.map(\.id) == [rows[0].id, rows[1].id])
+        try #require(await model.undo(view.playlistID))
+        #expect(model.playlist(view.playlistID) == view.snapshot.playlist)
+        #expect(view.model.playback.snapshot == old)
+    }
+
+    @Test func devicePlaylistMovesUseOnlyTheReviewedOccurrenceOrder() async throws {
+        let (view, queue) = try await playlistDetail()
+        let model = view.model.deviceCollection, reviewed = view.snapshot.playlist
+        let rows = view.snapshot.entries, ids = rows.map(\.id)
+        let last: Set<UUID> = [ids[2]]
+        view.selection = last
+        view.filtered.update(rows, term: "", accepts: { _, _ in true })
+        let menu = view.capturedEdit()
+        view.selection = [ids[0]]
+        menu(last, .front)
+        view.selection = last
+        view.query = "all"
+        let search = view.filtered.update(rows, term: view.query, accepts: { _, _ in true })
+        await search?.value
+        menu(last, .front)
+        view.capturedEdit()(last, .earlier)
+        #expect(view.edit == nil && view.selection == last)
+
+        view.query = ""
+        view.filtered.update(rows, term: "", accepts: { _, _ in true })
+        let moves: [(MacDevicePlaylistRowAction, Int, [Int])] = [
+            (.front, 2, [2, 0, 1]), (.end, 0, [1, 2, 0]),
+            (.earlier, 2, [0, 2, 1]), (.later, 0, [1, 0, 2])
+        ]
+        for (action, index, expected) in moves {
+            view.selection = [ids[index]]
+            view.capturedEdit()(view.selection, action)
+            let edit = try #require(view.edit)
+            try #require(await edit.value)
+            #expect(model.playlist(reviewed.id)?.entries.map(\.id) == expected.map { ids[$0] })
+            try #require(await model.undo(reviewed.id))
+            #expect(model.playlist(reviewed.id) == reviewed)
+            view.edit = nil
+        }
+
+        // Another window moves a copy while the old table is still displayed.
+        view.selection = last
+        let stale = view.capturedEdit()
+        try #require(await model.move(last, in: reviewed, after: nil))
+        let journal = model.journal
+        stale(last, .earlier)
+        let rejected = try #require(view.edit)
+        let accepted = await rejected.value
+        #expect(!accepted && model.journal == journal && view.selection == last)
+        #expect(model.playlist(reviewed.id)?.entries.map(\.id) == [ids[2], ids[0], ids[1]])
+        #expect(view.model.playback.snapshot == queue)
+    }
+
     @Test(arguments: DeviceTap.allCases, DeviceChange.allCases)
     func devicePlaylistRetainsTheDisplayedOrder(tap: DeviceTap, change: DeviceChange) async throws {
         let entered = AsyncStream<Void>.makeStream()
@@ -351,16 +454,16 @@ extension MacPersonalJourney {
         case .unrelated:
             _ = try #require(await collection.create(title: "Another list"))
         case .removal:
-            try #require(await collection.remove([last], from: list))
+            try #require(await collection.remove([last], from: view.snapshot.playlist))
         case .reordered:
-            try #require(await collection.move([last], in: list, after: nil))
+            try #require(await collection.move([last], in: view.snapshot.playlist, after: nil))
         case .deleted:
             try #require(await collection.delete(list))
         case .pending, .otherPending:
             edit = Task {
                 defer { entered.continuation.finish() }
                 if change == .otherPending { return await collection.create(title: "Separate list") != nil }
-                return await collection.remove([last], from: list)
+                return await collection.remove([last], from: view.snapshot.playlist)
             }
             for await _ in entered.stream {}
             #expect(collection.isWorking && collection.playlist(list) == view.snapshot.playlist)
@@ -369,7 +472,7 @@ extension MacPersonalJourney {
             await collection.activate(library: list.libraryID, projection: try #require(app.deviceMusicProjection))
         }
         view.tap(tap)
-        await app.playbackTask?.value
+        await app.latestPlaybackTask?.value
         release.continuation.finish()
         if let edit { try #require(await edit.value) }
         let admitted = change == .none || change == .unrelated || change == .otherPending
@@ -392,9 +495,9 @@ extension MacPersonalJourney {
         let (view, old) = try await playlistDetail()
         let app = view.model, command = app.commandID
         view.tap(tap)
-        try #require(app.commandID != command && app.playbackTask != nil)
+        try #require(app.commandID != command && app.latestPlaybackTask != nil)
         app.deviceCollection.deactivate()
-        await app.playbackTask?.value
+        await app.latestPlaybackTask?.value
         #expect(app.playback.snapshot == old)
     }
 
@@ -407,7 +510,7 @@ extension MacPersonalJourney {
         let order = view.snapshot.entries
         view.tap(tap)
         try #require(app.commandID != command)
-        let player = try #require(app.playbackTask)
+        let player = try #require(app.latestPlaybackTask)
         // The edit starts on this actor before the queued player task can run.
         // Hold publication through dispatch. Only the edited playlist may pause.
         let observed = Task { @MainActor in
@@ -419,7 +522,7 @@ extension MacPersonalJourney {
         if unrelated {
             _ = try #require(await collection.create(title: "Separate list"))
         } else {
-            try #require(await collection.remove([order[2].id], from: view.playlistID))
+            try #require(await collection.remove([order[2].id], from: view.snapshot.playlist))
         }
         #expect(await observed.value)
         #expect(app.musicSearchScope == scope && app.deviceMusicProjection?.generation == generation)

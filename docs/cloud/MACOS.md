@@ -6,6 +6,8 @@ C06b through C06i continue the original [RevAMPedMacApp](../../apps/macos/Source
 
 | Entry point | Expected behavior |
 | --- | --- |
+| Search and Command Search | Open a result, then refresh the library so a different edition or part replaces that result. The older menu must never start the replacement. Check downloaded rows against the exact library and recording. |
+| Saved playlist edits | Reorder two occurrences while an earlier selection is on screen. Try the old move, delete and undo actions. Neither a different duplicate nor a replacement playlist should change. Reopen the current playlist and edit it normally. |
 | Settings → Connected Services | Plex connection, profile, retry and disconnection stay here. Offline listening explains the current restriction on new Plex downloads. Add Music Files opens the existing importer. The user explicitly selects On This Mac before importing owned DRM-free files. |
 | Settings → Connected Services → Plex | Refresh a previously selected server or library. If it disappears, choose a replacement explicitly, even when the only remaining server uses an identical library number. |
 | On This Mac → Add Music | Choose or drop up to 256 files at a time. Larger selections need separate imports. |
@@ -32,6 +34,25 @@ C06b through C06i continue the original [RevAMPedMacApp](../../apps/macos/Source
 | Now Playing → Lyrics | ⌥⌘J jumps to the current timed line without seeking or enabling automatic following. VoiceOver retains manual navigation. Reduce Motion removes animated following. |
 
 Track identity checks use the shared original-matching API before queue admission and at the library’s playback lease. A refreshed title or rating can refer to the same original. A known change of part, path or byte count cannot silently substitute another recording.
+
+## Equalizer and output changes
+
+1. Open the Equalizer while playing a synthetic fixture. Shape the ten bands in Full, switch to Basic and move Bass, Midrange and Treble one at a time. Return to Full. Each active band in a zone moves by the same offset. The original slope, untouched bands, preamp and bypass state survive. If a band reaches a limit, the whole group stops. At low sample rates the unavailable bands retain their values.
+2. Start an edit on output A. Switch to B and back, then finish the old edit or submit a delayed assignment. Neither action should change the new draft or stored assignments. Repeat with a preset change and a numeric field in focus. Test keyboard input and VoiceOver. With Increase Contrast, the enabled response curve is a solid primary stroke and the bypassed curve is dashed.
+3. Open the native route picker over a named profile, then cancel. While the destination is unverified, the app falls back to the global default unless an explicit session draft is active. A cached device name cannot authorize a new assignment. Confirm a device, then test its saved settings. A cancelled inventory query alone must not interrupt a healthy output. Actual loss must pause audio.
+4. Switch between System Default and an identified output while a live seek is pending. A late seek callback must not restart the old item. Explicit Play should retry the requested position. As a control, a confirmed change during steady playback should restore that playback once.
+5. On iPhone and iPad, run the existing navigation test `testEqualizerFaderDragAndSliderFallback` with a synthetic library. Check Basic and Full at large accessibility sizes, compact width and right-to-left layout. Record the active mode, sample rate, input method and result without output identifiers.
+
+6. On a synthetic 32,001 Hz input, set 16 kHz to +12 dB with the other bands and preamp flat. With Auto Headroom on, check the narrow peak near −1 dB. Repeat at 32,000 Hz. The top band should become unavailable and keep the saved gain. Record the actual processing rate if the device resamples the input.
+7. Drag rapidly, bypass, resize and reopen the graph. Verify that only the final setting appears. Check the far ends of both axes and the highest and lowest displayed gains at compact widths, with an enlarged font and with Increase Contrast. Labels should drop out before overlapping. Check the spoken curve summary against the visible values.
+
+The portable tests exercise the common settings, C processing, route coordinator and extracted controller behavior. Apple UI, HAL routing and acoustic results require separate evidence.
+
+### Short clips and restarted selections
+
+On a Mac with an authorized synthetic library, use an 8,191-frame 48 kHz clip. The scrubber midpoint should select about 85.3 ms. Check both labels, VoiceOver adjustments, keyboard steps and a drag while paused. Repeat after duration becomes unknown. The control should disable and announce the unavailable duration until a valid value returns.
+
+While dragging, restart the same queue entry or let repeat select it again. Begin dragging the new selection and deliver the old slider’s final value and release. Only the new drag may commit a seek. Try a different entry, a temporary loss of seekability, and a keyboard adjustment after cancellation. The [playback boundary checks](BOUNDARY_REVIEW.md#remote-controls-and-tail-first-playback) cover phone and range-loader fixtures separately.
 
 ## Changing the queue without an output
 

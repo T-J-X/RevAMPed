@@ -118,35 +118,88 @@ static void measureSample(BlockEnergy *energy, double sample) {
     }
 }
 
-static REVEQBiquad peak(double sampleRate, double frequency, double gain) {
-    REVEQBiquad result = {1, 0, 0, 0, 0};
-    if (gain == 0 || frequency >= sampleRate / 2) return result;
+bool REVEQBandIsActive(double sampleRate, uint32_t band) {
+    if (band >= REVEQBandCount || !isfinite(sampleRate) || sampleRate < 8000 || sampleRate > 768000)
+        return false;
+    // The pole distance test at Nyquist contains a squared angular gap.
+    // Keep 64 * sqrt(DBL_EPSILON) of relative separation so even the
+    // rounded coefficients have a resolvable gap. Stored gains are unchanged.
+    return sampleRate - 2 * centers[band] > sampleRate * 0x1p-20;
+}
+
+static REVEQBiquad peak(double sampleRate, unsigned band, double gain) {
+    const REVEQBiquad identity = {1, 0, 0, 0, 0};
+    if (gain == 0 || !REVEQBandIsActive(sampleRate, band)) return identity;
+
+    const double frequency = centers[band];
+    const bool upper = frequency > sampleRate * 0.25;
+    const double angle = 2 * M_PI * (upper ? sampleRate * 0.5 - frequency : frequency) / sampleRate;
     const double amplitude = pow(10, gain / 40);
-    const double omega = 2 * M_PI * frequency / sampleRate;
-    const double alpha = sin(omega) / (2 * M_SQRT2);
+    const double alpha = sin(angle) / (2 * M_SQRT2);
     const double a0 = 1 + alpha / amplitude;
+    REVEQBiquad result;
     result.b0 = (1 + alpha * amplitude) / a0;
-    result.b1 = (-2 * cos(omega)) / a0;
-    result.b2 = (1 - alpha * amplitude) / a0;
+    result.b1 = (upper ? 2 : -2) * cos(angle) / a0;
     result.a1 = result.b1;
     result.a2 = (1 - alpha / amplitude) / a0;
+    result.b2 = result.a2 - (result.b0 - 1);
+    // Check the rounded real quadratic, not just the ideal poles.
+    if (!(fabs(result.a2) < 1 && (1 - fabs(result.a1)) + result.a2 > 0))
+        return identity;
     return result;
 }
 
 static double filterResponseDB(const REVEQConfiguration *configuration, double frequency) {
-    const double omega = 2 * M_PI * frequency / configuration->sampleRate;
-    const double c1 = cos(omega), s1 = sin(omega);
-    const double c2 = cos(2 * omega), s2 = sin(2 * omega);
+    const double rate = configuration->sampleRate;
+    const bool upper = frequency > rate * 0.25;
+    const double angle = 2 * M_PI * (upper ? rate * 0.5 - frequency : frequency) / rate;
+    const double half = sin(angle * 0.5);
+    const double delta = -2 * half * half;
+    const double sine = sin(angle);
     double response = 0;
     for (unsigned band = 0; band < REVEQBandCount; ++band) {
-        REVEQBiquad c = configuration->bands[band];
-        const double nr = c.b0 + c.b1 * c1 + c.b2 * c2;
-        const double ni = -c.b1 * s1 - c.b2 * s2;
-        const double dr = 1 + c.a1 * c1 + c.a2 * c2;
-        const double di = -c.a1 * s1 - c.a2 * s2;
+        const REVEQBiquad c = configuration->bands[band];
+        if (c.b0 == 1 && c.b1 == c.a1 && c.b2 == c.a2) continue;
+        // Rotate numerator and denominator by one sample. Evaluate their
+        // real parts from the nearer endpoint using cos(x) - 1 directly.
+        const double nr = fma(delta, c.b0 + c.b2, (c.b0 + (upper ? -c.b1 : c.b1)) + c.b2);
+        const double dr = fma(delta, 1 + c.a2, (1 + (upper ? -c.a1 : c.a1)) + c.a2);
+        const double ni = (c.b0 - c.b2) * sine;
+        const double di = (1 - c.a2) * sine;
         response += 10 * log10((nr * nr + ni * ni) / (dr * dr + di * di));
     }
     return response;
+}
+
+// A narrow high band can fall between every point of a logarithmic scan.
+// Measure the complete cascade at its centers and refine the strongest
+// sampled peak. All of this runs during configuration, never per audio frame.
+static double estimatedPeakDB(const REVEQConfiguration *configuration) {
+    const double nyquist = configuration->sampleRate * 0.5;
+    const double factor = nyquist / 10;
+    const double step = pow(factor, 1.0 / 2048);
+    double peakDB = 0, best = 0;
+    for (unsigned point = 0; point <= 2048; ++point) {
+        const double frequency = point == 2048 ? nyquist : 10 * pow(factor, point / 2048.0);
+        const double db = filterResponseDB(configuration, frequency);
+        if (db > peakDB) { peakDB = db; best = frequency; }
+    }
+    for (unsigned i = 0; i < REVEQBandCount; ++i) {
+        if (!REVEQBandIsActive(configuration->sampleRate, i)) continue;
+        const double db = filterResponseDB(configuration, centers[i]);
+        if (db > peakDB) { peakDB = db; best = centers[i]; }
+    }
+    if (best == 0) return 0;
+    double low = best / step, high = fmin(nyquist, best * step);
+    for (unsigned i = 0; i < 16; ++i) {
+        const double third = (high - low) / 3;
+        const double left = filterResponseDB(configuration, low + third);
+        const double right = filterResponseDB(configuration, high - third);
+        peakDB = fmax(peakDB, fmax(left, right));
+        if (left < right) low += third;
+        else high -= third;
+    }
+    return peakDB;
 }
 
 void REVEQMakeConfiguration(double sampleRate, const double gains[REVEQBandCount],
@@ -158,18 +211,15 @@ void REVEQMakeConfiguration(double sampleRate, const double gains[REVEQBandCount
         ? sampleRate : 48000;
     configuration->enabled = enabled;
     preampDB = isfinite(preampDB) ? fmax(-24, fmin(0, preampDB)) : 0;
+    bool hasBoost = false;
     for (unsigned band = 0; band < REVEQBandCount; ++band) {
         const double gain = gains && isfinite(gains[band]) ? fmax(-12, fmin(12, gains[band])) : 0;
-        configuration->bands[band] = peak(configuration->sampleRate, centers[band], gain);
+        configuration->bands[band] = peak(configuration->sampleRate, band, gain);
+        if (configuration->bands[band].b0 > 1) hasBoost = true;
     }
     // A response-derived estimate plus 1 dB margin; this is not a true-peak limiter.
-    double maximumDB = 0;
-    for (unsigned point = 0; point <= 2048; ++point) {
-        const double frequency = 10 * pow(configuration->sampleRate / 20, point / 2048.0);
-        maximumDB = fmax(maximumDB, filterResponseDB(configuration, frequency));
-    }
-    const double needed = maximumDB + preampDB;
-    configuration->headroomDB = autoHeadroom && needed > 0.000001 ? -(needed + 1) : 0;
+    const double needed = enabled && autoHeadroom && hasBoost ? estimatedPeakDB(configuration) + preampDB : 0;
+    configuration->headroomDB = needed > 0.000001 ? -(needed + 1) : 0;
     configuration->linearGain = pow(10, (preampDB + configuration->headroomDB) / 20);
 }
 
@@ -335,6 +385,31 @@ static double runBank(FilterBank *bank, unsigned channel, double input) {
     return value;
 }
 
+// Compare only the DSP response. Padding and reported headroom can differ
+// without changing the signal, and saved controls do not affect dry bypass.
+static bool sameEQResponse(const REVEQConfiguration *a, const REVEQConfiguration *b) {
+    if (a->enabled != b->enabled) return false;
+    if (!a->enabled) return true;
+    if (a->linearGain != b->linearGain) return false;
+    for (unsigned i = 0; i < REVEQBandCount; ++i) {
+        const REVEQBiquad x = a->bands[i], y = b->bands[i];
+        if (x.b0 != y.b0 || x.b1 != y.b1 || x.b2 != y.b2 || x.a1 != y.a1 || x.a2 != y.a2)
+            return false;
+    }
+    return true;
+}
+
+static void beginPendingRamp(REVEQState *state) {
+    if (!state->hasPending || state->ramping) return;
+    state->hasPending = false;
+    if (sameEQResponse(&state->banks[state->active].configuration, &state->pending)) return;
+    FilterBank *incoming = &state->banks[1 - state->active];
+    memset(incoming, 0, sizeof *incoming);
+    incoming->configuration = state->pending;
+    state->ramping = true;
+    state->rampFrame = 0;
+}
+
 bool REVEQProcess(REVEQState *state, AudioBufferList *buffers, uint32_t frames, bool discontinuity) {
     if (!state) return false;
     if (!REVEQFormatSupported(state)) { clearVisualization(state); return false; }
@@ -356,14 +431,7 @@ bool REVEQProcess(REVEQState *state, AudioBufferList *buffers, uint32_t frames, 
             memset(state->banks[bank].z2, 0, sizeof state->banks[bank].z2);
         }
     }
-    if (state->hasPending && !state->ramping) {
-        FilterBank *incoming = &state->banks[1 - state->active];
-        memset(incoming, 0, sizeof *incoming);
-        incoming->configuration = state->pending;
-        state->hasPending = false;
-        state->ramping = true;
-        state->rampFrame = 0;
-    }
+    beginPendingRamp(state);
     unsigned long long overloads = 0;
     const bool meterEnabled = atomic_load_explicit(&state->visualizationEnabled, memory_order_acquire);
     const unsigned long long meterEpoch = atomic_load_explicit(&state->visualizationEpoch, memory_order_acquire);
@@ -399,6 +467,9 @@ bool REVEQProcess(REVEQState *state, AudioBufferList *buffers, uint32_t frames, 
         if (state->ramping && ++state->rampFrame >= state->rampLength) {
             state->active = 1 - state->active;
             state->ramping = false;
+            // Begin on the next frame when it is in this buffer. At the
+            // boundary, a newer command can still supersede the pending one.
+            if (frame + 1 < frames) beginPendingRamp(state);
         }
     }
     atomic_fetch_add_explicit(&state->overloads, overloads, memory_order_relaxed);

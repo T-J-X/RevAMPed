@@ -32,6 +32,14 @@ struct MacMusicIntentCommandFence: Sendable {
     func didDispatch(_ request: UUID) -> Bool { isCurrent(request) && dispatched == request }
 }
 
+/// A caller on another executor can withdraw its proposal until the last
+/// dispatch check. After that the player owns the load, even if the caller exits.
+private final class MacPlaybackCallerCancellation: Sendable {
+    private let state = Mutex(false)
+    var isCancelled: Bool { state.withLock { $0 } }
+    func cancel() { state.withLock { $0 = true } }
+}
+
 /// A process-local selected-person lifetime; it contains no authorization material.
 struct MacRemotePlaylistContext: Equatable, Sendable, Identifiable {
     let id: UUID
@@ -399,6 +407,7 @@ final class MacAppModel {
     @ObservationIgnored private let playback: PlaybackController
     @ObservationIgnored private var systemPlayback: MacSystemPlaybackAdapter?
     @ObservationIgnored private var playbackTask: Task<Void, Never>?
+    @ObservationIgnored private var pendingPlaybackTask: Task<Void, Never>?
     @ObservationIgnored private var savedPlayCheck: Task<Void, Never>?
     @ObservationIgnored private var savedPlaylistCheck: Task<(entries: [QueueEntry], originals: [UUID: UUID]), any Error>?
     @ObservationIgnored private var savedPlayAdmission: MacQueueCommand?
@@ -492,6 +501,8 @@ final class MacAppModel {
     private var musicIntentCommands = MacMusicIntentCommandFence() {
         didSet {
             if oldValue.current != musicIntentCommands.current {
+                pendingPlaybackTask?.cancel()
+                pendingPlaybackTask = nil
                 retireSavedPlayCheck()
                 if let check = personal.lists.verification { personal.lists.cancelVerification(check.id) }
             }
@@ -949,7 +960,7 @@ final class MacAppModel {
         }
         self.musicCatalogReader = musicCatalogReader ?? { store, library in await store.localMusic(in: library) }
         visualizerPreferences = PrismVisualizerPreferences(defaults: visualizerDefaults)
-        let playback = PlaybackController()
+        let playback = PlaybackController(spatialPreferences: visualizerDefaults)
         self.playback = playback
         transport = MacTransportModel(controller: playback)
         findsLyricsAutomatically = visualizerDefaults.object(forKey: Self.automaticLyricsKey) as? Bool ?? false
@@ -2166,15 +2177,14 @@ final class MacAppModel {
         transport.report(nil)
         let resolver = sourceResolver()
         let context = contextID, capture = queueCommand
-        playbackTask?.cancel()
-        playbackTask = Task {
+        pendingPlaybackTask = Task {
             guard !Task.isCancelled, contextID == context, queueCommand == capture,
                   musicIntentCommands.isCurrent(command), canDispatchQueueAction(dispatch) else { return }
             let retirement = retireDeviceReceiverSourceOwner()
             guard !Task.isCancelled, contextID == context, queueCommand == capture,
                   deviceReceiverSourceOperation == retirement, deviceReceiverSourceOwner == nil,
                   musicIntentCommands.isCurrent(command), canDispatchQueueAction(dispatch) else { return }
-            musicIntentCommands.recordDispatch(command)
+            dispatchPlayback(command)
             if playback.isPersonalQueue { saveQueue() }
             await playback.play(entries: dispatch.entries, selectedOriginals: originals, acquisitionResolver: resolver)
         }
@@ -2205,41 +2215,63 @@ final class MacAppModel {
         transport.report(nil)
         playback.toggle()
     }
-    private func performQueueCommand(cancelPrevious: Bool = true,
-                                     _ action: @escaping @MainActor @Sendable (PlaybackController) async -> Void) {
+
+    // A proposed replacement can still lose to Pause or fail its final context
+    // check. Until dispatch, the current load must be able to attach paused.
+    private func dispatchPlayback(_ command: UUID, replacingSource: Bool = true) {
+        musicIntentCommands.recordDispatch(command)
+        let proposed = pendingPlaybackTask
+        pendingPlaybackTask = nil
+        guard replacingSource else { return }
+        let previous = playbackTask
+        playbackTask = proposed
+        previous?.cancel()
+    }
+
+    private static func nextReplacesSource(_ playback: PlaybackController) -> Bool {
+        playback.currentEntryID != playback.queue.last?.id || playback.repeatMode == .all
+    }
+
+    private static func previousReplacesSource(_ playback: PlaybackController) -> Bool {
+        playback.playhead.elapsed <= 3
+    }
+
+    private func performQueueCommand(
+        replacingSource: @escaping @MainActor @Sendable (PlaybackController) -> Bool = { _ in true },
+        _ action: @escaping @MainActor @Sendable (PlaybackController) async -> Void
+    ) {
         let command = musicIntentCommands.admit()
         let capture = queueCommand
-        if cancelPrevious { playbackTask?.cancel() }
-        let task = Task { @MainActor [weak self] in
+        pendingPlaybackTask = Task { @MainActor [weak self] in
             guard let self, !Task.isCancelled, self.canUseSelectedLibrary,
                   self.queueCommand == capture, self.musicIntentCommands.isCurrent(command) else { return }
-            self.musicIntentCommands.recordDispatch(command)
+            // The clock and repeat mode can change without a queue revision.
+            self.dispatchPlayback(command, replacingSource: replacingSource(self.playback))
             await action(self.playback)
         }
-        if cancelPrevious { playbackTask = task }
     }
 
     func next() {
         guard canUseSelectedLibrary, !playback.queue.isEmpty else { return }
         // At the last occurrence only Repeat All can advance. Pause in this
         // turn so a source still preparing can attach without starting.
-        if let current = playback.currentEntryID, current == playback.queue.last?.id, playback.repeatMode != .all {
+        if !Self.nextReplacesSource(playback) {
             musicIntentCommands.admit()
             playback.pause()
             return
         }
-        performQueueCommand { await $0.next() }
+        performQueueCommand(replacingSource: Self.nextReplacesSource) { await $0.next() }
     }
 
     func previous() {
         guard canUseSelectedLibrary, playback.currentEntryID != nil else { return }
         // Undo can still be resolving the current occurrence at its saved
         // position. A restart only updates the target of that same load.
-        if playback.playhead.elapsed > 3 {
+        if !Self.previousReplacesSource(playback) {
             seek(to: 0)
             return
         }
-        performQueueCommand { await $0.previous() }
+        performQueueCommand(replacingSource: Self.previousReplacesSource) { await $0.previous() }
     }
 
     func seek(to position: Double) {
@@ -2311,10 +2343,12 @@ final class MacAppModel {
             playbackTask?.cancel()
         case .seek(let position): playback.seek(to: position)
         case .next, .previous:
-            playbackTask = Task { [weak self] in
+            pendingPlaybackTask = Task { [weak self] in
                 guard let self, !Task.isCancelled, self.musicIntentCommands.isCurrent(command),
                       self.captureSystemPlaybackContext() == context else { return }
-                self.musicIntentCommands.recordDispatch(command)
+                let replaces = action == .next
+                    ? Self.nextReplacesSource(self.playback) : Self.previousReplacesSource(self.playback)
+                self.dispatchPlayback(command, replacingSource: replaces)
                 if action == .next { await self.playback.next() }
                 else { await self.playback.previous() }
             }
@@ -2440,9 +2474,26 @@ final class MacAppModel {
         await performEqualizerChange { try await self.equalizerProfiles.useCurrentAsDefault() }
     }
 
+    /// A cached label is not evidence that a pending route change succeeded.
+    var canAssignEqualizerToOutput: Bool {
+        guard isEqualizerReady, !equalizerProfiles.isSaving,
+              equalizerProfiles.output.scope != .systemDefault, !playback.systemAirPlayAudioDestinationUnverified,
+              let routing = outputRouting, !routing.isSelectingOutput, !routing.isRefreshingOutputs,
+              !routing.nativePresentationIsOpen else { return false }
+        let route = routing.snapshot
+        guard route.context.epoch == libraryPresentationID, route.isComplete,
+              let uid = route.configuredDevice?.uid, let requested = route.requestedDevice,
+              requested.isSelectable, requested.uid == uid else { return false }
+        return true
+    }
+
     @discardableResult
-    func assignEqualizerToOutput(useCategory: Bool = false) async -> Bool {
-        await performEqualizerChange { try await self.equalizerProfiles.assignCurrentToOutput(useCategory: useCategory) }
+    func assignEqualizerToOutput(useCategory: Bool = false, expectedOutputGeneration: UUID) async -> Bool {
+        await performEqualizerChange {
+            guard self.canAssignEqualizerToOutput else { throw EqualizerProfileError.outputChanged }
+            try await self.equalizerProfiles.assignCurrentToOutput(
+                useCategory: useCategory, expectedOutputGeneration: expectedOutputGeneration)
+        }
     }
 
     @discardableResult
@@ -2663,7 +2714,7 @@ final class MacAppModel {
         guard canUseSelectedLibrary else { return }
         let selected = Set(playback.queue.filter { ids.contains($0.id) }.map(\.id))
         guard !selected.isEmpty, selected == ids else { return }
-        performQueueCommand(cancelPrevious: false) { await $0.remove(selected) }
+        performQueueCommand(replacingSource: { _ in false }) { await $0.remove(selected) }
     }
 
     func moveQueueEntry(id: UUID, offset: Int) {
@@ -2685,7 +2736,8 @@ final class MacAppModel {
 
     func undoQueueEdit() {
         guard canUseSelectedLibrary, playback.canUndoQueue else { return }
-        performQueueCommand { await $0.undoQueue() }
+        // The controller knows whether Undo restores a different source or just the order.
+        performQueueCommand(replacingSource: { _ in false }) { await $0.undoQueue() }
     }
 
     /// Queries project only the explicitly selected device registry; parked Plex stays hidden.
@@ -2813,26 +2865,26 @@ final class MacAppModel {
         transport.report(nil)
         let resolver = sourceResolver()
         let entries = selected.map { QueueEntry(track: $0) }
-        playbackTask?.cancel()
+        let caller = MacPlaybackCallerCancellation()
         let task = Task { [weak self] in
-            guard let self, !Task.isCancelled, self.contextID == context, self.canUseSelectedLibrary,
+            guard let self, !Task.isCancelled, !caller.isCancelled, self.contextID == context, self.canUseSelectedLibrary,
                   self.deviceLibraryID == library, self.deviceMusicProjection == projection,
                   self.deviceCollection.libraryID == library, self.deviceCollection.librarySessionID == session,
                   self.musicIntentCommands.isCurrent(command), self.playback.queueRevisionID == revision,
                   self.playback.queue.map(\.id) == previousEntries, self.playback.currentEntryID == previousCurrent else { return }
-            self.musicIntentCommands.recordDispatch(command)
             let retirement = self.retireDeviceReceiverSourceOwner()
             guard !Task.isCancelled, self.contextID == context, self.canUseSelectedLibrary,
                   self.deviceLibraryID == library, self.deviceMusicProjection == projection,
                   self.deviceCollection.librarySessionID == session, self.musicIntentCommands.isCurrent(command), self.playback.queueRevisionID == revision,
                   self.playback.queue.map(\.id) == previousEntries,
                   self.playback.currentEntryID == previousCurrent, self.deviceReceiverSourceOperation == retirement,
-                  self.deviceReceiverSourceOwner == nil else { return }
+                  self.deviceReceiverSourceOwner == nil, !caller.isCancelled else { return }
+            self.dispatchPlayback(command)
             if self.playback.isPersonalQueue { self.saveQueue() }
             await self.playback.play(entries: entries, startingAtIndex: 0, acquisitionResolver: resolver)
         }
-        playbackTask = task
-        await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
+        pendingPlaybackTask = task
+        await withTaskCancellationHandler { await task.value } onCancel: { caller.cancel() }
         try checkMusicIntentContext(context, library: library, session: session)
         guard musicIntentCommands.isCurrent(command), musicIntentCommands.didDispatch(command)
         else { throw MacMusicIntentError.contextChanged }
@@ -2861,6 +2913,7 @@ final class MacAppModel {
     }
 
     func intentNext(expectedCurrentEntryID: UUID, stamp: MacPersonalQueueStamp) async throws {
+        try Task.checkCancellation()
         guard canUseSelectedLibrary else { throw MacPlaybackActionError.noCurrentTrack }
         guard stamp == personalQueueStamp, playback.currentEntryID == expectedCurrentEntryID else {
             throw MacPlaybackActionError.queueChanged
@@ -2869,8 +2922,21 @@ final class MacAppModel {
               index + 1 < playback.queue.count || playback.repeatMode == .all else {
             throw MacPlaybackActionError.noFollowingTrack
         }
-        musicIntentCommands.admit()
-        await playback.next()
+        let command = musicIntentCommands.admit()
+        let capture = queueCommand
+        let caller = MacPlaybackCallerCancellation()
+        let task = Task { @MainActor [weak self] in
+            guard let self, !Task.isCancelled, self.canUseSelectedLibrary,
+                  self.queueCommand == capture, self.musicIntentCommands.isCurrent(command),
+                  self.playback.queue.last?.id != expectedCurrentEntryID || self.playback.repeatMode == .all,
+                  !caller.isCancelled else { return }
+            self.dispatchPlayback(command)
+            await self.playback.next()
+        }
+        pendingPlaybackTask = task
+        await withTaskCancellationHandler { await task.value } onCancel: { caller.cancel() }
+        try Task.checkCancellation()
+        guard musicIntentCommands.didDispatch(command) else { throw MacPlaybackActionError.queueChanged }
     }
 
     func download(_ tracks: [Track]) {
@@ -3557,19 +3623,26 @@ final class MacAppModel {
                                                        reservation: reservation, appending: false)
         let command = musicIntentCommands.admit()
         let capture = queueCommand
-        transport.report(nil); playbackTask?.cancel()
-        let resolver = sourceResolver(), retirement = retireDeviceReceiverSourceOwner()
-        guard matchesDownloadedPlaylistContext(context), deviceReceiverSourceOperation == retirement, deviceReceiverSourceOwner == nil
-        else { throw MacDownloadedPlaylistError.contextChanged }
+        transport.report(nil)
+        let resolver = sourceResolver()
+        let caller = MacPlaybackCallerCancellation()
         let task = Task { @MainActor in
-            guard !Task.isCancelled, self.matchesDownloadedPlaylistContext(context), self.queueCommand == capture,
+            guard !Task.isCancelled, !caller.isCancelled, self.matchesDownloadedPlaylistContext(context), self.queueCommand == capture,
                   self.musicIntentCommands.isCurrent(command) else { return }
-            self.musicIntentCommands.recordDispatch(command)
+            let retirement = self.retireDeviceReceiverSourceOwner()
+            guard !Task.isCancelled, self.matchesDownloadedPlaylistContext(context), self.queueCommand == capture,
+                  self.musicIntentCommands.isCurrent(command), self.deviceReceiverSourceOperation == retirement,
+                  self.deviceReceiverSourceOwner == nil, !caller.isCancelled else { return }
+            self.dispatchPlayback(command)
             if self.playback.isPersonalQueue { self.saveQueue() }
             await self.playback.play(entries: plan.entries, selectedOriginals: plan.originals, acquisitionResolver: resolver)
         }
-        playbackTask = task
-        await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
+        pendingPlaybackTask = task
+        await withTaskCancellationHandler { await task.value } onCancel: { caller.cancel() }
+        try Task.checkCancellation()
+        if musicIntentCommands.isCurrent(command), !musicIntentCommands.didDispatch(command) {
+            throw MacDownloadedPlaylistError.contextChanged
+        }
     }
 
     func enqueueDownloadedPlaylist(_ displayed: DownloadedPlaylistSnapshot, selectedOccurrenceIDs: Set<UUID>? = nil,

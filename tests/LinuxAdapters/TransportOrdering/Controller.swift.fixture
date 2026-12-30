@@ -2,13 +2,62 @@
 // below comes from PlaybackController. No AV assets or devices are created.
   var phase: PlaybackPhase = .idle
   var generation = UUID()
+  var lookaheadOutputGeneration = UUID()
+  var outputDescription = "System output · format not verified"
+  var outputSampleRate: Double?
+  let equalizerProfiles = EqualizerProfiles()
+  // The fixture has an item attachment but does not read an actual asset.
+  private var installedSignalPath: Bool? { player.currentItem == nil ? nil : true }
+  private var spatialState = SpatialPlaybackState()
+  // INSERT observation
+  // INSERT publishSpatial
+  var observedSpatialMode: SpatialPlaybackObservation? { spatialObservation }
   #if REPLAY_MAC_OUTPUT
   var macOutputRouteAvailable = true
   var macOutputRouteGeneration = UUID()
-  // Simulate only the per-player suspension. No hardware readback occurs.
+  // Use the player's suspension decisions without touching a device.
   func suspendRoute() {
     let controller = self
     // INSERT routeSuspension
+  }
+
+  // Keep the production transaction, transport snapshot and restore path.
+  // Only the device inventory, assignment and acknowledgement are synthetic.
+  struct RouteInventory: MacOutputInventoryReading {
+    let snapshot: OutputInventorySnapshot
+    func readInventory() -> OutputInventorySnapshot { snapshot }
+  }
+  @MainActor final class RouteAuthority: MacOutputPlaybackAuthority {
+    let controller: HarnessController
+    init(_ controller: HarnessController) { self.controller = controller }
+    // INSERT routeState
+    var macOutputConfiguredPreference: OutputDevicePreference?
+    func macOutputSuspendForChange() { controller.suspendRoute() }
+    func macOutputAssignPreference(_ preference: OutputDevicePreference) {
+      macOutputConfiguredPreference = preference
+    }
+    func macOutputAcceptConfiguration(_ device: OutputDeviceDescriptor) -> Bool {
+      controller.macOutputRouteAvailable = true
+      return true
+    }
+    // INSERT routeRestore
+    func macOutputBlockPlayback(issue: OutputRouteIssue, in context: OutputRoutingContext) {
+      controller.suspendRoute()
+    }
+  }
+  func switchOutput(pinned: Bool) throws -> Bool {
+    guard let context = macOutputContext, let uid = OutputDeviceUID("fixture-output") else {
+      throw QueueLifetime.FixtureError.setup
+    }
+    let inventory = RouteInventory(snapshot: .init(revision: UUID(), isComplete: true,
+      devices: [.init(id: 1, uid: uid, displayName: "Fixture output", transport: .usb,
+                      isAlive: true, outputChannels: 2, isHidden: false)], systemDefaultUID: uid))
+    let preference: OutputDevicePreference = pinned ? .device(uid) : .systemDefault
+    let command = OutputRouteCommand(id: UUID(), context: context, inventoryRevision: inventory.snapshot.revision,
+                                    preference: preference, expectedDeviceUID: uid, reason: .userSelection)
+    let result = MacOutputRouteTransaction.configure(command, authority: RouteAuthority(self), inventory: inventory)
+    guard case .configured(let readback) = result else { return false }
+    return readback == preference
   }
   #endif
   private var preparingGeneration: UUID?
@@ -39,7 +88,7 @@
   var sleepTimerDescription: String?
   var sleepTask: Task<Void, Never>?
   #if REPLAY_MAC_OUTPUT
-  let macOutputContext: UUID? = UUID()
+  let macOutputContext: OutputRoutingContext? = .init(epoch: UUID())
   #endif
 
   // Only the non-promoted path runs here. The finite transport fixture

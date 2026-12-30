@@ -101,15 +101,15 @@ final class DeviceCollectionModel {
     }
 
     @discardableResult
-    func remove(_ occurrenceIDs: Set<UUID>, from id: DevicePlaylistID, expectedSessionID: UUID? = nil) async -> Bool {
+    func remove(_ occurrenceIDs: Set<UUID>, from reviewed: DevicePlaylist, expectedSessionID: UUID? = nil) async -> Bool {
         guard !occurrenceIDs.isEmpty else { return false }
-        return await edit(id, intent: .remove(Array(occurrenceIDs)), expectedSessionID: expectedSessionID)
+        return await edit(reviewed.id, intent: .remove(Array(occurrenceIDs)), reviewed: reviewed, expectedSessionID: expectedSessionID)
     }
 
     @discardableResult
-    func move(_ occurrenceIDs: Set<UUID>, in id: DevicePlaylistID, after anchor: UUID?, expectedSessionID: UUID? = nil) async -> Bool {
+    func move(_ occurrenceIDs: Set<UUID>, in reviewed: DevicePlaylist, after anchor: UUID?, expectedSessionID: UUID? = nil) async -> Bool {
         guard !occurrenceIDs.isEmpty else { return false }
-        return await edit(id, intent: .move(Array(occurrenceIDs), after: anchor), expectedSessionID: expectedSessionID)
+        return await edit(reviewed.id, intent: .move(Array(occurrenceIDs), after: anchor), reviewed: reviewed, expectedSessionID: expectedSessionID)
     }
 
     @discardableResult
@@ -162,8 +162,10 @@ final class DeviceCollectionModel {
         let playlist: DevicePlaylist?
         let state: State
     }
+    private struct PlaylistChanged: Error {}
     private enum Mutation: Sendable {
-        case create(String, [LocalMusicID]), edit(DevicePlaylistID, DevicePlaylistIntent)
+        case create(String, [LocalMusicID])
+        case edit(DevicePlaylistID, DevicePlaylistIntent, reviewed: DevicePlaylist? = nil)
         case undo(DevicePlaylistID), importBackup(Data, String?)
     }
 
@@ -205,10 +207,10 @@ final class DeviceCollectionModel {
         return ids
     }
 
-    private func edit(_ id: DevicePlaylistID, intent: DevicePlaylistIntent, expectedSessionID: UUID?) async -> Bool {
+    private func edit(_ id: DevicePlaylistID, intent: DevicePlaylistIntent, reviewed: DevicePlaylist? = nil, expectedSessionID: UUID?) async -> Bool {
         guard let context = begin(expectedSessionID) else { return false }
         guard id.libraryID == context.library else { finish(context); return false }
-        return await perform(.edit(id, intent), context: context) != nil
+        return await perform(.edit(id, intent, reviewed: reviewed), context: context) != nil
     }
 
     private func perform(_ mutation: Mutation, context: Context) async -> Outcome? {
@@ -221,12 +223,15 @@ final class DeviceCollectionModel {
             publish(outcome.state)
             switch mutation {
             case .create, .importBackup: lastEditedPlaylistID = outcome.playlist?.id
-            case .edit(let id, _), .undo(let id): lastEditedPlaylistID = id
+            case .edit(let id, _, _), .undo(let id): lastEditedPlaylistID = id
             }
             await flushPending(context)
             return isCurrent(context) && !Task.isCancelled ? outcome : nil
         } catch {
-            if isCurrent(context), !(error is CancellationError) { self.error = safeMessage(error) }
+            if isCurrent(context), !(error is CancellationError) {
+                self.error = safeMessage(error)
+                if error is PlaylistChanged, pendingRecords == nil { pendingRecords = availableRecords }
+            }
             await flushPending(context)
             return nil
         }
@@ -270,7 +275,8 @@ final class DeviceCollectionModel {
         if isCurrentRead(context), !(error is CancellationError) { self.error = safeMessage(error) }
     }
     private func safeMessage(_ error: any Error) -> String {
-        (error as? DevicePlaylistError)?.errorDescription ?? String(localized: "Your device playlists could not be loaded or saved. Previously saved music remains available.")
+        if error is PlaylistChanged { return String(localized: "The playlist changed. Review the songs and their order before trying again.") }
+        return (error as? DevicePlaylistError)?.errorDescription ?? String(localized: "Your device playlists could not be loaded or saved. Previously saved music remains available.")
     }
 
     /// Actor isolation keeps the playlist and journal read consistent without another store.
@@ -288,7 +294,13 @@ final class DeviceCollectionModel {
         let playlist: DevicePlaylist?
         switch mutation {
         case .create(let title, let ids): playlist = try store.createDevicePlaylist(title: title, recordings: ids, in: library)
-        case .edit(let id, let intent): playlist = try store.editDevicePlaylist(id, in: library, intent: intent)
+        case .edit(let id, let intent, let reviewed):
+            // A drag or removal dialog can outlive a reorder of two identical songs.
+            // Compare the reviewed occurrences and commit in one store actor turn.
+            if let reviewed, try store.devicePlaylists(in: library).first(where: { $0.id == id }) != reviewed {
+                throw PlaylistChanged()
+            }
+            playlist = try store.editDevicePlaylist(id, in: library, intent: intent)
         case .undo(let id): playlist = try store.undoDevicePlaylistEdit(id, in: library)
         case .importBackup(let data, let title): playlist = try store.importDevicePlaylist(data, title: title, in: library)
         }

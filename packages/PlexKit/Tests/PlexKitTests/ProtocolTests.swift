@@ -80,6 +80,20 @@ struct DeviceJWTTests {
 
 @Suite("Plex wire contracts")
 struct PlexWireTests {
+    @Test func catalogueMarkersRequireExactServerAndSectionBytes() throws {
+        let server = "Caf\u{e9}"
+        let alias = "Cafe\u{301}"
+        let source = try wireObject(#"{"machineIdentifier":"Caf\u00e9","librarySectionID":"Caf\u00e9"}"#)
+        try PlexWire.checkCatalogSource(source, server: server, section: server)
+        #expect(throws: PlexError.incompatibleResponse) {
+            try PlexWire.checkCatalogSource(source, server: alias, section: server)
+        }
+        #expect(throws: PlexError.incompatibleResponse) {
+            try PlexWire.checkCatalogSource(source, server: server, section: alias)
+        }
+        try PlexWire.checkCatalogSource(wireObject("{}"), server: server, section: server)
+    }
+
     @Test func catalogueRetainsEachSelectedMediaVersion() throws {
         let raw = try wireObject(#"{"ratingKey":123,"Media":[{"id":300,"Part":[{"id":11,"key":"/library/parts/11/a.wav"}]},{"id":"301","Part":[{"id":12,"key":"/library/parts/12/b.wav"}]},{"Part":[{"id":13,"key":"/library/parts/13/c.wav"}]}]}"#)
         let row = try PlexWire.track(raw, account: "a", server: "s", library: "1")
@@ -111,6 +125,72 @@ struct PlexWireTests {
         let row = try PlexWire.track(raw, account: "a", server: "s", library: "1")
         #expect(row.parts.map(\.id) == ["11", "13"])
         #expect(row.parts.map(\.mediaVersionID) == ["300", "302"])
+    }
+
+    @Test(arguments: [
+        #"[{"key":"/library/parts/12/b.wav"}]"#,
+        #"[{"id":12}]"#,
+        #"[null,{"id":12,"key":"/library/parts/12/b.wav"}]"#,
+        #"[{"id":12,"key":"/library/parts/12/b.wav"},{"id":14,"key":""}]"#
+    ])
+    func malformedPartsDiscardOnlyTheirAlternateEdition(_ parts: String) throws {
+        let raw = try wireObject(#"""
+        {"ratingKey":123,"Media":[
+            {"id":300,"Part":[{"id":11,"key":"/library/parts/11/a.wav","size":80}]},
+            {"id":301,"Part":\#(parts)},
+            {"id":302,"Part":[{"id":13,"key":"/library/parts/13/c.wav","size":96}]}
+        ]}
+        """#)
+        let row = try PlexWire.track(raw, account: "a", server: "s", library: "1")
+        #expect(row.parts.map(\.id) == ["11", "13"])
+        #expect(row.parts.map(\.mediaVersionID) == ["300", "302"])
+        #expect(row.parts.map(\.size) == [80, 96])
+    }
+
+    @Test(arguments: [#"{"key":"/library/parts/11/a.wav"}"#, #"{"id":11}"#])
+    func malformedPrimaryPartIdentityStillRejectsTheRow(_ part: String) throws {
+        let raw = try wireObject(#"{"ratingKey":123,"Media":[{"id":300,"Part":[\#(part)]},{"id":301,"Part":[{"id":12,"key":"/library/parts/12/b.wav"}]}]}"#)
+        #expect(throws: MusicError.invalidResponse) {
+            try PlexWire.track(raw, account: "a", server: "s", library: "1")
+        }
+    }
+
+    @Test(arguments: [
+        "relative.wav", "//other.example.test/b.wav", "/b.wav?x=1", "/b.wav#fragment",
+        "/b.wav%3Fx=1", "/b.wav%3fx=1", "/b.wav%23fragment", #"/a\\b.wav"#,
+        "/library/../b.wav", "/library/%2E%2e/b.wav"
+    ])
+    func unsafePartPathRejectsThePrimaryOrDropsTheWholeAlternate(_ path: String) throws {
+        let unsafe = #"{"id":12,"key":"\#(path)"}"#
+        let primary = try wireObject(#"{"ratingKey":123,"Media":[{"Part":[\#(unsafe)]},{"Part":[{"id":13,"key":"/c.wav"}]}]}"#)
+        #expect(throws: MusicError.unsafeURL) {
+            try PlexWire.track(primary, account: "a", server: "s", library: "1")
+        }
+
+        let alternate = try wireObject(#"""
+        {"ratingKey":123,"Media":[
+            {"id":300,"Part":[{"id":11,"key":"/a.wav"}]},
+            {"id":301,"Part":[{"id":14,"key":"/d.wav"},\#(unsafe)]},
+            {"id":302,"Part":[{"id":13,"key":"/c.wav"}]}
+        ]}
+        """#)
+        let row = try PlexWire.track(alternate, account: "a", server: "s", library: "1")
+        #expect(row.parts.map(\.id) == ["11", "13"])
+        #expect(row.parts.map(\.mediaVersionID) == ["300", "302"])
+    }
+
+    @Test(arguments: ["NaN", "Infinity", "-Infinity", "1e999", "0", "-44100"])
+    func anInvalidSampleRateLeavesOtherAudioFactsIntact(_ rate: String) throws {
+        let raw = try wireObject(#"""
+        {"ratingKey":123,"Media":[{"id":300,"Part":[{"id":11,"key":"/a.wav",
+            "Stream":[{"streamType":2,"codec":"pcm","samplingRate":"\#(rate)","bitDepth":24}]}]}]}
+        """#)
+        let row = try PlexWire.track(raw, account: "a", server: "s", library: "1")
+        let part = try #require(row.parts.first)
+        #expect(part.quality.sampleRate == nil)
+        #expect(part.quality.codec == "pcm" && part.quality.bitDepth == 24)
+        let data = try JSONEncoder().encode(row)
+        #expect(try JSONDecoder().decode(Track.self, from: data) == row)
     }
 
     @Test(arguments: ["null", "false", "0", "-1", "1.5", "300.00000000000000001", #"" abc""#, #""300 ""#, #""0300""#])
@@ -623,6 +703,39 @@ struct PlexClientTests {
         #expect(page.items.isEmpty)
         #expect(page.total == 0)
         #expect(page.nextOffset == nil)
+    }
+
+    @Test func aMixedCataloguePagePreservesOrderAndCanBeEncodedForStorage() async throws {
+        let body = #"""
+        {"MediaContainer":{"size":2,"totalSize":2,"Metadata":[
+            {"ratingKey":"1","Media":[
+                {"id":300,"Part":[{"id":11,"key":"/library/parts/11/a%20b.wav","Stream":[{"streamType":2,"samplingRate":48000}]}]},
+                {"id":301,"Part":[{"id":12,"key":"/b.wav?x=1"}]},
+                {"id":302,"Part":[{"id":13,"key":"/c.wav","Stream":[{"streamType":2,"samplingRate":"NaN"}]},{"id":14,"key":"/d.wav"}]}
+            ]},
+            {"ratingKey":"2","title":"Multipart","Media":[
+                {"id":303,"Part":[{"id":15,"key":"/e.wav"},{"id":16,"key":"relative.wav"}]},
+                {"id":304,"Part":[{"id":17,"key":"/f.wav"}]}
+            ]}
+        ]}}
+        """#
+        let store = try MemoryCredentials(fixtureCredentials())
+        let transport = ScriptedTransport([
+            .init("/api/v2/resources", resourcesJSON), .init("/identity", identityJSON),
+            .init("/library/sections/7/all", body)
+        ])
+        let client = fixtureClient(transport, store: store)
+        let server = PlexServer(id: "fixture-server", name: "Fixture", connections: [])
+        let page = try await client.tracks(server: server, library: MusicLibrary(id: "7", title: "Fixture"))
+        #expect(page.items.map(\.id.key) == ["1", "2"])
+        #expect(page.total == 2 && page.nextOffset == nil)
+        let first = try #require(page.items.first)
+        #expect(first.parts.map(\.path) == ["/library/parts/11/a%20b.wav", "/c.wav", "/d.wav"])
+        #expect(first.parts.map(\.mediaVersionID) == ["300", "302", "302"])
+        #expect(first.parts.map(\.quality.sampleRate) == [48_000, nil, nil])
+        #expect(page.items.last?.title == "Multipart" && page.items.last?.parts.isEmpty == true)
+        let data = try JSONEncoder().encode(page.items)
+        #expect(try JSONDecoder().decode([Track].self, from: data) == page.items)
     }
 
     @Test func aShortTrackPageWithNoMarkersNeedsAContinuation() async throws {

@@ -7,6 +7,56 @@ import Testing
 @testable import DesignSystem
 
 struct PlayerAtmosphereTests {
+    @Test(arguments: [8_000, 44_100, 48_000, 96_000, 192_000, 768_000])
+    func sliderMidpointPreservesFractionalSeconds(sampleRate: Int) throws {
+        for frames in [1, 7, 8_184, 8_191, sampleRate - 1, sampleRate, sampleRate + 1] {
+            let duration = Double(frames) / Double(sampleRate)
+            let timeline = PlayerScrubRange(duration: duration)
+            #expect(timeline.isAvailable && timeline.bounds == 0...duration)
+            let midpoint = (timeline.bounds.lowerBound + timeline.bounds.upperBound) / 2
+            let target = try #require(timeline.seekTarget(midpoint))
+            #expect(target == duration / 2 && target > 0 && target < duration)
+            #expect(abs(target * Double(sampleRate) - Double(frames) / 2) < 1e-9)
+            #expect(timeline.position(target) == target)
+            #expect(timeline.seekTarget(duration.nextDown) == duration.nextDown)
+            #expect(timeline.seekTarget(duration.nextUp) == duration)
+        }
+    }
+
+    @Test func durationGapsNeverAuthorizePlaceholderSeeks() {
+        for rate: Double in [0, -48_000, .nan, .infinity, -.infinity, .leastNonzeroMagnitude] {
+            let gap = PlayerScrubRange(duration: 8_191 / rate)
+            #expect(!gap.isAvailable && gap.duration == 0)
+            #expect(gap.bounds == 0...1)
+            #expect(gap.seekTarget(0.5) == nil && gap.position(0.5) == 0)
+            #expect(gap.timeLabel(0, clock: { _ in "clock" }) == "–:––")
+        }
+        let short = PlayerScrubRange(duration: 8_191 / 48_000.0)
+        #expect(short.bounds.upperBound < 1)
+        for invalid: Double in [.nan, .infinity, -.infinity] {
+            #expect(short.seekTarget(invalid) == nil && short.position(invalid) == 0)
+            #expect(short.timeLabel(invalid, clock: { _ in "clock" }) == "–:––")
+        }
+        #expect(short.seekTarget(-1) == 0)
+        #expect(short.position(.greatestFiniteMagnitude) == short.duration)
+        #expect(PlayerScrubRange(duration: .leastNonzeroMagnitude).bounds.upperBound == .leastNonzeroMagnitude)
+    }
+
+    @Test func shortTimeLabelsDoNotQuantizeSliderTargets() {
+        func clock(_ value: Double) -> String { "clock \(value)" }
+        let short = PlayerScrubRange(duration: 8_191 / 48_000.0)
+        let halfway = short.duration / 2
+        #expect(short.timeLabel(halfway, clock: clock) == "85 ms")
+        #expect(short.timeLabel(short.duration, clock: clock) == "171 ms")
+        #expect(short.seekTarget(halfway) == halfway)
+        let tiny = PlayerScrubRange(duration: 1 / 768_000.0)
+        #expect(tiny.timeLabel(0, clock: clock) == "0 ms")
+        #expect(tiny.timeLabel(tiny.duration, clock: clock) == "<1 ms")
+        #expect(PlayerScrubRange(duration: 90).timeLabel(100, clock: clock) == "clock 90.0")
+        let huge = PlayerScrubRange(duration: .greatestFiniteMagnitude)
+        #expect(huge.timeLabel(huge.duration, clock: clock) == "–:––")
+    }
+
     @Test func explicitSavedVisualizerSwatchesOverrideDecorativeColorsWithoutForgingArtworkProvenance() throws {
         let cover = palette(.init(red: 1, green: 0, blue: 0))
         let saved = PrismVisualizerColors(primary: .init(red: 0, green: 1, blue: 0),
@@ -262,6 +312,36 @@ struct PlayerAtmosphereTests {
         #expect(!permits(contrast: true)); #expect(!permits(energy: false))
         #expect(!permits(enabled: false))
         #expect(PlayerAtmosphereMotion.refreshInterval >= 1.0 / 12)
+    }
+    @Test func staticArtworkFieldPreservesSubnormalHueAndWhiteTextContrast() throws {
+        let tiny = try #require(Double("1e-310"))
+        #expect(tiny.isSubnormal)
+        let black = ArtworkColor(red: 0, green: 0, blue: 0)
+        for target in [0.008, 0.025, 0.085, 0.075, 0.095, 0.035] {
+            let zero = ArtworkFieldMapping.rgb(black, luminance: target)
+            #expect(zero.red == 0 && zero.green == 0 && zero.blue == 0)
+            for unit in [Double.leastNonzeroMagnitude, tiny, Double.leastNormalMagnitude, 0.01] {
+                let mixed = ArtworkColor(red: unit, green: unit * 2, blue: unit * 4)
+                let rgb = ArtworkFieldMapping.rgb(mixed, luminance: target)
+                // Check the raw rendering components before ArtworkColor can sanitize them.
+                #expect([rgb.red, rgb.green, rgb.blue].allSatisfy { $0.isFinite && (0...1).contains($0) })
+                let linear = [rgb.red, rgb.green, rgb.blue].map { $0 <= 0.04045 ? $0 / 12.92 : pow(($0 + 0.055) / 1.055, 2.4) }
+                #expect(abs(linear[0] * 4 - linear[2]) < 1e-12)
+                #expect(abs(linear[1] * 2 - linear[2]) < 1e-12)
+                let y = luminance(.init(red: rgb.red, green: rgb.green, blue: rgb.blue))
+                #expect(abs(y - target) < 1e-12)
+                #expect(1.05 / (y + 0.05) >= 7)
+
+                // Saturated blue cannot reach the brighter targets without losing hue.
+                let blue = ArtworkFieldMapping.rgb(.init(red: 0, green: 0, blue: unit), luminance: target)
+                #expect(blue.red == 0 && blue.green == 0 && (0...1).contains(blue.blue))
+                #expect(abs(luminance(.init(red: 0, green: 0, blue: blue.blue)) - min(0.0722, target)) < 1e-12)
+            }
+        }
+        let ordinary = ArtworkColor(red: 0.4, green: 0.2, blue: 0.01)
+        let unchanged = ArtworkFieldMapping.rgb(ordinary, luminance: luminance(ordinary))
+        #expect(abs(unchanged.red - ordinary.red) < 1e-12 && abs(unchanged.green - ordinary.green) < 1e-12
+                && abs(unchanged.blue - ordinary.blue) < 1e-12)
     }
     @Test func finiteSubnormalArtworkChannelsCannotOverflowOrBreakContrast() throws {
         let tiny = try #require(Double("1e-310"))

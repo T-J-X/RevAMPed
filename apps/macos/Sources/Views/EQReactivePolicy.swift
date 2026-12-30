@@ -135,9 +135,17 @@ public enum EQReactivePolicy {
 
     /// Reject stale or unverified source facts, while adapting useful measured feedback.
     public static func presentation(signal: EQReactiveSignal, conditions: EQReactiveConditions) -> EQReactivePresentation {
+        presentation(conditions: conditions) { signal }
+    }
+
+    /// Reading the shared meter registers a dependency in SwiftUI. Decide whether
+    /// this window needs it first, even when another window keeps the meter live.
+    static func presentation(conditions: EQReactiveConditions, readSignal: () -> EQReactiveSignal) -> EQReactivePresentation {
         let mode: EQDecorationMode = !conditions.wantsDecoration || conditions.reduceMotion ? .still
             : conditions.reduceTransparency || conditions.increasedContrast ? .restrained : .fluid
-        let wantsLevels = conditions.wantsMeasuredFeedback || (conditions.wantsDecoration && !conditions.reduceMotion)
+        // The contrast and transparency fallbacks paint an opaque background.
+        // Only a visible level label can use measurements on those surfaces.
+        let wantsLevels = conditions.wantsMeasuredFeedback || mode == .fluid
         func quiet(_ reason: EQReactiveQuietReason, requests: Bool = false) -> EQReactivePresentation {
             .init(status: .quiet(reason), rms: nil, peak: nil, decorationEnergy: 0, peakAccent: 0,
                   decorationMode: .still, requestsLevels: requests)
@@ -147,6 +155,7 @@ public enum EQReactivePolicy {
         guard conditions.isAppActive, conditions.isWindowActive else { return quiet(.inactive) }
         guard !conditions.lowPower else { return quiet(.lowPower) }
         guard !conditions.thermalLimited else { return quiet(.thermal) }
+        let signal = readSignal()
         switch signal.playback {
         case .idle: return quiet(.idle)
         case .paused: return quiet(.paused)

@@ -138,8 +138,12 @@ enum PlexWire {
     /// Legacy responses can omit these markers. A present marker must identify
     /// the same source, even on an empty page or a nested media part.
     static func checkCatalogSource(_ node: WireObject, server: String, section: String? = nil) throws {
-        guard node["machineIdentifier"] == nil || node.text("machineIdentifier") == server,
-              section == nil || node["librarySectionID"] == nil || node.text("librarySectionID") == section else {
+        if node["machineIdentifier"] != nil,
+           node.text("machineIdentifier")?.utf8.elementsEqual(server.utf8) != true {
+            throw PlexError.incompatibleResponse
+        }
+        if let section, node["librarySectionID"] != nil,
+           node.text("librarySectionID")?.utf8.elementsEqual(section.utf8) != true {
             throw PlexError.incompatibleResponse
         }
     }
@@ -165,6 +169,19 @@ enum PlexWire {
         return id
     }
 
+    /// Apply LibraryStore's metadata rules while we can still reject just one
+    /// edition. Preserve the exact spelling for the later authorization check.
+    private static func catalogPartPath(_ value: String?) throws -> String {
+        let path = try identifier(value)
+        guard path.hasPrefix("/"), !path.hasPrefix("//"),
+              !path.contains("?"), !path.contains("#"), !path.contains("\\"),
+              !path.lowercased().contains("%3f"), !path.contains("%23"),
+              !(path.removingPercentEncoding ?? path).split(separator: "/").contains("..") else {
+            throw MusicError.unsafeURL
+        }
+        return path
+    }
+
     static func track(_ item: WireObject, account: String, server: String, library: String) throws -> Track {
         guard item.text("type").map({ $0 == "track" }) ?? true else { throw PlexError.incompatibleResponse }
         let key = try identifier(item.text("ratingKey"))
@@ -181,31 +198,28 @@ enum PlexWire {
         let media = primary?.count == 1 && primary?.first?.object != nil ? versions : []
         let parts: [MediaPart] = try media.enumerated().flatMap { index, row -> [MediaPart] in
             guard let version = row.object else { return [] }
-            let versionID: String?
-            let selections = version.objects("Part")
-            let sizes: [Int64?]
             do {
                 try checkCatalogSource(version, server: server, section: section)
-                sizes = try selections.map { part in
+                let versionID = try mediaVersionID(version)
+                // Keep each edition intact. Dropping a malformed part would
+                // make a fragment of that edition look like a complete choice.
+                return try version.requiredObjects("Part").map { part in
                     try checkCatalogSource(part, server: server, section: section)
-                    return try originalByteCount(part)
+                    let size = try originalByteCount(part)
+                    let stream = part.objects("Stream").first { $0.number("streamType") == 2 }
+                    let quality = AudioQuality(codec: stream?.text("codec") ?? version.text("audioCodec"),
+                        container: part.text("container") ?? version.text("container"),
+                        sampleRate: stream?["samplingRate"]?.double.flatMap { $0.isFinite && $0 > 0 ? $0 : nil },
+                        bitDepth: stream?.number("bitDepth"), channels: stream?.number("channels") ?? version.number("audioChannels"),
+                        bitrateKbps: stream?.number("bitrate") ?? version.number("bitrate"))
+                    return MediaPart(id: try identifier(part.text("id")), path: try catalogPartPath(part.text("key")),
+                                     size: size, quality: quality, mediaVersionID: versionID)
                 }
-                versionID = try mediaVersionID(version)
             } catch {
                 // A malformed alternative must neither replace the first
                 // selection nor prevent a valid album from being listed.
                 guard index > 0 else { throw error }
                 return []
-            }
-            return try zip(selections, sizes).map { part, size in
-                let stream = part.objects("Stream").first { $0.number("streamType") == 2 }
-                let quality = AudioQuality(codec: stream?.text("codec") ?? version.text("audioCodec"),
-                    container: part.text("container") ?? version.text("container"),
-                    sampleRate: stream?["samplingRate"]?.double,
-                    bitDepth: stream?.number("bitDepth"), channels: stream?.number("channels") ?? version.number("audioChannels"),
-                    bitrateKbps: stream?.number("bitrate") ?? version.number("bitrate"))
-                return MediaPart(id: try identifier(part.text("id")), path: try identifier(part.text("key")),
-                                 size: size, quality: quality, mediaVersionID: versionID)
             }
         }
         let rating = item["userRating"]?.double.flatMap { raw -> Rating? in

@@ -5,9 +5,19 @@ import SwiftUI
 import DesignSystem
 #endif
 
+private extension PlexLibraryScope {
+    func includesRecording(_ id: MediaID) -> Bool {
+        id.account.utf8.elementsEqual(account.utf8) && id.server.utf8.elementsEqual(server.utf8) &&
+            id.library.utf8.elementsEqual(library.utf8)
+    }
+}
+
 /// Value-only input. No player, file, service or observable object crosses into ranking.
 struct DailyLibrary: Equatable, Sendable {
     let scope: MusicLibraryContext
+    // Compare publication identity before arrays. Swift text equality can
+    // hide a byte change in a provider key or media path.
+    var catalogRevision: UUID? = nil
     let tracks: [Track]
     let records: [LocalMusicRecord]
     let retained: [Track]
@@ -69,17 +79,14 @@ struct DailyLibrary: Equatable, Sendable {
             }
         case .plex(let library):
             guard deviceProjection == nil else { return empty }
-            func belongs(_ id: MediaID) -> Bool {
-                id.account == library.account && id.server == library.server && id.library == library.library
-            }
             var saved = [MediaID: Track]()
-            for local in retained where belongs(local.id) {
+            for local in retained where library.includesRecording(local.id) {
                 guard !Task.isCancelled, local.matchesRetainedOriginal(local),
                       saved.updateValue(local, forKey: local.id) == nil else { return empty }
             }
             if let id = mixAnchor?.id ?? current { retainedSeed = saved[id] }
             var seen = Set<MediaID>()
-            for track in tracks where belongs(track.id) {
+            for track in tracks where library.includesRecording(track.id) {
                 guard !Task.isCancelled, seen.insert(track.id).inserted else { return empty }
                 if let local = saved.removeValue(forKey: track.id), track.matchesRetainedOriginal(local) {
                     ready.insert(track.id)
@@ -118,12 +125,19 @@ struct DailyLibrary: Equatable, Sendable {
         } else {
             for track in accessible {
                 guard !Task.isCancelled else { return empty }
-                let favourite = favourites.contains(track.id)
+                // Set and Dictionary lookup alone accepts equivalent Unicode
+                // spellings. Check the stored key before attributing a signal.
+                let favourite = favourites.firstIndex(of: track.id).map {
+                    favourites[$0].hasSameSource(as: track.id)
+                } ?? false
                 if favourite { liked.insert(track.id) }
                 if (track.rating?.halfStars ?? 0) >= 8 { rated = true }
-                if let fact = history[track.id], PersonalDiscovery.acceptsHistorySignal(
-                    for: track, fact: fact, favourite: favourite, day: rankingTime) {
-                    listened[track.id] = fact
+                if let index = history.index(forKey: track.id) {
+                    let (id, fact) = history[index]
+                    if id.hasSameSource(as: track.id), PersonalDiscovery.acceptsHistorySignal(
+                        for: track, fact: fact, favourite: favourite, day: rankingTime) {
+                        listened[id] = fact
+                    }
                 }
             }
         }
@@ -175,7 +189,8 @@ struct DailyLibrary: Equatable, Sendable {
             }
         case .plex(let library):
             for playlist in playlists where !playlist.isSmart &&
-                playlist.id.account == library.account && playlist.id.server == library.server {
+                playlist.id.account.utf8.elementsEqual(library.account.utf8) &&
+                playlist.id.server.utf8.elementsEqual(library.server.utf8) {
                 guard !Task.isCancelled else { return empty }
                 for entry in playlist.entries {
                     guard !Task.isCancelled else { return empty }
@@ -190,7 +205,31 @@ struct DailyLibrary: Equatable, Sendable {
     }
 }
 
+/// A menu action belongs to the library visit and catalogue that displayed the song.
+struct SongMixRequest: Identifiable, Sendable {
+    let id = UUID()
+    let track: Track
+    let contextID: UUID
+    let catalogRevision: UUID
+    let retainedOnly: Bool
+
+    func matchesPublication(contextID: UUID, catalogRevision: UUID) -> Bool {
+        self.contextID == contextID && self.catalogRevision == catalogRevision
+    }
+}
+
 #if !SWIFT_PACKAGE
+extension SongMixRequest {
+    @MainActor func isCurrent(in model: AppModel) -> Bool {
+        guard matchesPublication(contextID: model.libraryPresentationID, catalogRevision: model.listeningCatalogRevision),
+              model.canStart(track, policy: retainedOnly ? .downloadedOnly : .automatic) else { return false }
+        if model.isUsingDeviceLibrary { return !retainedOnly }
+        guard let account = model.accountID, let server = model.selectedServer?.id,
+              let library = model.selectedLibrary?.id else { return false }
+        return PlexLibraryScope(account: account, server: server, library: library).includesRecording(track.id)
+    }
+}
+
 /// A library can be left and reopened with identical media IDs. Carry its lifetime as well.
 private struct DailyRequest: Equatable, Sendable {
     let library: DailyLibrary
@@ -204,8 +243,7 @@ private struct DailyRequest: Equatable, Sendable {
 
     @MainActor init?(model: AppModel, downloadsOnly: Bool, day: Int, mix: SongMixRequest? = nil) {
         guard model.canUseSelectedLibrary else { return nil }
-        if let mix, mix.contextID != model.libraryPresentationID ||
-            !model.canStart(mix.track, policy: mix.retainedOnly ? .downloadedOnly : .automatic) { return nil }
+        if let mix, !mix.isCurrent(in: model) { return nil }
         let scope: MusicLibraryContext
         if let device = model.deviceLibraryID {
             guard model.deviceCollection.libraryID == device,
@@ -227,9 +265,10 @@ private struct DailyRequest: Equatable, Sendable {
         downloadReadID = model.downloadsSnapshot?.readID
         let hasRetainedSnapshot = downloadReadID != nil || model.isDesignStudy
         library = DailyLibrary(
-            scope: scope, tracks: model.isUsingDeviceLibrary ? [] : model.tracks, records: [],
+            scope: scope, catalogRevision: model.listeningCatalogRevision,
+            tracks: model.isUsingDeviceLibrary ? [] : model.tracks, records: [],
             retained: hasRetainedSnapshot && !model.isUsingDeviceLibrary ? model.offlineTracks : [],
-            playlists: model.isUsingDeviceLibrary ? [] : model.playlists,
+            playlists: model.libraryPlaylistChoices,
             devicePlaylists: model.isUsingDeviceLibrary ? model.deviceCollection.playlists : [],
             queue: model.queue, current: model.currentTrack?.id,
             downloadsOnly: downloadsOnly || mix?.retainedOnly == true, day: day,
@@ -266,15 +305,6 @@ private struct DailyRequest: Equatable, Sendable {
     }
 }
 
-/// A mix belongs to the source that presented the selected song. The artwork
-/// and title disappear immediately when that source is no longer selected.
-struct SongMixRequest: Identifiable, Sendable {
-    let id = UUID()
-    let track: Track
-    let contextID: UUID
-    let retainedOnly: Bool
-}
-
 struct SongMixView: View {
     let model: AppModel
     let request: SongMixRequest
@@ -283,8 +313,7 @@ struct SongMixView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                if request.contextID == model.libraryPresentationID,
-                   model.canStart(request.track, policy: request.retainedOnly ? .downloadedOnly : .automatic) {
+                if request.isCurrent(in: model) {
                     VStack(alignment: .leading, spacing: 0) {
                         HStack(alignment: .center, spacing: 16) {
                             CoverArt(model: model, track: request.track, pixels: 360)
@@ -443,7 +472,12 @@ struct DailyListening: View {
                 feedback = String(localized: "These songs are no longer available to play.")
                 return
             }
-            Task { await model.play(tracks, startingAtIndex: 0, admitted: claim, playbackPolicy: policy) }
+            let request = prepared.request
+            Task { @MainActor in
+                await model.play(tracks, startingAtIndex: 0, admitted: claim, playbackPolicy: policy) {
+                    mountID == action.mountID && request == currentRequest
+                }
+            }
         case .enqueue, .next:
             guard model.appendToQueue(tracks, playNext: command == .next, expectedContextID: context,
                                       playbackPolicy: policy) else {

@@ -237,7 +237,7 @@ private struct MacNowPlayingDetails: View {
                 if let track = model.transport.currentTrack {
                     MacFavouriteButton(model: model, track: track)
                         .labelStyle(.iconOnly).buttonStyle(.glass).controlSize(.large)
-                        .tint(MacPalette.orchid)
+                        .tint(Prism.playerActionTint)
                 }
             }
             GlassEffectContainer(spacing: 12) {

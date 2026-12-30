@@ -94,6 +94,14 @@ final class PlaybackTransitionCoordinator {
                         let asset = try await factory.prepare(claim: claim, isCurrent: {
                             !incoming.retiring && currentCapture() == capture
                         })
+                        #if canImport(AVFoundation)
+                        let path = try await PlaybackSpatialProbe.inspect(asset.asset) {
+                            !incoming.retiring && currentCapture() == capture && claim.acquisition.state == .consumed
+                        }
+                        // Keep the original item eligible for promotion, without
+                        // opening a PCM reader on a system-managed mix.
+                        guard path.allowsPCM else { return asset }
+                        #endif
                         _ = try await asset.prepareDecodedHead(capture: capture, isCurrent: {
                             !incoming.retiring && currentCapture() == capture
                                 && claim.acquisition.state == .consumed

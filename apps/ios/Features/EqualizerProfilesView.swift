@@ -2,6 +2,43 @@ import SwiftUI
 import PlaybackKit
 import DesignSystem
 
+/// Output and preset IDs can both repeat after the listener changes the sound.
+struct EqualizerProfileContext: Hashable {
+    let outputGeneration: UUID
+    let selectionGeneration: UUID
+
+    @MainActor
+    init(_ profiles: EqualizerProfiles) {
+        outputGeneration = profiles.outputGeneration
+        selectionGeneration = profiles.selectionGeneration
+    }
+}
+
+/// Saving also depends on the exact draft displayed when the action was offered.
+private struct EqualizerSaveRequest {
+    let context: EqualizerProfileContext
+    let output: EqualizerOutputIdentity
+    let settings: EqualizerSettings
+
+    @MainActor
+    init(_ profiles: EqualizerProfiles) {
+        context = EqualizerProfileContext(profiles)
+        output = profiles.output
+        settings = profiles.settings
+    }
+
+    @MainActor
+    func validationError(in profiles: EqualizerProfiles) -> String? {
+        guard context.outputGeneration == profiles.outputGeneration else {
+            return EqualizerProfileError.outputChanged.localizedDescription
+        }
+        guard context.selectionGeneration == profiles.selectionGeneration, settings == profiles.settings else {
+            return "The equalizer settings changed. Review the current sound before saving."
+        }
+        return nil
+    }
+}
+
 @MainActor
 struct EqualizerProfilesView: View {
     let model: AppModel
@@ -17,13 +54,14 @@ struct EqualizerProfilesView: View {
     private var isBusy: Bool { operation != nil || profiles.isSaving }
 
     var body: some View {
+        let request = EqualizerSaveRequest(profiles)
         NavigationStack {
             Form {
                 EqualizerProfileFeedback(profiles: profiles, operation: operation,
                                          error: operationError, success: successMessage)
                 EqualizerCurrentSelection(profiles: profiles, isBusy: isBusy,
-                                          saveNew: { nameRequest = .saveNew },
-                                          update: updateSelectedPreset,
+                                          saveNew: { nameRequest = .saveNew(request) },
+                                          update: { updateSelectedPreset(request) },
                                           clearFeedback: clearFeedback)
                 Section {
                     ForEach(profiles.presets) { preset in
@@ -31,7 +69,11 @@ struct EqualizerProfilesView: View {
                             preset: preset,
                             isSelected: preset.id == profiles.selectedPresetID,
                             isModified: preset.id == profiles.selectedPresetID && profiles.hasUnsavedChanges,
-                            select: { clearFeedback(); profiles.selectPreset(id: preset.id) },
+                            select: {
+                                guard request.context == EqualizerProfileContext(profiles) else { return }
+                                clearFeedback()
+                                profiles.selectPreset(id: preset.id)
+                            },
                             rename: { nameRequest = .rename(preset) },
                             duplicate: { nameRequest = .duplicate(preset) },
                             delete: { deletingPreset = preset; confirmsDeletion = true }
@@ -44,12 +86,13 @@ struct EqualizerProfilesView: View {
                 }
                 .disabled(isBusy || !profiles.isLoaded)
                 EqualizerOutputProfileSection(
-                    profiles: profiles,
-                    isBusy: isBusy,
-                    saveDefault: saveDefault,
-                    saveOutput: { saveOutput(useCategory: false) },
-                    saveCategory: { saveOutput(useCategory: true) }
+                    output: request.output,
+                    canSave: profiles.isLoaded && !isBusy,
+                    saveDefault: { saveDefault(request) },
+                    saveOutput: { saveOutput(request, useCategory: false) },
+                    saveCategory: { saveOutput(request, useCategory: true) }
                 )
+                .id(request.context)
                 Section {
                     if profiles.assignments.isEmpty {
                         Text("No output assignments saved.").foregroundStyle(.secondary)
@@ -104,22 +147,24 @@ struct EqualizerProfilesView: View {
         successMessage = nil
     }
 
-    private func updateSelectedPreset() {
-        perform("Updating preset…", success: "Preset updated.") {
+    private func updateSelectedPreset(_ request: EqualizerSaveRequest) {
+        perform("Updating preset…", success: "Preset updated.", request: request) {
             try await profiles.saveChangesToSelectedPreset()
         }
     }
 
-    private func saveDefault() {
-        perform("Saving global default…", success: "Global default saved.") {
+    private func saveDefault(_ request: EqualizerSaveRequest) {
+        perform("Saving global default…", success: "Global default saved.", request: request) {
             try await profiles.useCurrentAsDefault()
         }
     }
 
-    private func saveOutput(useCategory: Bool) {
-        let name = useCategory ? profiles.output.categoryName ?? profiles.output.displayName : profiles.output.displayName
-        perform("Saving output assignment…", success: "Settings saved for \(name).") {
-            try await profiles.assignCurrentToOutput(useCategory: useCategory)
+    private func saveOutput(_ request: EqualizerSaveRequest, useCategory: Bool) {
+        let output = request.output
+        let name = useCategory ? output.categoryName ?? output.displayName : output.displayName
+        perform("Saving output assignment…", success: "Settings saved for \(name).", request: request) {
+            try await profiles.assignCurrentToOutput(useCategory: useCategory,
+                                                     expectedOutputGeneration: request.context.outputGeneration)
         }
     }
 
@@ -129,12 +174,17 @@ struct EqualizerProfilesView: View {
         }
     }
 
-    private func perform(_ label: String, success: String, action: @escaping @MainActor () async throws -> Void) {
+    private func perform(_ label: String, success: String, request: EqualizerSaveRequest? = nil,
+                         action: @escaping @MainActor () async throws -> Void) {
         guard !isBusy, profiles.isLoaded else { return }
         clearFeedback()
         operation = label
         Task {
             defer { operation = nil }
+            if let message = request?.validationError(in: profiles) {
+                operationError = message
+                return
+            }
             do {
                 try await action()
                 successMessage = success
@@ -187,6 +237,7 @@ private struct EqualizerCurrentSelection: View {
     let clearFeedback: () -> Void
 
     var body: some View {
+        let context = EqualizerProfileContext(profiles)
         Section {
             VStack(alignment: .leading, spacing: 6) {
                 Text(profiles.selectedPresetName ?? "Custom settings").font(.headline)
@@ -210,6 +261,7 @@ private struct EqualizerCurrentSelection: View {
             }
             if profiles.hasUnsavedChanges {
                 Button("Revert unsaved changes", systemImage: "arrow.uturn.backward") {
+                    guard context == EqualizerProfileContext(profiles) else { return }
                     clearFeedback()
                     profiles.revertChanges()
                 }
@@ -219,6 +271,7 @@ private struct EqualizerCurrentSelection: View {
                     Text("Your session override takes priority over saved output assignments and the global default.")
                         .font(.footnote).foregroundStyle(.secondary)
                     Button("Clear session override", systemImage: "arrow.counterclockwise") {
+                        guard context == EqualizerProfileContext(profiles) else { return }
                         clearFeedback()
                         profiles.clearSessionOverride()
                     }
@@ -282,8 +335,8 @@ private struct EqualizerPresetRow: View {
 
 @MainActor
 private struct EqualizerOutputProfileSection: View {
-    let profiles: EqualizerProfiles
-    let isBusy: Bool
+    let output: EqualizerOutputIdentity
+    let canSave: Bool
     let saveDefault: () -> Void
     let saveOutput: () -> Void
     let saveCategory: () -> Void
@@ -291,22 +344,22 @@ private struct EqualizerOutputProfileSection: View {
     var body: some View {
         Section {
             VStack(alignment: .leading, spacing: 6) {
-                Text(profiles.output.displayName).font(.headline)
-                Text(profiles.output.scopeDescription)
+                Text(output.displayName).font(.headline)
+                Text(output.scopeDescription)
                     .font(.subheadline).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             .accessibilityElement(children: .combine)
-            if profiles.output.scope != .systemDefault {
+            if output.scope != .systemDefault {
                 Button { saveOutput() } label: {
-                    Label(profiles.output.scope == .category
+                    Label(output.scope == .category
                           ? "Save current settings for this output type"
                           : "Save current settings for this output", systemImage: "speaker.wave.2")
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 .accessibilityIdentifier("equalizer.output.assign")
-                if profiles.output.scope == .systemIdentifier,
-                   profiles.output.categoryID != nil, let categoryName = profiles.output.categoryName {
+                if output.scope == .systemIdentifier,
+                   output.categoryID != nil, let categoryName = output.categoryName {
                     Button { saveCategory() } label: {
                         Label("Save for output type: \(categoryName)", systemImage: "speaker.wave.2.bubble")
                             .fixedSize(horizontal: false, vertical: true)
@@ -324,7 +377,7 @@ private struct EqualizerOutputProfileSection: View {
         } header: {
             Text("Current output & default")
         }
-        .disabled(isBusy || !profiles.isLoaded)
+        .disabled(!canSave)
     }
 }
 
@@ -354,7 +407,7 @@ private struct EqualizerSavedAssignmentRow: View {
 }
 
 private enum EqualizerNameRequest: Identifiable {
-    case saveNew
+    case saveNew(EqualizerSaveRequest)
     case rename(EqualizerPreset)
     case duplicate(EqualizerPreset)
 
@@ -456,7 +509,11 @@ private struct EqualizerPresetNameSheet: View {
             defer { isSaving = false }
             do {
                 switch request {
-                case .saveNew:
+                case .saveNew(let request):
+                    if let message = request.validationError(in: profiles) {
+                        error = "\(message) Cancel and reopen Save Preset to use the new settings."
+                        return
+                    }
                     try await profiles.savePreset(named: submittedName)
                 case .rename(let preset):
                     try await profiles.renamePreset(id: preset.id, to: submittedName)

@@ -116,9 +116,10 @@ private struct DeviceCollectionChecks {
         try check(await adapter.append([f.tracks[1], f.tracks[1]], to: p.id, expectedSessionID: session), "Append repeats")
         let appended = try require(adapter.playlist(p.id), "Appended playlist")
         let ids = appended.entries.map(\.id)
-        try check(await adapter.move([ids[4], ids[0]], in: p.id, after: ids[2], expectedSessionID: session), "Move selected occurrences")
-        try check(adapter.playlist(p.id)?.entries.map(\.id) == [ids[1], ids[2], ids[0], ids[4], ids[3]], "Move canonical order, not Set order")
-        try check(await adapter.remove([ids[1]], from: p.id, expectedSessionID: session), "Remove one duplicate")
+        try check(await adapter.move([ids[4], ids[0]], in: appended, after: ids[2], expectedSessionID: session), "Move selected occurrences")
+        let moved = try require(adapter.playlist(p.id), "Reordered playlist")
+        try check(moved.entries.map(\.id) == [ids[1], ids[2], ids[0], ids[4], ids[3]], "Move canonical order, not Set order")
+        try check(await adapter.remove([ids[1]], from: moved, expectedSessionID: session), "Remove one duplicate")
         let priorDelete = try require(adapter.playlist(p.id), "Prior delete")
         try check(await adapter.delete(p.id, expectedSessionID: session), "Delete metadata only")
         try check(adapter.playlist(p.id) == nil && adapter.undoablePlaylistIDs.contains(p.id), "Deleted playlist remains undoable")
@@ -145,10 +146,10 @@ private struct DeviceCollectionChecks {
         let expected = ["Signal, North, Spring", "Signal, South, Spring", "Signal, North, Spring"]
         try check(draft.map { SongCredit($0.track, untitled: "No title").spokenName } == expected, "Draft credits")
         try check(Set(ids).count == 3, "Independent rows")
-        try check(await model.move([ids[2]], in: playlist.id, after: nil, expectedSessionID: session), "Move second copy first")
+        try check(await model.move([ids[2]], in: playlist, after: nil, expectedSessionID: session), "Move second copy first")
         let changed = try require(await model.snapshot(playlist.id, expectedSessionID: session), "Reordered playlist")
         try check(changed.entries.map(\.id) == [ids[2], ids[0], ids[1]], "Reorder by occurrence")
-        try check(await model.remove([ids[0]], from: playlist.id, expectedSessionID: session), "Remove original first copy")
+        try check(await model.remove([ids[0]], from: changed.playlist, expectedSessionID: session), "Remove original first copy")
         let reopened = try LibraryStore(root: f.root)
         let second = DeviceCollectionModel(store: reopened)
         await second.activate(library: f.library, records: f.records)
@@ -173,7 +174,7 @@ private struct DeviceCollectionChecks {
         try check(await adapter.create(title: "Denied", tracks: f.tracks) == nil, "Create failure")
         try check(!(await adapter.append(f.tracks, to: p.id)), "Append failure")
         try check(!(await adapter.rename(p.id, title: "Denied")), "Rename failure")
-        try check(!(await adapter.remove([p.entries[0].id], from: p.id)), "Remove failure")
+        try check(!(await adapter.remove([p.entries[0].id], from: p)), "Remove failure")
         try check(!(await adapter.delete(p.id)), "Delete failure")
         try check(!(await adapter.undo(p.id)), "Undo failure")
         try check(await adapter.importBackup(backup) == nil, "Import failure")
@@ -204,7 +205,27 @@ private struct DeviceCollectionChecks {
         let prior = try f.bytes()
         try check(!(await adapter.append([f.tracks[0], unknown], to: p.id)), "Append whole selection rejected")
         try check(try f.bytes() == prior && adapter.playlist(p.id)?.entries.isEmpty == true, "Append preserves draft destination")
-        print("PASS stale session/mixed/missing whole-selection admission")
+
+        // A second window swaps adjacent copies while a removal dialog or drag is pending.
+        // All occurrence IDs, the destination and even the displayed recording order survive.
+        let session = adapter.librarySessionID
+        let original = try require(await adapter.create(title: "Repeats", tracks: [f.tracks[0], f.tracks[0], f.tracks[1]]), "Repeated rows")
+        let reviewed = try require(await adapter.snapshot(original.id, expectedSessionID: session), "Reviewed rows").playlist
+        let ids = reviewed.entries.map(\.id)
+        let swapped = try require(try await f.store.editDevicePlaylist(original.id, in: f.library,
+            intent: .move([ids[1]], after: nil)), "Second window reordered")
+        try check(swapped.entries.map(\.recordingID) == reviewed.entries.map(\.recordingID)
+            && swapped.entries.map(\.id) == [ids[1], ids[0], ids[2]] && adapter.playlist(original.id) == reviewed, "Unpublished duplicate swap")
+        let swappedBytes = try f.bytes()
+        let journal = try await f.store.devicePlaylistJournal(in: f.library)
+        try check(!(await adapter.remove([ids[1]], from: reviewed, expectedSessionID: session)), "Reject stale removal before refresh")
+        try check(adapter.error != nil && adapter.canEdit && adapter.playlist(original.id) == swapped, "Expose the latest order for review")
+        try check(!(await adapter.move([ids[0]], in: reviewed, after: ids[2], expectedSessionID: session)), "Reject stale drag after refresh")
+        try check(try f.bytes() == swappedBytes && adapter.journal == journal, "Rejected row edits preserve saved bytes and undo history")
+        try check(await adapter.rename(p.id, title: "Unrelated", expectedSessionID: session), "Rename another playlist")
+        try check(await adapter.remove([ids[1]], from: swapped, expectedSessionID: session), "Retry from reviewed order after unrelated edit")
+        try check(adapter.playlist(original.id)?.entries.map(\.id) == [ids[0], ids[2]] && adapter.error == nil, "Only the reviewed copy is removed")
+        print("PASS stale session/mixed/missing selections and stale duplicate edits")
     }
 
     static func readABA() async throws {

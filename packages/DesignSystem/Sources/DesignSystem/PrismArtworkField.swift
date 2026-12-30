@@ -1,5 +1,7 @@
-import SwiftUI
+import Foundation
 import RevAMPedDomain
+#if canImport(SwiftUI)
+import SwiftUI
 
 /// A static, opaque artwork-colour atmosphere for white foreground content.
 ///
@@ -89,20 +91,31 @@ private struct ArtworkFieldColours {
     }
 
     private static func colour(_ swatch: ArtworkColor, luminance target: Double) -> Color {
-        let red = linear(swatch.red)
-        let green = linear(swatch.green)
-        let blue = linear(swatch.blue)
-        let luminance = 0.2126 * red + 0.7152 * green + 0.0722 * blue
-        guard luminance > 0 else { return .black }
-
-        // Scaling along the linear RGB ray retains the source chromaticity.
-        // The gamut limit avoids clipping a channel when lifting a dark swatch.
-        let scale = min(target / luminance, 1 / max(red, green, blue))
-        return Color(.sRGB, red: encoded(red * scale), green: encoded(green * scale), blue: encoded(blue * scale), opacity: 1)
+        let rgb = ArtworkFieldMapping.rgb(swatch, luminance: target)
+        return Color(.sRGB, red: rgb.red, green: rgb.green, blue: rgb.blue, opacity: 1)
     }
+}
+#endif
 
-    private static func linear(_ component: Double) -> Double {
-        component <= 0.04045 ? component / 12.92 : pow((component + 0.055) / 1.055, 2.4)
+enum ArtworkFieldMapping {
+    /// The exact sRGB components passed to the static field, before any platform clamping.
+    static func rgb(_ swatch: ArtworkColor, luminance target: Double) -> (red: Double, green: Double, blue: Double) {
+        let peak = max(swatch.red, swatch.green, swatch.blue)
+        guard peak > 0 else { return (0, 0, 0) }
+
+        // On the linear segment of sRGB the common divisor cancels. Applying it
+        // first could round the smallest nonzero channels down to black.
+        let linearSegment = peak <= 0.04045
+        let divisor = linearSegment ? peak : PlayerAtmosphereStyle.linear(peak)
+        func normalized(_ component: Double) -> Double {
+            (linearSegment ? component : PlayerAtmosphereStyle.linear(component)) / divisor
+        }
+        let red = normalized(swatch.red), green = normalized(swatch.green), blue = normalized(swatch.blue)
+        // A normalized channel is always 1, keeping luminance away from zero.
+        // Stop at the edge of the gamut to preserve the original hue.
+        let luminance = 0.2126 * red + 0.7152 * green + 0.0722 * blue
+        let scale = min(target / luminance, 1)
+        return (encoded(red * scale), encoded(green * scale), encoded(blue * scale))
     }
 
     private static func encoded(_ component: Double) -> Double {

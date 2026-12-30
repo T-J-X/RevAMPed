@@ -10,7 +10,7 @@ Verify the shared bundle from the repository root. See [root skills.md](../../sk
 python3 -B scripts/bootstrap_skills.py --check-project
 ```
 
-This offline check covers the five project-authored skills. The curated import intentionally omits 26 third-party trees. Treat their entries below as historical reference topics. Do not install them automatically. Verify APIs against official documentation and the active SDK. Check the [toolchain baseline](../../docs/TOOLCHAIN_BASELINE.md) before claiming native tools or test results.
+This offline check covers eleven project guides. Use the [active catalog](../../skills.md#active-cloud-inventory) for FFmpeg, codec coverage, spatial audio, Prism materials, motion and local discovery. The curated import intentionally omits 26 third-party trees. Treat their entries below as historical reference topics. Do not install them automatically. Verify APIs against official documentation and the active SDK. Check the [toolchain baseline](../../docs/TOOLCHAIN_BASELINE.md) before claiming native tools or test results.
 
 ## Project skills and original domain references
 

@@ -2,7 +2,19 @@
 
 Keep the [Prism sleeves composition](../../apps/ios/Features/DESIGN_STUDY.md). A sharp, square cover, an expressive field behind it and a stable transport give the music priority. Let the artwork supply the colour. Place glass on functional navigation and controls. Follow the [design direction](../DESIGN_DIRECTION.md), [component contract](../../contracts/components-v1.json) and [acceptance matrix](../ACCEPTANCE.md).
 
-## Current checks · 27 December 2026
+## Artwork, level demand and listening controls · 30 December 2026
+
+Use synthetic colours and the checked-in local fixtures. Keep account actions in Settings → Connected Services. For each check record the platform, OS, device scale, appearance, accessibility settings, route and source revision. Save only anonymous observations and approved synthetic captures.
+
+- On Mac, resize an album tile while it loads. A known cover can remain visible during a size change. Changing the person, collection or artwork identity must retire it immediately. An unsuccessful current device-file check must clear a retained bitmap. Check binary-identical derivatives across light and dark backgrounds.
+- In both Mac visualizer surfaces and the phone player, withhold a drawable during playback. Motion may keep trying to render. Audio measurement must stop until a drawable of the selected dimensions returns. Repeat after a resolution change, pause, backgrounding and Reduce Motion. Confirm a late completion cannot restart sampling.
+- Switch to Increase Contrast and Reduce Transparency separately. A solid EQ surface must request no decorative levels. Visible level meters still own their own demand. Confirm this with the on-device energy and accessibility tools.
+- On iPhone and iPad, scrub Basic and Full controls through a route change. The curve keeps its height, drops stale values and shows the current playback rate. Try compact split view and every accessibility text size. Read the complete calculated range with VoiceOver when tight spacing removes intermediate marks. Repeat with bypass and a system-managed source.
+- Refresh the library while a Song Mix menu is open, while checking a saved copy and while activating audio. The old action must leave playback unchanged. Repeat the same album title and title changes that revert before display. A new choice should play once.
+
+The Linux tests exercise numeric colour mapping, label geometry, identity, queue admission and level-request decisions. The brightest tested dark-field target has relative luminance 0.095, giving white text a theoretical 7.24∶1 on that flat sample. Actual contrast after compositing glass, artwork and system controls, animation smoothness, GPU load and assistive technology still require device observations.
+
+## Colour checks · 27 December 2026
 
 The original Azure seed measures 4.26∶1 on Porcelain and 4.00∶1 on Ink. It remains a decorative colour. Small Apple actions now use a [dynamic tint](../../packages/DesignSystem/Sources/DesignSystem/Resources/Prism.xcassets/ActionTint.colorset/Contents.json) with four opaque sRGB variants. This preserves the six Prism brand colours. Run `python3 -B scripts/verify-contracts.py` from the repository root.
 

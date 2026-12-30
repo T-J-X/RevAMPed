@@ -100,6 +100,41 @@ The [acquisition tests](../../packages/PlaybackKit/Tests/PlaybackKitTests/Playba
 
 On an authorized Mac, use a verified synthetic original and scrub rapidly across the same boundary while playing and paused. Check the final occurrence, requested frame, progress, audio and pin release. Repeat with a saved Plex original in a fixture library. Remove the selected output while the last request is pending, then restore it and reject obsolete callbacks. Repeat on phone and tablet, then verify CarPlay follows the phone queue. Record the actual device, OS, route, source hash, frame counts and failure state without account data.
 
+## Remote controls and tail-first playback
+
+The phone captures a command against the active session, output activation, queue revision, occurrence and playback intent. A later Play, Pause or Stop can supersede a pending transport command before either crosses onto the main actor. Repeated scrubs have their own revision so a subsequent Pause can preserve the selected time. A malformed seek must not invalidate a good seek. Stopping retires the old output identity and rate. A returning output may recover its stored EQ profile, but a pending assignment for the old session is stale.
+
+The [adapter replay](../../tests/LinuxAdapters/TransportOrdering/Scenarios.swift) holds Play then Pause, Pause then Play, and Next then Stop. Deliver both callbacks in either order against the same visible state. Only the newest explicit choice may take effect. Also test a local action before callback delivery, route loss, a clock tick, a replacement queue, repeated seeks and returning to the same device. Require zero provider requests. Verify the real Lock Screen and Control Center separately.
+
+The [authorized byte loader](../../packages/PlaybackKit/Sources/PlaybackKit/AuthorizedMediaLoader.swift) can receive a request for the last bytes before any header request. Interpret an all-to-end length as a sentinel. Anchor a finite request to its original offset, resume from the first unsent byte and stop at the declared or proven length. The [range fixtures](../../packages/PlaybackKit/Tests/PlaybackKitTests/AuthorizedMediaLoaderTests.swift) exercise offsets above 4 GiB without allocating a large file. Verify the exact requested spans, returned limits and validator continuity. A short 206 may require more requests. An empty reply, inconsistent total, backwards cursor or unprovable end must not count as success. Cancel between replies and check that no later bytes reach the player.
+
+Keep this separate from the [late-index pipe evidence](CODECS.md#library-layouts-and-timing). The Apple loader needs a separately authorized range-capable original. No live Plex connection, AVFoundation request sequencing, offline eligibility or app-level decoder result follows from these checks.
+
+## System rendering and cancellation
+
+The [current player](../../packages/PlaybackKit/Sources/PlaybackKit/PlaybackController.swift) and incoming preparation inspect the asset already acquired for the occurrence. No new provider request or second decode engine is introduced by the policy. Distinguish three observations.
+
+| Evidence | What it establishes |
+| --- | --- |
+| Core Audio stream and bounded format list | Source layout and any explicit Enhanced AC-3 JOC extension. A channel count, catalog tag or decoder preference alone is insufficient. |
+| Richest decodable format | The available decoder representation. It can expose only the core even when an object extension is present. |
+| Active system output | The current rendering mode on one eligible AirPlay or car route while the item is playing. A headphones preference cannot establish head tracking. |
+
+Only confirmed ordinary mono and stereo pass through the existing EQ tap. Binaural, unknown, protected, multichannel and object-bearing items remain under system processing. A conflicting layout cannot turn off spatial effects by itself. System, Include stereo and Off use the host’s existing preferences domain. These controls do not authorize motion access, change the recording or convert a stereo mix into an object mix.
+
+### Reproduce without a device
+
+Run the [full cloud checks](README.md) and [Mac subset](MACOS.md). The mobile adapter requires 823 transport assertions, including 31 session checks and 31 remote command and output checks. It must reject stale generations and clear the active observation on mute, silence from a zero player volume, ambiguity, interruption and stop. A denied multichannel preference still permits ordinary playback. A reset during setup retires the attempt until an explicit retry. The Mac route replay requires 742 assertions. The separate Mac controls replay requires 48 tests with 21 named replacement and cancellation cases. These are synthetic host decisions with no speaker output.
+
+A proposed Play must not cancel the current preparation. Pause, Toggle, a newer selection or a failed context check can supersede the proposal. A verified replacement retires the old task. A cancelled caller cannot kill a committed song, playlist or Next. Test the same queue with a new revision, a repeat-mode change, a restart crossing three seconds, two successive proposals and order-only Undo. On iOS a newer phone command cancels feedback from an older device-library CarPlay request. Preserve genuine library or session errors.
+
+### Apple acceptance, still open
+
+1. Build PlaybackKit and run PlaybackSpatialItemTests and PlaybackLookaheadTests with the existing generated PCM WAV. Confirm the original AVURLAsset identity, final read cancellation, absence of a mix on reserved paths and a fresh tap on the next ordinary item. Repeat over the actual authorized managed loader. Use no private material in shared receipts.
+2. On Mac, repeat Play → Pause between selection and dispatch during a held read. Resume the original, switch output during preparation, try keyboard and system Next and cancel Shortcuts on each side of dispatch. Verify the first frame, release count and no spurious unavailable alert. Compare Basic and Full EQ, bypass status and restored settings on each output.
+3. On phone and tablet repeat a reset, unplug, background Play, Bluetooth reconnect and a profile change. During a CarPlay request issue Pause on the phone. Check for no stale alert, then verify a genuine source loss still reports an actionable error. Check VoiceOver and accessible EQ processing state separately.
+4. With an explicitly authorized immersive test asset and a stereo control, record only format facts, route class, reported mode and transition outcome. Test compatible headphones, stereo output, AirPlay and a qualified vehicle separately. Verify Fixed and Head Tracked choices in system controls. Follow [Apple’s rendering mode documentation](https://developer.apple.com/documentation/avfaudio/avaudiosession/renderingmode-swift.property) and the [spatial audio guide](../../.agents/skills/revamped-spatial-audio/SKILL.md). Absence of a verified output is an open gate.
+
 ## Native release limits
 
 **NOT RUN.** The Linux adapters replace the AV asset and decoder. The manual clock has no output device. Freeze 59 has no ordinary controller call that selects the finite transport or commits a measured overlap. Its [decoder](../../packages/PlaybackKit/Sources/PlaybackKit/DecodedPCMSource.swift) requires an independently observed end of stream before marking a whole linear PCM window verified. Filling the 12-second head limit alone cannot establish that proof. Compressed timelines, long tracks, remote delivery, live route changes, callback lifetime, lock screen, CarPlay, hardware continuity and qualification of the later typed-source changes remain outside this review.

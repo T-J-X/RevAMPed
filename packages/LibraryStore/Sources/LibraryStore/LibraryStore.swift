@@ -159,7 +159,8 @@ public actor LibraryStore {
     /// Replaces a complete account/server/library catalog after validating its scope.
     public func saveCatalog(_ tracks: [Track], account: String, server: String, library: String) throws {
         guard !account.isEmpty, !server.isEmpty, !library.isEmpty,
-              tracks.allSatisfy({ $0.id.account == account && $0.id.server == server && $0.id.library == library }),
+              tracks.allSatisfy({ $0.id.account.utf8.elementsEqual(account.utf8) &&
+                  $0.id.server.utf8.elementsEqual(server.utf8) && $0.id.library.utf8.elementsEqual(library.utf8) }),
               Set(tracks.map(\.id)).count == tracks.count else { throw LibraryStoreError.invalidScope }
         try tracks.forEach(Self.validateMetadata)
         var next = manifest
@@ -176,12 +177,14 @@ public actor LibraryStore {
     public func saveRemotePlaylists(_ playlists: [MusicPlaylist], account: String, server: String, library: String) throws {
         guard !account.isEmpty, !server.isEmpty, !library.isEmpty,
               Set(playlists.map(\.id)).count == playlists.count,
-              playlists.allSatisfy({ $0.id.account == account && $0.id.server == server && $0.id.library == library }) else {
+              playlists.allSatisfy({ $0.id.account.utf8.elementsEqual(account.utf8) &&
+                  $0.id.server.utf8.elementsEqual(server.utf8) && $0.id.library.utf8.elementsEqual(library.utf8) }) else {
             throw LibraryStoreError.invalidScope
         }
         for playlist in playlists {
             guard Set(playlist.entries.map(\.id)).count == playlist.entries.count,
-                  playlist.entries.allSatisfy({ $0.track.id.account == account && $0.track.id.server == server }) else {
+                  playlist.entries.allSatisfy({ $0.track.id.account.utf8.elementsEqual(account.utf8) &&
+                      $0.track.id.server.utf8.elementsEqual(server.utf8) }) else {
                 throw LibraryStoreError.invalidScope
             }
             try playlist.entries.forEach { try Self.validateMetadata($0.track) }
@@ -198,7 +201,9 @@ public actor LibraryStore {
 
     /// Stores duplicate-safe queue state without a playback/autoplay flag.
     public func saveQueue(_ queue: QueueSnapshot, account: String) throws {
-        guard !account.isEmpty, queue.entries.allSatisfy({ $0.listeningReference == nil && $0.track.id.account == account }),
+        guard !account.isEmpty, queue.entries.allSatisfy({
+            $0.listeningReference == nil && $0.track.id.account.utf8.elementsEqual(account.utf8)
+        }),
               Set(queue.entries.map(\.id)).count == queue.entries.count,
               queue.position.isFinite, queue.position >= 0,
               queue.currentID == nil || queue.entries.contains(where: { $0.id == queue.currentID }) else {
@@ -220,7 +225,8 @@ public actor LibraryStore {
     func retainedTracks(account: String, verification: OriginalVerification) throws -> [OfflineTrack] {
         guard !manifestRequiresReopen else { return [] }
         var tracks: [OfflineTrack] = []
-        for record in manifest.artifacts where record.item.id.account == account && !record.retentionIDs.isEmpty {
+        // Profile IDs are opaque provider values, even when Swift considers two spellings equal.
+        for record in manifest.artifacts where record.item.id.account.utf8.elementsEqual(account.utf8) && !record.retentionIDs.isEmpty {
             if let listed = try listedItem(record, verification: verification) { tracks.append(listed.item) }
         }
         try verification.check()
@@ -304,7 +310,7 @@ public actor LibraryStore {
         let record = manifest.artifacts[index]
         guard let item = record.selectedItem else { throw LibraryStoreError.corruptFile }
         if record.retentionIDs.isEmpty, manifest.collections.contains(where: {
-            $0.account == trackID.account && $0.id == retentionID && $0.kind == .playlist
+            $0.account.utf8.elementsEqual(trackID.account.utf8) && $0.id == retentionID && $0.kind == .playlist
         }) { throw MusicError.cancelled }
         try checkDownloadCollection(track: item.track, bytes: item.bytes, retentionID: retentionID)
         _ = try verifiedURL(record)
@@ -339,8 +345,8 @@ public actor LibraryStore {
     public func removeRetention(_ retentionID: String, account: String, matching original: OfflineTrack) throws {
         try requireCurrentManifest()
         try Self.checkDownloadCancellation()
-        guard !account.isEmpty, !retentionID.isEmpty, original.id.account == account,
-              !manifest.collections.contains(where: { $0.account == account && $0.id == retentionID }) else {
+        guard !account.isEmpty, !retentionID.isEmpty, original.id.account.utf8.elementsEqual(account.utf8),
+              !manifest.collections.contains(where: { $0.account.utf8.elementsEqual(account.utf8) && $0.id == retentionID }) else {
             throw LibraryStoreError.invalidScope
         }
         guard let index = manifest.artifacts.firstIndex(where: { $0.item.artifactID == original.artifactID }),
@@ -363,7 +369,7 @@ public actor LibraryStore {
         var next = manifest
         let indices = next.artifacts.indices
         removeOwner(retentionID, account: account, from: &next, indices: indices)
-        next.collections.removeAll { $0.account == account && $0.id == retentionID }
+        next.collections.removeAll { $0.account.utf8.elementsEqual(account.utf8) && $0.id == retentionID }
         try commit(next)
         retentionGenerations[Self.scopeKey([account, retentionID]), default: 0] += 1
         try collectUnretained()
@@ -375,11 +381,11 @@ public actor LibraryStore {
     private func removeOwner(_ owner: String, account: String, from next: inout StoreManifest,
                              indices: some Sequence<Int>) {
         var playlists = [String: DownloadCollection]()
-        for list in next.collections where list.account == account && list.kind == .playlist {
+        for list in next.collections where list.account.utf8.elementsEqual(account.utf8) && list.kind == .playlist {
             playlists[list.id] = list
         }
         var membership = [String: [MediaID: [Track]]]()
-        for index in indices where next.artifacts[index].item.id.account == account {
+        for index in indices where next.artifacts[index].item.id.account.utf8.elementsEqual(account.utf8) {
             guard next.artifacts[index].retentionIDs.remove(owner) != nil,
                   let item = next.artifacts[index].selectedItem else { continue }
             for reason in next.artifacts[index].retentionIDs {
@@ -395,19 +401,19 @@ public actor LibraryStore {
     /// Saves collection membership and protects any existing matching originals atomically.
     public func saveDownloadCollection(_ collection: DownloadCollection) throws {
         guard !collection.account.isEmpty, !collection.id.isEmpty,
-              collection.tracks.allSatisfy({ $0.id.account == collection.account }) else { throw LibraryStoreError.invalidScope }
+              collection.tracks.allSatisfy({ $0.id.account.utf8.elementsEqual(collection.account.utf8) }) else { throw LibraryStoreError.invalidScope }
         try collection.tracks.forEach(Self.validateMetadata)
-        let previous = manifest.collections.first { $0.id == collection.id && $0.account == collection.account }
+        let previous = manifest.collections.first { $0.id == collection.id && $0.account.utf8.elementsEqual(collection.account.utf8) }
         let collection = try collection.normalizedPlaylistMetadata(preserving: previous)
         var next = manifest
-        next.collections.removeAll { $0.id == collection.id && $0.account == collection.account }
+        next.collections.removeAll { $0.id == collection.id && $0.account.utf8.elementsEqual(collection.account.utf8) }
         next.collections.append(collection)
         let rows = Dictionary(grouping: collection.tracks, by: \.id)
         for index in next.artifacts.indices {
             let record = next.artifacts[index]
             // A fixed playlist never revives a superseded copy still playing.
             // Other collections can explicitly protect every retained version.
-            guard record.item.id.account == collection.account,
+            guard record.item.id.account.utf8.elementsEqual(collection.account.utf8),
                   collection.kind != .playlist || !record.retentionIDs.isEmpty else { continue }
             if let candidates = rows[record.item.id],
                let track = collection.kind == .playlist ? record.selectedOriginal : record.item.track,
@@ -436,16 +442,16 @@ public actor LibraryStore {
             playlistOccurrenceIDs: occurrences.map(\.id), playlistOrigin: origin)
         try collection.validatePlaylistMetadata(allowLegacy: false)
         try collection.tracks.forEach(Self.validateMetadata)
-        if let previous = manifest.collections.first(where: { $0.id == collectionID && $0.account == account }) {
+        if let previous = manifest.collections.first(where: { $0.id == collectionID && $0.account.utf8.elementsEqual(account.utf8) }) {
             guard previous.kind == .playlist, previous.title == title,
-                  previous.account.utf8.elementsEqual(account.utf8), previous.id.utf8.elementsEqual(collectionID.utf8),
+                  previous.id.utf8.elementsEqual(collectionID.utf8),
                   previous.playlistOccurrenceIDs == collection.playlistOccurrenceIDs,
                   previous.hasSameTracks(as: collection), previous.hasSameOrigin(as: collection) else {
                 throw LibraryStoreError.invalidPlaylist
             }
             return previous
         }
-        guard !manifest.artifacts.contains(where: { $0.item.id.account == account && $0.retentionIDs.contains(collectionID) })
+        guard !manifest.artifacts.contains(where: { $0.item.id.account.utf8.elementsEqual(account.utf8) && $0.retentionIDs.contains(collectionID) })
         else { throw LibraryStoreError.invalidPlaylist }
         try Self.checkDownloadCancellation()
         try saveDownloadCollection(collection)
@@ -493,8 +499,12 @@ public actor LibraryStore {
                                             selectedOccurrenceIDs: Set<UUID>? = nil) throws -> [Track] {
         try requireCurrentManifest()
         try Self.checkDownloadCancellation()
-        guard !account.isEmpty, expected.collection.account == account else { throw LibraryStoreError.invalidScope }
-        var matches = manifest.collections.lazy.filter { $0.account == account && $0.id == expected.id }.makeIterator()
+        guard !account.isEmpty, expected.collection.account.utf8.elementsEqual(account.utf8) else {
+            throw LibraryStoreError.invalidScope
+        }
+        var matches = manifest.collections.lazy.filter {
+            $0.account.utf8.elementsEqual(account.utf8) && $0.id == expected.id
+        }.makeIterator()
         guard let collection = matches.next(), matches.next() == nil else { throw LibraryStoreError.missingPlaylist }
         let required = Set(collection.tracks.map(\.id))
         // Use the displayed start only to schedule work. Validate the exact
@@ -542,9 +552,13 @@ public actor LibraryStore {
     }
 
     /// Snapshot collections remain available offline, even if some members failed to download.
-    public func downloadCollections(account: String) -> [DownloadCollection] { manifest.collections.filter { $0.account == account } }
+    public func downloadCollections(account: String) -> [DownloadCollection] {
+        manifest.collections.filter { $0.account.utf8.elementsEqual(account.utf8) }
+    }
     /// Jobs are separate from the retained music library.
-    public func downloadJobs(account: String) -> [DownloadJob] { manifest.jobs.filter { $0.track.id.account == account } }
+    public func downloadJobs(account: String) -> [DownloadJob] {
+        manifest.jobs.filter { $0.track.id.account.utf8.elementsEqual(account.utf8) }
+    }
     /// Unique bytes count each physical representation once, regardless of memberships.
     public func retainedBytes(account: String) -> Int64 { uniqueRetainedBytes(for: downloads(account: account)) }
 

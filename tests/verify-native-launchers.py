@@ -2,6 +2,7 @@
 """Verify the Apple launcher arguments without an SDK, an app or a device."""
 import io
 from pathlib import Path
+import runpy
 import shutil
 import subprocess
 import tempfile
@@ -16,6 +17,21 @@ METHOD = CLASS + "/testUnauthenticatedDestinationsRemainReachable"
 
 
 class Launchers(unittest.TestCase):
+    def test_mac_portable_runner_requires_actor_isolated_and_parameterized_names(self):
+        coverage = runpy.run_path(str(ROOT / "apps/macos/Tests/verify-cloud.py"))["portable_coverage"]
+        fixture = ["@MainActor @Test func menu() throws {}\n@Test func plain() {}",
+                   "@Test(arguments: [true, false])\n    func order(end: Bool) {}"]
+        good = ("✔ Test menu() passed after 0.1 seconds.\n"
+                "✔ Test order(end:) with 2 test cases passed after 0.1 seconds.\n"
+                "✔ Test plain() passed after 0.1 seconds.\n"
+                "✔ Test run with 3 tests in 2 suites passed after 0.3 seconds.\n")
+        self.assertEqual(coverage(fixture, good), (3, [3, 2], True))
+        for bad in (good.replace("menu()", "plain()"), good.replace("menu()", "other()"),
+                    good.replace("3 tests", "2 tests"), good.replace("2 suites", "1 suite"),
+                    good.split("\n", 1)[1], good + good):
+            self.assertFalse(coverage(fixture, bad)[2])
+        self.assertFalse(coverage(fixture + ["@Test @Unreviewed func omitted() {}"], good)[2])
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory(prefix="launcher checks ")
         self.addCleanup(temp.cleanup)
@@ -165,6 +181,6 @@ class Launchers(unittest.TestCase):
 if __name__ == "__main__":
     log = io.StringIO()
     run = unittest.TextTestRunner(stream=log).run(unittest.defaultTestLoader.loadTestsFromTestCase(Launchers))
-    if not run.wasSuccessful() or run.skipped or run.testsRun != 7:
+    if not run.wasSuccessful() or run.skipped or run.testsRun != 8:
         raise SystemExit(log.getvalue())
-    print("PASS native launchers 7 checks")
+    print("PASS native launchers 8 checks")

@@ -132,6 +132,8 @@ def queue_assertions(output: str) -> int:
     expected.update(("saved.read.held-locked.pending", "saved.read.held-locked.hidden"))
     expected.update(f"saved.read.button.{step}"
                     for step in ("cancelled", "restored", "superseded", "visitor", "quiet"))
+    expected.update(f"mix.listing.{event}.{step}" for event in ("deferred", "reading", "activating", "unchanged")
+                    for step in ("verified", "activation", "queue", "balanced"))
     expected.update(f"saved.song.{event}.{step}" for event in ("stored", "refreshed", "deferred", "policy", "mixed")
                     for step in ("refused", "preserved", "retry", "balanced"))
     expected.update(
@@ -217,6 +219,9 @@ def queue_assertions(output: str) -> int:
                     for event in ("intact", "moved", "genre", "removed", "title", "artist", "part", "saved",
                                   "before", "after", "audio")
                     for step in ("result", "order", "transport", "quiet"))
+    expected.update(f"car.source.{event}.{step}"
+                    for event in ("part", "edition", "path", "alternative", "activation")
+                    for step in ("stale", "quiet", "stable", "handler", "refresh", "played", "bound", "isolated"))
     expected.update(f"car.list.{event}.{step}"
                     for event in ("intact", "unrelated", "description", "moved", "removed", "renamed", "emptied",
                                   "count", "shorter", "longer", "wrong-server", "duplicate", "pause", "paused-error",
@@ -237,7 +242,7 @@ def queue_assertions(output: str) -> int:
     lines = output.splitlines()
     if (not counts or len(named) != int(counts[1]) or len(set(named)) != len(named)
             or len(lines) != len(named) + 1 or lines[-1] != counts[0]
-            or len(named) < 1436 or not expected.issubset(named) or "FAIL " in output):
+            or len(named) < 1492 or not expected.issubset(named) or "FAIL " in output):
         raise ValueError("Incomplete iOS queue lifetime run")
     return len(named)
 
@@ -247,7 +252,7 @@ def transport_assertions(name: str, output: str) -> int:
     if name not in {"MacRouteOrdering", "TransportOrdering"}:
         raise ValueError("Unknown transport host")
     mac = name == "MacRouteOrdering"
-    minimum = 694 if mac else 725
+    minimum = 742 if mac else 823
     events = ["terminal", "tracksleep", "explicitscrub", "ordinarystop"]
     if not mac:
         events.append("reset")
@@ -308,6 +313,10 @@ def transport_assertions(name: str, output: str) -> int:
                         for moment in ("direct", "deferred", "delayed")
                         for mode in ("advance", "sleep") for claim in claims)
     if mac:
+        required.update(f"route.switch.{preference}.{event}.{claim}"
+                        for preference in ("default", "pinned")
+                        for event in ("steady", "accepted", "interrupted", "decoder")
+                        for claim in ("before", "configured", "restore", "late", "position", "recovery"))
         required.update(f"route.scrub.{event}.{claim}"
                         for event in ("accepted", "rejected", "latest", "stale", "unchanged")
                         for claim in ("attached", "no-seek", "attachment", "position", "unavailable",
@@ -320,6 +329,22 @@ def transport_assertions(name: str, output: str) -> int:
         required.update(f"scrub.interrupt.{event}.{claim}" for event in ("route", "playingroute")
                         for claim in ("unavailable", "failed", "retry"))
     else:
+        required.update(f"pending-controls.{pair}.{order}"
+                        for pair in ("play-pause", "pause-play", "next-stop") for order in ("forward", "reverse"))
+        required.update(f"remote.{event}" for event in (
+            "tick", "phone-seek", "pause", "unplug", "fresh", "resume", "newer", "claim", "registration",
+            "replaced", "round-trip", "duplicate", "new-seek", "scrub-forward", "scrub-reverse", "scrub-pause"))
+        required.update(f"endpoint.{event}" for event in (
+            "live", "assigned", "cleared", "default", "unavailable", "reconnected", "callback", "stale", "current"))
+        required.update(f"spatial.{route}.{mode}" for route in ("air", "car")
+                        for mode in ("unknown", "stereo", "surround", "spatial", "dolby", "atmos"))
+        required.update(f"spatial.{claim}" for claim in (
+            "request", "declined", "buffering", "playing", "headphones", "ambiguous", "missing",
+            "mute", "volume", "audible", "no-restart", "stopped", "renewed", "stale", "fresh",
+            "paused", "retired", "quiet", "retry"))
+        required.update(f"activation.retired.{event}.{claim}"
+                        for event in ("interruption", "reset", "unplug", "pause", "reorder", "late-failure")
+                        for claim in ("delivered", "preserved", "quiet", "no-warning", "session", "retry"))
         required.update(f"search.page.{claim}" for claim in (
             "has-matches", "dismissed", "empty", "edited", "filter", "loading",
             "cancelled", "retry", "no-duplicate", "recovered", "both", "quiet"))
@@ -367,6 +392,31 @@ def mac_playback_replies(output: str) -> int:
     return len(started)
 
 
+def mac_replacement_cases(output: str) -> int:
+    """A passing test count cannot substitute for the actual admission orderings."""
+    expected = {
+        "proposedPlayKeepsCurrentPreparationUntilDispatch(action:)": {
+            f"action → .{name}" for name in
+            ("toggle", "pause", "twoThenPause", "withdrawn", "savedAlbum", "savedPlaylist", "replace")
+        },
+        "queueProposalKeepsPreparingOccurrence(action:)": {
+            f"action → .{name}" for name in
+            ("next", "previous", "selection", "undo", "orderOnlyUndo", "terminalAfterRepeatChange", "restartAfterProgress")
+        },
+        "nextCallerCanCancelOnlyBeforeDispatch(afterDispatch:)": {"afterDispatch → false", "afterDispatch → true"},
+        "deviceCallerCanCancelOnlyBeforeDispatch(afterDispatch:)": {"afterDispatch → false", "afterDispatch → true"},
+        "savedPlaylistCallerCanCancelOnlyBeforeDispatch(afterDispatch:)": {"afterDispatch → false", "afterDispatch → true"},
+    }
+    for name, cases in expected.items():
+        observed = re.findall(r"Test case passing 1 argument (.+?) to " + re.escape(name) + r" started\.", output)
+        passed = f"Test {name} with {len(cases)} test cases passed after "
+        if len(observed) != len(cases) or set(observed) != cases or output.count(passed) != 1:
+            raise ValueError("Incomplete Mac preparation and replacement replay")
+    if output.count("Test deviceIntentPauseAfterReadKeepsOriginalPreparation() passed after ") != 1:
+        raise ValueError("Missing Mac intent cancellation after read")
+    return 1 + sum(map(len, expected.values()))
+
+
 def verify(scratch: Path) -> None:
     scratch = scratch.resolve()
     products = scratch / "debug"
@@ -397,6 +447,7 @@ def verify(scratch: Path) -> None:
                           "deviceRetryCannotFollowAReopenedStore", "invalidDeviceRecordingCannotBecomeARetry")
                 playlist_cases = device_playlist_cases(result.stdout)
                 playback_replies = mac_playback_replies(result.stdout)
+                replacements = mac_replacement_cases(result.stdout)
                 saved = (
                     "Test savedPlaylistReplacementRequiresANewChoiceBeforeOpening() passed after ",
                     "Test downloadedSongChoiceStaysBoundUntilOpen(surface:control:) with 12 test cases passed after ",
@@ -409,7 +460,7 @@ def verify(scratch: Path) -> None:
                     "Test savedPlaylistTapCannotRetireNewerChoice(control:replacement:) with 6 test cases passed after ",
                     "Test rejectedSavedPlaylistTapPreservesOwner(playlist:rejection:) with 10 test cases passed after ",
                 )
-                if (not counts or int(counts[1]) < 40 or result.stdout.count(original) != 1
+                if (not counts or int(counts[1]) < 48 or result.stdout.count(original) != 1
                         or any(result.stdout.count(test) != 1 for test in saved)):
                     raise ValueError("Incomplete Mac host controls replay")
                 for test in device:
@@ -418,7 +469,7 @@ def verify(scratch: Path) -> None:
                         raise ValueError("Incomplete Mac device queue replay")
                 print(f"MacHostControls passed {counts[1]} tests including 12 original-open cases, "
                       f"{len(device)} device queue tests, {playlist_cases} device playlist cases, 27 saved song cases, 8 pending Play cases, "
-                      f"40 saved playlist cases and {playback_replies} simulated playback replies")
+                      f"40 saved playlist cases, {replacements} replacement cases and {playback_replies} simulated playback replies")
                 continue
             base = IOS / folder
             sources = [base / source for source in source_names]

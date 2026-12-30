@@ -2,6 +2,7 @@ import Foundation
 import LibraryStore
 import RevAMPedDomain
 import Testing
+@testable import MacEQPolicy
 @testable import MacListening
 
 /// Value boundaries shared by the native views and model. No AppKit, network or media.
@@ -385,6 +386,75 @@ struct MacListeningTests {
         #expect(online.selection(row, request: all, current: scope) == nil)
     }
 
+    @MainActor @Test func searchFoldsTitlesButKeepsOpaqueLibraryBytesInResultsAndMenus() async throws {
+        let a = "Caf\u{e9}", b = "Cafe\u{301}", session = UUID()
+        let presentation = UUID(), revision = UUID()
+        func scope(_ id: MediaID) -> MacMusicSearchScope {
+            .init(presentation: presentation, revision: revision, access: .server(
+                person: id.account, server: id.server, library: id.library, savedSession: session))
+        }
+        func song(_ person: String, _ server: String, _ library: String) -> Track {
+            Track(id: .init(account: person, server: server, library: library, key: "1"),
+                  title: a, artist: "Ensemble", album: "Signals", parts: [.init(id: "1", path: "/fixture")])
+        }
+        let selected = song(a, a, a), others = [song(b, a, a), song(a, b, a), song(a, a, b)]
+        let current = scope(selected.id), window = MacMusicSearchSession()
+        let input = MacMusicSearchInventory(scope: current, tracks: [selected] + others,
+                                             records: [], retained: [], ready: [])
+        let request = MacMusicSearchRequest("cafe", scope: current, onlyOnDisk: false)
+        await window.update(request, inventory: input, groupCollections: true, debounce: false)
+        let result = try #require(window.current(request))
+        let admission = try #require(window.admission)
+        let row = try #require(result.songs.first)
+        #expect(result.searchedCount == 1 && result.songs.count == 1 && row.track.id.hasSameSource(as: selected.id))
+        #expect(result.visibleAlbums.flatMap(\.tracks).count == 1 && result.visibleArtists.flatMap(\.tracks).count == 1)
+        #expect(result.selection(row, request: request, current: current) != nil)
+        for other in others {
+            let switched = scope(other.id)
+            let next = MacMusicSearchRequest("cafe", scope: switched, onlyOnDisk: false)
+            #expect(window.current(next) == nil && !admission.accepts(switched, policy: .automatic))
+            #expect(result.selection(row, request: next, current: switched) == nil)
+        }
+    }
+
+    @Test func savedSearchRejectsLookalikeReadinessAndMeasuredEditionKeys() async throws {
+        let scope = serverSearchScope(), saved = track("Caf\u{e9}"), other = track("Cafe\u{301}")
+        let valid = track("ready")
+        #expect(saved.id == other.id && !saved.id.hasSameSource(as: other.id))
+        for mismatch in [true, false] {
+            let ready = mismatch ? other.id : saved.id
+            let measured = mismatch ? saved.id : other.id
+            let input = MacMusicSearchInventory(scope: scope, tracks: [saved, valid], records: [],
+                retained: [saved, valid], ready: [ready, valid.id], editions: [measured: saved, valid.id: valid])
+            let worker = MacMusicSearchWorker(scope: scope)
+            let online = try await worker.search(.init("", scope: scope, onlyOnDisk: false),
+                                                 in: input, groupCollections: true)
+            #expect(online.songs.count == 2 && online.downloadedIDs == [valid.id])
+            let offline = try await worker.search(.init("", scope: scope, onlyOnDisk: true),
+                                                  in: input, groupCollections: true)
+            #expect(offline.songs.map(\.track) == [valid] && offline.playableIDs == [valid.id])
+            #expect(offline.visibleAlbums.flatMap(\.tracks) == [valid])
+        }
+    }
+
+    @Test func commandSearchChecksEveryDisplayedPartAndTheSelectedRowsOwnAvailability() async throws {
+        let scope = serverSearchScope()
+        var shown = track("one")
+        shown.parts.append(.init(id: "alternate", path: "/Caf\u{e9}"))
+        var changed = shown, missing = shown
+        changed.parts[1] = .init(id: "alternate", path: "/Cafe\u{301}")
+        missing.parts = []
+        #expect(shown == changed)
+        let input = MacMusicSearchInventory(scope: scope, tracks: [shown, missing], records: [], retained: [], ready: [])
+        let request = MacMusicSearchRequest("", scope: scope, onlyOnDisk: false)
+        let result = try await MacMusicSearchWorker(scope: scope).search(request, in: input, groupCollections: false)
+        try #require(result.songs.count == 2)
+        let row = result.songs[0]
+        #expect(result.selection(row, request: request, current: scope) != nil)
+        #expect(result.selection(.init(id: row.id, track: changed), request: request, current: scope) == nil)
+        #expect(result.selection(result.songs[1], request: request, current: scope) == nil)
+    }
+
     @Test func missingServerAndConflictingSavedInventoryNeverBecomeStreamingSearches() async throws {
         let song = track("a"), other = track("b")
         let scope = MacMusicSearchScope(presentation: UUID(), revision: UUID(),
@@ -655,6 +725,30 @@ struct MacListeningTests {
         #expect(await input.prepare().picks.isEmpty)
     }
 
+    @Test func mixScopeRequiresTheExactServerAndStoredHistoryOrReadyKey() async throws {
+        let principal = try PlexListeningPrincipal(bootstrapAccountID: "11", personID: "22")
+        let selected = MacListeningSource.plex(principal, server: "K", library: "7")
+        let recording = MediaID(account: "22", server: "K", library: "7", key: "1")
+        let alias = MediaID(account: "22", server: "\u{212A}", library: "7", key: "1")
+        #expect(recording == alias && !recording.hasSameSource(as: alias))
+        #expect(selected.plexRecording(for: recording) != nil)
+        #expect(selected.plexRecording(for: alias) == nil)
+
+        var song = track("K")
+        song.genres = []
+        song.artistID = nil
+        let otherKey = track("\u{212A}").id
+        let source = try plex()
+        var input = MacDailyListening(source: source, tracks: [song], retained: [song],
+                                     readyIDs: [otherKey], day: day)
+        let signal = DiscoveryListening(qualifyingPlays: 2, lastPlayed: day.addingTimeInterval(-40 * 86_400))
+        let stale = await input.prepare(history: [otherKey: signal])
+        #expect(!stale.hasDownloads && stale.basis.isEmpty && stale.picks.isEmpty)
+        input.readyIDs = [song.id]
+        let current = await input.prepare(history: [song.id: signal])
+        #expect(current.hasDownloads && current.basis == .history && current.picks.first?.reason == .rediscover)
+    }
+
     @Test func macHistoryWaitsUntilThirtyFullUtcDaysAndIgnoresFuturePlays() async throws {
         var a = track("tagless")
         a.artistID = nil
@@ -670,6 +764,50 @@ struct MacListeningTests {
         #expect(rotated.basis == .history && rotated.picks.first?.reason == .rediscover)
         let future = DiscoveryListening(qualifyingPlays: 2, lastPlayed: input.day.addingTimeInterval(1))
         #expect(await input.prepare(history: [a.id: future]).picks.isEmpty)
+    }
+
+    @Test func dailyRequestRetiresAChangedArtistAndItsIdenticalReturn() async throws {
+        let source = try plex()
+        var anchor = track("1"), related = track("2")
+        anchor.genres = []
+        related.genres = []
+        anchor.artistID = track("Caf\u{e9}").id
+        related.artistID = anchor.artistID
+        var changed = related
+        changed.artistID = track("Cafe\u{301}").id
+        #expect(related == changed)
+
+        let row = QueueEntry(track: anchor), queueRevision = UUID()
+        func snapshot(_ item: Track, revision: UUID) -> MacDailyListening {
+            .init(source: source, catalogRevision: revision, queueRevision: queueRevision,
+                  tracks: [anchor, item], queue: [row], currentOccurrence: row.id, day: day)
+        }
+        let revision = UUID()
+        let original = snapshot(related, revision: revision)
+        let refreshed = snapshot(changed, revision: UUID())
+        let restored = snapshot(related, revision: UUID())
+        #expect(original == snapshot(related, revision: revision))
+        #expect(original != refreshed && original != restored)
+        let before = await original.prepare()
+        #expect(before.picks.map(\.track) == [related] && before.picks.first?.reason == .artist)
+        #expect(await refreshed.prepare().picks.isEmpty)
+        #expect(await restored.prepare() == before)
+    }
+
+    @Test func dailyAndSongMixActionsExpireWhenUndoRestoresTheSameOccurrences() async throws {
+        let anchor = track("1"), related = track("2"), row = QueueEntry(track: anchor)
+        var original = MacDailyListening(source: try plex(), catalogRevision: UUID(), queueRevision: UUID(),
+            tracks: [anchor, related], queue: [row], currentOccurrence: row.id, day: day)
+        for explicitMix in [false, true] {
+            original.mixAnchor = explicitMix ? anchor : nil
+            var restored = original
+            restored.queueRevision = UUID()
+            #expect(restored.queue == original.queue && restored.currentOccurrence == original.currentOccurrence)
+            #expect(restored != original)
+            let before = await original.prepare()
+            #expect(before.picks.map(\.track) == [related])
+            #expect(await restored.prepare() == before)
+        }
     }
 
     @Test func macSongMixUsesOnlyTheChosenEditionAndRelatedSongsOutsideTheQueue() async throws {
@@ -1184,23 +1322,56 @@ struct MacListeningTests {
     }
 
     @Test func sliderDragCannotJumpToAnotherOccurrenceOrBecomeAStaleKeyboardSeek() {
-        let first = UUID(), second = UUID()
+        let first = MacPlaybackScrub.Context(occurrence: UUID(), revision: UUID())
+        let second = MacPlaybackScrub.Context(occurrence: UUID(), revision: UUID())
         var scrub = MacPlaybackScrub()
-        scrub.begin(occurrence: first, position: 8)
-        #expect(scrub.update(120, occurrence: first, duration: 300) == nil)
-        #expect(scrub.display(occurrence: first, live: 9, duration: 300) == 120)
-        #expect(scrub.display(occurrence: second, live: 1, duration: 300) == 1)
+        scrub.begin(from: first, current: first, position: 8)
+        #expect(scrub.update(120, from: first, current: first, duration: 300) == nil)
+        #expect(scrub.display(current: first, live: 9, duration: 300) == 120)
+        #expect(scrub.display(current: second, live: 1, duration: 300) == 1)
         scrub.cancelDrag()
-        #expect(scrub.update(130, occurrence: second, duration: 300) == nil)
-        #expect(scrub.end(occurrence: second, duration: 300) == nil)
-        #expect(scrub.update(15, occurrence: second, duration: 300) == 15)
-        #expect(scrub.update(999, occurrence: second, duration: 300) == 300)
-        #expect(scrub.update(.nan, occurrence: second, duration: 300) == nil)
-        #expect(scrub.update(5, occurrence: nil, duration: 300) == nil)
-        scrub.begin(occurrence: second, position: 44)
-        #expect(scrub.update(250, occurrence: second, duration: 300) == nil)
-        #expect(scrub.end(occurrence: second, duration: 240) == 240)
-        #expect(scrub.end(occurrence: first, duration: 240) == nil)
+        #expect(scrub.update(130, from: first, current: second, duration: 300) == nil)
+        #expect(scrub.end(from: first, current: second, duration: 300) == nil)
+        #expect(scrub.update(15, from: second, current: second, duration: 300) == 15)
+        #expect(scrub.update(999, from: second, current: second, duration: 300) == 300)
+        #expect(scrub.update(.nan, from: second, current: second, duration: 300) == nil)
+        #expect(scrub.update(5, from: nil, current: nil, duration: 300) == nil)
+        scrub.begin(from: second, current: second, position: 44)
+        #expect(scrub.update(250, from: second, current: second, duration: 300) == nil)
+        #expect(scrub.end(from: second, current: second, duration: 240) == 240)
+        #expect(scrub.end(from: first, current: first, duration: 240) == nil)
+    }
+
+    @Test func restartedOccurrenceRejectsOldSliderCallbacksWithoutStealingTheNewDrag() {
+        let first = MacPlaybackScrub.Context(occurrence: UUID(), revision: UUID())
+        let restart = MacPlaybackScrub.Context(occurrence: first.occurrence, revision: UUID())
+        var scrub = MacPlaybackScrub()
+        scrub.begin(from: first, current: first, position: 0.01)
+        #expect(scrub.update(0.12, from: first, current: first, duration: 0.17) == nil)
+        #expect(scrub.display(current: restart, live: 0.02, duration: 0.17) == 0.02)
+        #expect(scrub.end(from: first, current: restart, duration: 0.17) == nil)
+        #expect(scrub.update(0.15, from: first, current: restart, duration: 0.17) == nil)
+        #expect(scrub.update(0.04, from: restart, current: restart, duration: 0.17) == 0.04)
+
+        scrub.begin(from: restart, current: restart, position: 0.04)
+        #expect(scrub.update(0.08, from: restart, current: restart, duration: 0.17) == nil)
+        scrub.begin(from: first, current: restart, position: 0.14)
+        #expect(scrub.update(0.15, from: first, current: restart, duration: 0.17) == nil)
+        #expect(scrub.end(from: first, current: restart, duration: 0.17) == nil)
+        #expect(scrub.display(current: restart, live: 0.06, duration: 0.17) == 0.08)
+        #expect(scrub.end(from: restart, current: restart, duration: 0.17) == 0.08)
+        #expect(scrub.end(from: restart, current: restart, duration: 0.17) == nil)
+    }
+
+    @Test func disabledSliderDiscardsTheRemainingDragBeforeAcceptingKeys() {
+        let current = MacPlaybackScrub.Context(occurrence: UUID(), revision: UUID())
+        var scrub = MacPlaybackScrub()
+        scrub.begin(from: current, current: current, position: 5)
+        scrub.cancelDrag()
+        #expect(scrub.update(12, from: current, current: current, duration: 60) == nil)
+        #expect(scrub.display(current: current, live: 6, duration: 60) == 6)
+        #expect(scrub.end(from: current, current: current, duration: 60) == nil)
+        #expect(scrub.update(7, from: current, current: current, duration: 60) == 7)
     }
 
     private func checkNoOverlap(_ plan: MacPlayerLayoutPlan) {
@@ -1252,6 +1423,75 @@ struct MacListeningTests {
             }
             checkNoOverlap(.init(size: plan.size, frames: reflected))
         }
+    }
+
+    @Test func equalizerInactiveWindowsAvoidReadingAnotherWindowsLiveMeter() {
+        var reads = 0
+        func present(_ conditions: EQReactiveConditions) -> EQReactivePresentation {
+            EQReactivePolicy.presentation(conditions: conditions) {
+                reads += 1
+                return EQReactiveSignal(playback: .playing)
+            }
+        }
+
+        let suspended: [(EQReactiveConditions, EQReactiveQuietReason)] = [
+            (.init(isVisible: false), .hidden),
+            (.init(isWindowActive: false), .inactive),
+            (.init(isAppActive: false), .inactive),
+            (.init(lowPower: true), .lowPower),
+            (.init(thermalLimited: true), .thermal),
+            (.init(wantsDecoration: false, wantsMeasuredFeedback: false), .disabled),
+            (.init(wantsMeasuredFeedback: false, reduceMotion: true), .disabled),
+            (.init(wantsMeasuredFeedback: false, reduceTransparency: true), .disabled),
+            (.init(wantsMeasuredFeedback: false, increasedContrast: true), .disabled)
+        ]
+        for (conditions, reason) in suspended {
+            let result = present(conditions)
+            #expect(result.status == .quiet(reason))
+            #expect(!result.requestsLevels)
+            #expect(result.rms == nil && result.peak == nil)
+        }
+        #expect(reads == 0)
+        let visible = present(.init(wantsMeasuredFeedback: false))
+        #expect(visible.requestsLevels)
+        #expect(visible.status == .quiet(.missingIdentity))
+        #expect(reads == 1)
+        let hidden = present(.init(isVisible: false))
+        #expect(!hidden.requestsLevels)
+        #expect(reads == 1)
+        for conditions in [EQReactiveConditions(reduceTransparency: true), .init(increasedContrast: true)] {
+            let feedback = present(conditions)
+            #expect(feedback.requestsLevels)
+            #expect(feedback.status == .quiet(.missingIdentity))
+        }
+        #expect(reads == 3)
+    }
+
+    @Test func equalizerReduceMotionKeepsStationaryFeedbackAndExpiresStaleLevels() {
+        let identity = EQReactiveIdentity(accountContextID: UUID(), occurrenceID: UUID(), playbackGenerationID: UUID())
+        let stamp = EQMonotonicTime(clockDomainID: UUID(), seconds: 1)
+        let frame = EQLevelObservation(identity: identity, sequence: 1, observedAt: stamp,
+                                       rms: 0.25, peak: 0.5, isAvailable: true)
+        var reads = 0
+        func present(at seconds: Double, playback: EQReactiveSignal.PlaybackState = .playing) -> EQReactivePresentation {
+            EQReactivePolicy.presentation(conditions: .init(wantsMeasuredFeedback: true, reduceMotion: true)) {
+                reads += 1
+                return EQReactiveSignal(currentIdentity: identity, frame: frame,
+                    evaluationTime: .init(clockDomainID: stamp.clockDomainID, seconds: seconds), playback: playback)
+            }
+        }
+        let deadline = stamp.seconds + EQReactivePolicy.maximumObservationAge
+        let current = present(at: deadline)
+        #expect(reads == 1)
+        #expect(current.status == .measured && current.requestsLevels)
+        #expect(current.rms == 0.25 && current.peak == 0.5)
+        #expect(current.decorationMode == .still && current.decorationEnergy == 0 && current.peakAccent == 0)
+        let expired = present(at: deadline.nextUp)
+        #expect(expired.status == .quiet(.staleFrame) && expired.requestsLevels)
+        #expect(expired.rms == nil && expired.peak == nil)
+        let paused = present(at: deadline, playback: .paused)
+        #expect(paused.status == .quiet(.paused) && !paused.requestsLevels)
+        #expect(paused.rms == nil && paused.peak == nil)
     }
 
     @Test func timerLabelsRoundUpAndRejectInvalidValues() {

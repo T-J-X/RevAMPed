@@ -43,7 +43,7 @@ struct MediaRangeResponse: Sendable {
 /// sentinel length, so never add it to an offset before checking the request kind.
 enum MediaRequestWindow {
     static func upperBound(offset: Int64, requestedLength: Int64, allToEnd: Bool, knownLength: Int64?) throws -> Int64 {
-        guard offset >= 0, knownLength.map({ $0 > 0 && offset <= $0 }) ?? true else {
+        guard offset >= 0, knownLength.map({ $0 > 0 && offset <= $0 }) ?? (offset < Int64.max) else {
             throw MusicError.invalidResponse
         }
         if allToEnd { return knownLength ?? Int64.max }
@@ -82,6 +82,9 @@ final class AuthorizedMediaLoader: NSObject, PlaybackSourceByteBorrower {
     private let validatorPolicy: ValidatorPolicy
     private var tasks: [ObjectIdentifier: Task<Void, Never>] = [:]
     private var knownLength: Int64?
+    // A declared size bounds even a tail-first request. Only an admitted
+    // response establishes the actual length and the representation validator.
+    private var lengthLimit: Int64? { knownLength ?? authorization.expectedOriginalBytes }
     private var pinnedValidator: String?
     private var hasAdmittedRange = false
     private var hasUnverifiedCoverage = false
@@ -170,6 +173,36 @@ final class AuthorizedMediaLoader: NSObject, PlaybackSourceByteBorrower {
         guard authorization.isCurrent else { throw CancellationError() }
     }
 
+    /// AVFoundation can resume partway through a finite request. Its end is
+    /// relative to the requested offset, not the next byte to deliver.
+    func readWindow(requestedOffset: Int64, currentOffset: Int64, requestedLength: Int64, allToEnd: Bool,
+                    requestIsCancelled: @MainActor () -> Bool = { false },
+                    deliver: @MainActor (MediaRangeDelivery) -> Void) async throws {
+        try checkAdmission(requestIsCancelled)
+        // A zero cursor can mean that no bytes have yet been provided.
+        // A nonzero cursor is a continuation and may not precede this range.
+        guard currentOffset == 0 || currentOffset >= requestedOffset else { throw MusicError.invalidResponse }
+        var offset = currentOffset == 0 ? requestedOffset : currentOffset
+        var end = try MediaRequestWindow.upperBound(offset: requestedOffset, requestedLength: requestedLength,
+                                                    allToEnd: allToEnd, knownLength: lengthLimit)
+        guard offset <= end, !allToEnd || lengthLimit != nil || offset < Int64.max else {
+            throw MusicError.invalidResponse
+        }
+        activeOperations += 1
+        defer { finishOperation() }
+        while offset < end {
+            try await readRange(offset: offset, count: min(Self.chunkBytes, end - offset),
+                                requestIsCancelled: requestIsCancelled) { reply in
+                // A valid 206 may cover only part of the requested span.
+                // Its inclusive last byte is strictly below the parsed total.
+                offset = reply.range.end + 1
+                end = min(end, reply.range.total)
+                deliver(reply)
+            }
+        }
+        try checkAdmission(requestIsCancelled)
+    }
+
     /// The actual fill path and finite fixtures share this complete request/admission/delivery operation.
     /// Delivery cannot suspend between the final cancellation guard and publication.
     func readRange(offset: Int64, count: Int64,
@@ -178,20 +211,22 @@ final class AuthorizedMediaLoader: NSObject, PlaybackSourceByteBorrower {
         try checkAdmission(requestIsCancelled)
         activeOperations += 1
         defer { finishOperation() }
-        guard offset >= 0, count > 0, count <= Self.chunkBytes else { throw MusicError.invalidResponse }
-        let (lastByte, overflow) = offset.addingReportingOverflow(count - 1)
-        guard !overflow else { throw MusicError.invalidResponse }
+        guard count <= Self.chunkBytes else { throw MusicError.invalidResponse }
+        let end = try MediaRequestWindow.upperBound(offset: offset, requestedLength: count,
+                                                    allToEnd: false, knownLength: lengthLimit)
+        guard offset < end else { throw MusicError.invalidResponse }
+        let requestedBytes = end - offset
         var request = URLRequest(url: authorization.url)
         request.allHTTPHeaderFields = authorization.headers
-        request.setValue("bytes=\(offset)-\(lastByte)", forHTTPHeaderField: "Range")
+        request.setValue("bytes=\(offset)-\(end - 1)", forHTTPHeaderField: "Range")
         request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
         request.setValue(pinnedValidator, forHTTPHeaderField: "If-Range")
         let response: MediaRangeResponse
         do {
             if let transport {
-                response = try await transport(request, count)
+                response = try await transport(request, requestedBytes)
             } else {
-                response = try await Self.fetch(session: session, request: request, offset: offset, count: count)
+                response = try await Self.fetch(session: session, request: request, offset: offset, count: requestedBytes)
             }
         } catch {
             if let denial = error as? MusicError, denial == .authenticationRequired || denial == .forbidden {
@@ -209,7 +244,7 @@ final class AuthorizedMediaLoader: NSObject, PlaybackSourceByteBorrower {
         }
         try checkAdmission(requestIsCancelled)
         let range = try Self.validatedRange(statusCode: response.statusCode,
-                                           contentRange: response.contentRange, offset: offset, count: count)
+                                           contentRange: response.contentRange, offset: offset, count: requestedBytes)
         guard Self.isIdentity(response.contentEncoding),
               response.data.count == Int(range.end - range.start + 1) else { throw MusicError.invalidResponse }
         // A strong validator is only useful for the selected original. The
@@ -324,34 +359,35 @@ extension AuthorizedMediaLoader: @preconcurrency AVAssetResourceLoaderDelegate {
         !isRetired && !Task.isCancelled && !request.isCancelled && tasks[id] != nil
     }
 
+    private func provideInformation(_ reply: MediaRangeDelivery, to request: AVAssetResourceLoadingRequest) {
+        guard let information = request.contentInformationRequest else { return }
+        information.contentLength = reply.range.total
+        information.isByteRangeAccessSupported = true
+        information.contentType = reply.mimeType.flatMap { UTType(mimeType: $0)?.identifier }
+            ?? UTType(filenameExtension: authorization.url.pathExtension)?.identifier
+            ?? UTType.data.identifier
+    }
+
     private func fill(_ request: AVAssetResourceLoadingRequest) async throws {
         try checkAdmission { request.isCancelled }
-        activeOperations += 1
-        defer { finishOperation() }
-        let dataRequest = request.dataRequest
-        var offset = dataRequest.map { max($0.requestedOffset, $0.currentOffset) } ?? 0
-        guard offset >= 0, (dataRequest?.requestedOffset ?? 0) >= 0 else { throw MusicError.invalidResponse }
-        var end = try MediaRequestWindow.upperBound(offset: dataRequest?.requestedOffset ?? 0,
-            requestedLength: Int64(dataRequest?.requestedLength ?? 2),
-            allToEnd: dataRequest?.requestsAllDataToEndOfResource == true, knownLength: knownLength)
-        guard offset <= end else { throw MusicError.invalidResponse }
-        repeat {
-            try checkAdmission { request.isCancelled }
-            let count = min(Self.chunkBytes, end - offset)
-            guard count > 0 else { break }
-            try await readRange(offset: offset, count: count, requestIsCancelled: { request.isCancelled }) { reply in
-                if let information = request.contentInformationRequest {
-                    information.contentLength = reply.range.total
-                    information.isByteRangeAccessSupported = true
-                    information.contentType = reply.mimeType.flatMap { UTType(mimeType: $0)?.identifier }
-                        ?? UTType(filenameExtension: authorization.url.pathExtension)?.identifier
-                        ?? UTType.data.identifier
-                }
-                dataRequest?.respond(with: reply.data)
-                offset += Int64(reply.data.count)
-                end = min(end, reply.range.total)
+        var deliveredData = false
+        if let dataRequest = request.dataRequest {
+            try await readWindow(requestedOffset: dataRequest.requestedOffset, currentOffset: dataRequest.currentOffset,
+                                 requestedLength: Int64(dataRequest.requestedLength),
+                                 allToEnd: dataRequest.requestsAllDataToEndOfResource,
+                                 requestIsCancelled: { request.isCancelled }) { reply in
+                if !deliveredData { provideInformation(reply, to: request) }
+                deliveredData = true
+                dataRequest.respond(with: reply.data)
             }
-        } while dataRequest != nil && offset < end
+        }
+        // An information-only request or an already-complete window still
+        // needs verified metadata. Never deliver probe bytes as requested data.
+        if !deliveredData, request.contentInformationRequest != nil {
+            try await readRange(offset: 0, count: 2, requestIsCancelled: { request.isCancelled }) { reply in
+                provideInformation(reply, to: request)
+            }
+        }
     }
 }
 #endif

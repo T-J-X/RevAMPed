@@ -31,15 +31,14 @@ extension LibraryStore {
         let bytes = uniqueRetainedBytes(for: tracks)
         let available = Set(tracks.map(\.artifactID))
         var reasons = [UUID: Set<String>]()
-        for artifact in manifest.artifacts where artifact.item.id.account == account &&
+        for artifact in manifest.artifacts where artifact.item.id.account.utf8.elementsEqual(account.utf8) &&
                 available.contains(artifact.item.artifactID) {
             guard reasons.updateValue(artifact.retentionIDs, forKey: artifact.item.artifactID) == nil else {
                 throw LibraryStoreError.invalidManifest
             }
         }
         try Self.checkDownloadCancellation()
-        return DownloadsSnapshot(account: account, offlineTracks: tracks,
-            jobs: manifest.jobs.filter { $0.track.id.account == account },
-            collections: manifest.collections.filter { $0.account == account }, protectedBytes: bytes, reasons: reasons)
+        return DownloadsSnapshot(account: account, offlineTracks: tracks, jobs: downloadJobs(account: account),
+            collections: downloadCollections(account: account), protectedBytes: bytes, reasons: reasons)
     }
 }

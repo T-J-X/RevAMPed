@@ -35,6 +35,31 @@ public struct PrismVisualizerStatus: Equatable, Sendable {
     }
 }
 
+/// A renderer can start moving without audio analysis. Subscribe to levels only
+/// after it reports animation and a completed buffer at the current quality.
+public enum PrismVisualizerActivity: Equatable, Sendable {
+    case still, preparing, sampling
+
+    public static let minimumVisibleFraction = 0.1
+    public var requestsMotion: Bool { self != .still }
+    public var requestsLevels: Bool { self == .sampling }
+
+    public init(quality: PrismVisualizerQuality?, status: PrismVisualizerStatus,
+                canRender: Bool, isActivelyPlaying: Bool, reduceMotion: Bool) {
+        guard let quality, canRender, isActivelyPlaying, !reduceMotion, status.failure == nil else {
+            self = .still
+            return
+        }
+        guard status.isAnimating, status.requestedWidth == quality.pixelWidth,
+              status.requestedHeight == quality.pixelHeight,
+              status.actualWidth == quality.pixelWidth, status.actualHeight == quality.pixelHeight else {
+            self = .preparing
+            return
+        }
+        self = .sampling
+    }
+}
+
 #if canImport(MetalKit) && canImport(SwiftUI)
 /// Optional artwork-coloured motion. RMS/peak affect the composition only when both are finite.
 /// This is an abstract level-reactive illustration, not a frequency spectrum or fidelity meter.
@@ -78,7 +103,7 @@ public struct PrismVisualizerView: View {
                 refreshEnergyState()
             }
             .onDisappear { isVisible = false }
-            .onScrollVisibilityChange(threshold: 0.1) { isVisible = $0 }
+            .onScrollVisibilityChange(threshold: PrismVisualizerActivity.minimumVisibleFraction) { isVisible = $0 }
             .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)) { _ in
                 refreshEnergyState()
             }

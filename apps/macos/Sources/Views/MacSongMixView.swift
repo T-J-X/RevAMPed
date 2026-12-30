@@ -56,7 +56,8 @@ struct MacSongMixView: View {
     private var request: MacDailyRequest? {
         guard model.songMixSource(for: launch.owner, occurrence: launch.occurrence) == launch else { return nil }
         let saved = launch.owner.policy == .downloadedOnly
-        let input = MacDailyListening(source: launch.source, tracks: saved || model.deviceMusicProjection != nil ? [] : model.tracks,
+        let input = MacDailyListening(source: launch.source, queueRevision: model.personalQueueStamp.revision,
+            tracks: saved || model.deviceMusicProjection != nil ? [] : model.tracks,
             retained: model.downloadedTracks, readyIDs: model.downloadedIDs,
             queue: model.transport.queueEntries, currentOccurrence: model.transport.currentEntryID,
             downloadsOnly: saved, mixAnchor: launch.anchor, day: Date(timeIntervalSince1970: Double(day) * 86_400),

@@ -32,15 +32,17 @@ def system(first, until=None):
 
 
 def platform():
-    # Exclude MediaPlayer registrations, artwork, route descriptions and the
-    # dictionary written to Now Playing. Keep the real observer/command paths.
+    # Exclude MediaPlayer bindings, artwork and the dictionary written to Now
+    # Playing. Keep actual route publication, retirement and command decisions.
     adapter = [
         system("    private let playback:", "    private var commandTargets:"),
-        system("    private var sessionActive", "    func stop()"),
+        system("    private var sessionActive", "    private func removeMediaBindings()"),
         system("    func activateForPlayback()"),
         system("    private func perform(", "        let center = MPRemoteCommandCenter.shared()"),
         "    }",
         system("    private func suspendPlayback("),
+        system("    private func updateRoute()", "    private func outputIdentity("),
+        system("    private func outputIdentity("),
     ]
     route = system("            MainActor.assumeIsolated {\n                guard let self,",
                    "        })")
@@ -78,8 +80,12 @@ def controller():
     ]
     return template(
         "Controller", transport="\n".join(transport),
+        routeState=playback("        var macOutputPlaybackState: MacOutputPlaybackState {",
+                            "\n        var macOutputConfiguredPreference:"),
         routeSuspension=playback("            controller.macOutputRouteGeneration = UUID()",
                                  "\n        }"),
+        routeRestore=playback("        func macOutputRestoreExistingPlayback() {",
+                              "\n        func macOutputBlockPlayback("),
         routeStart=playback("        guard macOutputRouteAvailable else {\n",
                             "        #endif"),
         interruptedLoad=playback(
@@ -104,6 +110,8 @@ def controller():
         ]),
         preparation=playback("        let track = entry.track\n        wantsPlayback = autoplay",
                              "        var installedClaim:"),
+        observation=playback("    private var canObserveRendering:", "    public var spatialTrackingSummary:"),
+        publishSpatial=playback("    public func updateSpatialObservation("),
         sourceTicket=playback("            try Task.checkCancellation()\n            guard sourceTicket.isCurrent(",
                               "            sourceDescription = prepared.description"),
         attachment=playback("            player.replaceCurrentItem(with: item)", "        } catch {"),
@@ -122,13 +130,17 @@ def assemble():
         result = result[:i] + value + "\n" + result[j:]
 
     # Replace only QueueLifetime's simplified transport and audio admission.
-    replace("  var isPlaying = false", "  var wantsPlayback",
-            playback("    public var isPlaying:", "\n"))
+    replace("  var isPlaying = false", "  var wantsPlayback", "\n".join([
+        playback("    public var isPlaying:", "\n"),
+        playback("    public func updateOutput("),
+    ]))
     replace("  func finishRestoring(", "  func replaceSourceResolver(")
     replace("  func clear() {", "  func reconcileSleepTimer(")
     replace("  func reconcileSleepTimer(", "  func publishQueue()")
     replace("  func loadCurrent(autoplay:", "  var isPersonalQueue:", controller())
     replace("  var systemPlayback: PositionOnly?", "\n", "  var systemPlayback: SystemPlaybackAdapter?")
+    replace("  var musicIntentCommands = MusicIntentCommandFence()", "\n",
+            app("    @ObservationIgnored private var musicIntentCommands =").replace("@ObservationIgnored private ", ""))
     # Retain the real playlist reader and CarPlay model callbacks after audio admission.
     replace("  func observePendingPlayback()", "  private func requireCurrentPlayback(", "\n".join([
         app("    private func observePendingPlayback()"),

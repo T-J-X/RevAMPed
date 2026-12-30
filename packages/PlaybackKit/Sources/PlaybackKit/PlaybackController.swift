@@ -32,6 +32,44 @@ public final class PlaybackController {
     public private(set) var equalizerSettings = EqualizerSettings()
     public private(set) var equalizerStatus: EqualizerProcessingStatus?
     public private(set) var equalizerError: String?
+    @ObservationIgnored private let spatialPreferences: UserDefaults?
+    public private(set) var spatialAudioPreference: SpatialAudioPreference = .systemDefault
+    private var installedSignalPath: PlaybackSignalPath?
+    private var spatialState = SpatialPlaybackState()
+    @ObservationIgnored private var itemSpatialDefault: AVAudioSpatializationFormats?
+    public var spatialSourceSummary: String? { installedSignalPath?.sourceSummary }
+    public var systemAudioProcessingReason: String? { installedSignalPath?.systemProcessingReason }
+    private var canObserveRendering: Bool {
+        guard phase == .playing, wantsPlayback, installedSignalPath != nil,
+              !player.isMuted, player.volume > 0, player.timeControlStatus == .playing,
+              player.currentItem?.status == .readyToPlay else { return false }
+        return true
+    }
+    private var spatialObservation: SpatialPlaybackObservation? {
+        spatialState.current(source: generation, route: lookaheadOutputGeneration, active: canObserveRendering)
+    }
+    public var spatialRenderingSummary: String? { spatialObservation?.renderingSummary }
+    public var spatialTrackingSummary: String {
+        SpatialPlaybackState.trackingSummary(spatialObservation, preference: spatialAudioPreference,
+                                            binaural: installedSignalPath == .binaural)
+    }
+
+    /// Render callbacks do not retire lookahead or trigger an audio-session observer loop.
+    public func updateSpatialObservation(_ value: SpatialPlaybackObservation?) {
+        var next = spatialState
+        next.publish(value, source: generation, route: lookaheadOutputGeneration, active: canObserveRendering)
+        if next != spatialState { spatialState = next }
+    }
+
+    public func setSpatialAudioPreference(_ value: SpatialAudioPreference) {
+        guard spatialAudioPreference != value else { return }
+        spatialState = SpatialPlaybackState()
+        spatialAudioPreference = value
+        value.persist(to: spatialPreferences)
+        if let item = player.currentItem, let path = installedSignalPath, let itemSpatialDefault {
+            PlaybackSpatialItem.apply(value, path: path, to: item, systemFormats: itemSpatialDefault)
+        }
+    }
     public let equalizerProfiles = EqualizerProfiles()
     public let visualization = PlaybackVisualization()
     public private(set) var sleepTimerDescription: String?
@@ -70,7 +108,8 @@ public final class PlaybackController {
         } else {
             overlap = "Tracks play without a fade."
         }
-        return "\(eq). Native decoding with system output conversion. \(overlap) There may be a gap between tracks."
+        let processing = systemAudioProcessingReason ?? equalizerError ?? "\(eq)."
+        return "\(processing) Native decoding with system output conversion. \(overlap) There may be a gap between tracks."
     }
 
     /// No request, seek or source resolution. The UI invalidates results on
@@ -148,10 +187,14 @@ public final class PlaybackController {
     @ObservationIgnored private var visualizationRequesters: Set<UUID> = []
     @ObservationIgnored private var visualizationTask: Task<Void, Never>?
 
-    public init() {
+    /// Hosts supply their existing preferences domain, including isolated study
+    /// and test suites. Standalone controllers keep the preference in memory.
+    public init(spatialPreferences: UserDefaults? = nil) {
+        self.spatialPreferences = spatialPreferences
         let factory = PreparedPlaybackAssetFactory()
         preparedAssetFactory = factory
         transitionCoordinator = PlaybackTransitionCoordinator(factory: factory)
+        spatialAudioPreference = .load(from: spatialPreferences)
         equalizerProfiles.applySettings = { [weak self] in self?.applyEqualizerSettings($0) }
         // Apple requires this setting for assets supplied by a resource-loader delegate.
         player.automaticallyWaitsToMinimizeStalling = false
@@ -490,10 +533,12 @@ public final class PlaybackController {
     public func updateOutput(description: String, sampleRate: Double?, identity: EqualizerOutputIdentity? = nil) {
         transitionCoordinator.retireIncoming()
         lookaheadOutputGeneration = UUID()
+        spatialState = SpatialPlaybackState()
         #if os(macOS)
         if systemAirPlayLedger.audioDestinationUnverified {
             outputDescription = "System audio destination unverified after native picker use"
             outputSampleRate = nil
+            equalizerProfiles.updateOutput(.systemDefault)
             notify()
             return
         }
@@ -712,6 +757,18 @@ public final class PlaybackController {
                 claim = acquired.0; prepared = acquired.1
             }
             installedClaim = claim
+            // The only asset is the one already retained by this occurrence. Selection,
+            // route, lease and positioning may change during metadata loading.
+            let path = try await PlaybackSpatialProbe.inspect(prepared.asset) {
+                guard sourceTicket.isCurrent(generation: generation, entry: model.current),
+                      sourceLifetime.active?.receipt == claim.receipt,
+                      claim.acquisition.state == .consumed else { return false }
+                #if os(macOS)
+                return macOutputRouteAvailable && macOutputRouteGeneration == expectedOutputGeneration
+                #else
+                return true
+                #endif
+            }
             try Task.checkCancellation()
             guard sourceTicket.isCurrent(generation: generation, entry: model.current) else { throw CancellationError() }
             #if os(macOS)
@@ -726,13 +783,14 @@ public final class PlaybackController {
                 throw PlaybackSourceResolutionError.invalidPlaybackPosition
             }
             sourceDescription = prepared.description
-            let item = AVPlayerItem(asset: prepared.asset)
-            do {
-                let tap = try EqualizerTap(settings: equalizerSettings)
-                equalizerTap = tap; item.audioMix = tap.makeAudioMix(); equalizerError = nil
-            } catch {
-                equalizerError = "Equalizer processing could not be attached to this representation."
-            }
+            let attachment = PlaybackSpatialItem(asset: prepared.asset, path: path,
+                preference: spatialAudioPreference, settings: equalizerSettings)
+            let item = attachment.item
+            installedSignalPath = path
+            itemSpatialDefault = attachment.systemFormats
+            equalizerTap = attachment.tap
+            equalizerError = attachment.tapFailed
+                ? "Equalizer processing could not be attached to this representation." : nil
             item.preferredForwardBufferDuration = 8
             installObservers(item: item, generation: expectedGeneration)
             player.replaceCurrentItem(with: item)
@@ -754,6 +812,7 @@ public final class PlaybackController {
         } catch {
             if let installedClaim, sourceLifetime.active?.receipt == installedClaim.receipt {
                 player.pause(); player.replaceCurrentItem(with: nil)
+                retireItemProcessing()
                 if preparedCurrentAsset?.receipt == installedClaim.receipt { preparedCurrentAsset = nil }
                 sourceLifetime.retire(installedClaim)
                 loader?.cancel(); loader = nil
@@ -1000,7 +1059,7 @@ public final class PlaybackController {
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }; endObserver = nil
         if let failureObserver { NotificationCenter.default.removeObserver(failureObserver) }; failureObserver = nil
         loader?.cancel(); loader = nil
-        equalizerTap = nil; equalizerStatus = nil
+        retireItemProcessing()
         let source = receiverCanonicalState, epoch = networkReceiverEpoch
         let mutation = receiverProducer.retireSource()
         return ReceiverContinuationStamp(source: source, receiverEpoch: epoch, producerMutationID: mutation)
@@ -1029,7 +1088,13 @@ public final class PlaybackController {
         isPersonalQueue = model.isPersonalQueue
         return receiverStateIsUnchanged(expected)
     }
+    private func retireItemProcessing() {
+        equalizerTap = nil; equalizerStatus = nil; equalizerError = nil
+        installedSignalPath = nil; itemSpatialDefault = nil
+        spatialState = SpatialPlaybackState()
+    }
     private func notify() {
+        if phase != .playing, spatialState.observation != nil { spatialState = SpatialPlaybackState() }
         synchronizeLookahead()
         synchronizeVisualization()
         for observer in stateObservers.values { observer() }
@@ -1301,6 +1366,8 @@ extension PlaybackController: SystemAirPlayPickerBinding {
             controller.receiverProducer.retireReceiver()
             controller.systemAirPlayLedger.retireRoute()
             controller.publishSystemAirPlayState()
+            // Retire assignment authority before any delayed action can use the old label.
+            controller.equalizerProfiles.updateOutput(.systemDefault)
             controller.macOutputRouteGeneration = UUID(); controller.macOutputRouteAvailable = false
             // The old load is bound to the retired route. Let Play on the
             // accepted output resolve again, even before that load unwinds.
@@ -1349,9 +1416,14 @@ extension PlaybackController: SystemAirPlayPickerBinding {
             return true
         }
         func macOutputRestoreExistingPlayback() {
-            guard !controller.receiverProducer.blocksLocalPlayback, controller.macOutputRouteAvailable, controller.player.currentItem != nil,
-                  controller.currentTrack != nil else { return }
-            controller.wantsPlayback = true; controller.player.play(); controller.phase = .buffering; controller.notify()
+            // A switch can interrupt a live seek after playing intent was captured.
+            // Leave that failure and its retry position intact for the next Play.
+            guard !controller.receiverProducer.blocksLocalPlayback, controller.macOutputRouteAvailable,
+                  controller.phase == .paused, controller.currentTrack != nil, controller.player.currentItem != nil,
+                  controller.pendingSeekCycle == nil, controller.positioningGeneration == nil,
+                  controller.consumedCompletionCycle != controller.completionCycle else { return }
+            controller.wantsPlayback = true
+            controller.finishAttachment(positioned: true)
         }
         func macOutputBlockPlayback(issue: OutputRouteIssue, in context: OutputRoutingContext) {
             guard controller.macOutputContext == context else { return }

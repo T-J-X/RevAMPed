@@ -20,7 +20,12 @@
     let deviceReceiverSourceOperation = UUID()
     var localCatalogGeneration = UUID()
     var contextID = UUID()
+    var beforeDispatch: (@MainActor () -> Void)?
     var playbackTask: Task<Void, Never>?
+    var pendingPlaybackTask: Task<Void, Never>? {
+        didSet { if pendingPlaybackTask != nil { beforeDispatch?() } }
+    }
+    var latestPlaybackTask: Task<Void, Never>? { pendingPlaybackTask ?? playbackTask }
     var savedPlayCheck: Task<Void, Never>?
     var savedPlaylistCheck: Task<(entries: [QueueEntry], originals: [UUID: UUID]), any Error>?
     var pendingSavedQueueAddition = false
@@ -63,11 +68,18 @@
         var isPersonalQueue: Bool { model.isPersonalQueue }
         var queueRevisionID: UUID { model.revisionID }
         var currentEntryID: UUID? { model.snapshot.currentID }
+        var beforeAttachment: (@MainActor () async -> Void)?
+        var cancelledWhileCurrent = false
+        var attachedWhilePaused = false
+        var playbackRequested = true
         var pauses = 0
-        func pause() { pauses += 1 }
+        func pause() { pauses += 1; playbackRequested = false }
+        func toggle() { if playbackRequested { pause() } else { playbackRequested = true } }
         var repeatMode: RepeatMode = .off
         func next() async {
-            if let id = model.following(repeatMode: repeatMode) { model.select(id) }
+            guard let id = model.following(repeatMode: repeatMode) else { return }
+            model.select(id)
+            await attach()
         }
         func selectedOriginalID(for entry: QueueEntry) -> UUID? { model.selectedOriginalID(for: entry) }
         func restore(entries: QueueSnapshot, acquisitionResolver: PlaybackQueueEntryAcquisitionResolver) {
@@ -115,6 +127,18 @@ extension ReviewHost.TestPlayer {
             Issue.record("Invalid Mac playback plan")
             return
         }
+        await attach()
+    }
+    func attach() async {
+        playbackRequested = true
+        if let held = beforeAttachment {
+            beforeAttachment = nil
+            let expected = currentEntryID
+            await held()
+            guard currentEntryID == expected else { return }
+            cancelledWhileCurrent = Task.isCancelled
+            attachedWhilePaused = !Task.isCancelled && !playbackRequested
+        }
     }
 }
 extension ReviewHost {
@@ -136,6 +160,8 @@ extension ReviewHost {
     }
     var transport: ReviewHost { self }
     func report(_ text: String?) { message = text }
+    // INSERT func togglePlayback()
+    // INSERT private func dispatchPlayback(
     func reportUnavailableAudio(for tracks: [Track]) {}
     // INSERT var isUsingDeviceLibrary:
     // INSERT var canUseSelectedLibrary:
@@ -421,6 +447,7 @@ extension MacPersonalJourney {
 }
 
 // INSERT struct MacMusicIntentCommandFence:
+// INSERT private final class MacPlaybackCallerCancellation:
 
 /// No provider transport. Return only synthetic server and section identifiers.
 @MainActor final class CatalogueFeed {
@@ -461,6 +488,7 @@ extension MacPersonalJourney {
     var playhead = Head()
     var seeks: [Double] = []
     var playedSelections = 0
+    var beforeAttachment: (@MainActor () -> Void)?
     var currentTrack: Track? { model.current?.track }
     var isPersonalQueue: Bool { model.isPersonalQueue }
     var error: String?
@@ -471,14 +499,21 @@ extension MacPersonalJourney {
             Issue.record("Invalid device intent delivery")
             return
         }
+        beforeAttachment?()
+        beforeAttachment = nil
     }
-    func previous() async { deliveries += 1 }
+    func previous() async {
+        if playhead.elapsed > 3 { seek(to: 0) } else { deliveries += 1 }
+    }
     func seek(to position: Double) { seeks.append(position); playhead.elapsed = position }
     func pause() { pauses += 1 }
-    func next() async { deliveries += 1 }
+    func toggle() { pause() }
+    func next() async {
+        if model.following(repeatMode: repeatMode) == nil { pause() } else { deliveries += 1 }
+    }
     func select(_ id: UUID) async { deliveries += 1 }
-    func remove(_ ids: Set<UUID>) async { deliveries += 1 }
-    func undoQueue() async { deliveries += 1 }
+    func remove(_ ids: Set<UUID>) async { deliveries += 1; model.remove(ids) }
+    func undoQueue() async { deliveries += 1; model.undo() }
 }
 @MainActor final class ChoiceHost {
     let personal = MacPersonalListening()
@@ -522,7 +557,12 @@ extension MacPersonalJourney {
     var catalogIsComplete = true, restoringQueue = false
     var lastSavedQueue: QueueSnapshot?
     var transport: ChoiceHost { self }
+    var beforeDispatch: (@MainActor () -> Void)?
     var playbackTask: Task<Void, Never>?
+    var pendingPlaybackTask: Task<Void, Never>? {
+        didSet { if pendingPlaybackTask != nil { beforeDispatch?() } }
+    }
+    var latestPlaybackTask: Task<Void, Never>? { pendingPlaybackTask ?? playbackTask }
     var message: String?
     var serviceError: String?
     var connectionStage: MacConnectionStage = .connected
@@ -575,7 +615,11 @@ extension MacPersonalJourney {
     // INSERT private func loadLibraries(
     // INSERT var personalQueueStamp:
     // INSERT private var queueCommand:
+    // INSERT Songs private func dispatchPlayback(
+    // INSERT private static func nextReplacesSource(
+    // INSERT private static func previousReplacesSource(
     // INSERT private func performQueueCommand(
+    // INSERT Songs func togglePlayback()
     // INSERT private func playbackStateChanged()
     // INSERT func previous()
     // INSERT func next()
@@ -664,25 +708,25 @@ extension MacPersonalJourney {
         }
         app.next()
         reverseTick()
-        await app.playbackTask?.value
+        await app.latestPlaybackTask?.value
         app.previous()
         reverseTick()
-        await app.playbackTask?.value
+        await app.latestPlaybackTask?.value
         app.selectQueueEntry(original[1].id)
         reverseTick()
-        await app.playbackTask?.value
+        await app.latestPlaybackTask?.value
         app.removeQueueEntries([original[0].id])
         app.reserveCommand()
         player.model.move(original[1].id, before: original[0].id)
         app.undoQueueEdit()
         player.model.undo()
-        await app.playbackTask?.value
+        await app.latestPlaybackTask?.value
         await Task.yield()
         #expect(player.deliveries == 0 && player.queue == original)
         app.next()
-        await app.playbackTask?.value
+        await app.latestPlaybackTask?.value
         app.previous()
-        await app.playbackTask?.value
+        await app.latestPlaybackTask?.value
         #expect(player.deliveries == 2)
     }
 
@@ -706,18 +750,63 @@ extension MacPersonalJourney {
         }
     }
 
+    private enum ProposedNavigation: CaseIterable {
+        case next, previous, selection, undo, orderOnlyUndo, terminalAfterRepeatChange, restartAfterProgress
+    }
+
+    @Test(arguments: ProposedNavigation.allCases)
+    private func queueProposalKeepsPreparingOccurrence(action: ProposedNavigation) async throws {
+        let app = ChoiceHost(), player = app.playback
+        let entries = (0..<3).map { _ in QueueEntry(track: local.track) }
+        player.model.replace(entries: entries, startingAt: entries[1].id)
+        player.model.move(entries[2].id, before: entries[0].id)
+        let release = AsyncStream<Void>.makeStream()
+        defer { release.continuation.finish() }
+        let first = Task.immediate { @MainActor in
+            for await _ in release.stream {}
+        }
+        app.playbackTask = first
+        switch action {
+        case .next, .terminalAfterRepeatChange:
+            player.repeatMode = .all
+            app.next()
+        case .previous, .restartAfterProgress: app.previous()
+        case .selection: app.selectQueueEntry(entries[2].id)
+        case .undo, .orderOnlyUndo: app.undoQueueEdit()
+        }
+        let proposal = try #require(app.latestPlaybackTask)
+        try #require(proposal != first)
+        switch action {
+        case .orderOnlyUndo: break
+        case .terminalAfterRepeatChange: player.repeatMode = .off
+        case .restartAfterProgress: player.playhead.elapsed = 3.001
+        default: app.togglePlayback()
+        }
+        await proposal.value
+        #expect(!first.isCancelled && player.currentEntryID == entries[1].id)
+        #expect(player.deliveries == (action == .orderOnlyUndo ? 1 : 0))
+        if action == .orderOnlyUndo { #expect(player.queue == entries) }
+        #expect(player.pauses == (action == .orderOnlyUndo || action == .restartAfterProgress ? 0 : 1))
+        #expect(player.seeks == (action == .restartAfterProgress ? [0] : []))
+        release.continuation.finish()
+        await first.value
+    }
+
     @Test func nextStillReplacesPreparationForAnotherOccurrenceOrRepeatAll() async {
         for mode in [RepeatMode.off, .one, .all] {
             let app = ChoiceHost(), entries = [QueueEntry(track: local.track), QueueEntry(track: local.track)]
             let player = app.playback
             player.model.replace(entries: entries, startingAt: entries[mode == .all ? 1 : 0].id)
             player.repeatMode = mode
-            let pending = Task.immediate { @MainActor in await Task.yield() }
+            let release = AsyncStream<Void>.makeStream()
+            let pending = Task.immediate { @MainActor in for await _ in release.stream {} }
             app.playbackTask = pending
             app.next()
+            #expect(!pending.isCancelled && app.playbackTask == pending)
+            await app.pendingPlaybackTask?.value
             #expect(pending.isCancelled && app.playbackTask != pending)
+            release.continuation.finish()
             await pending.value
-            await app.playbackTask?.value
             #expect(player.pauses == 0 && player.deliveries == 1)
         }
     }
@@ -729,7 +818,8 @@ extension MacPersonalJourney {
             player.model.replace(entries: entries, startingAt: entries[1].id)
             player.playhead.elapsed = position
             let stamp = app.personalQueueStamp
-            let pending = Task.immediate { @MainActor in await Task.yield() }
+            let release = AsyncStream<Void>.makeStream()
+            let pending = Task.immediate { @MainActor in for await _ in release.stream {} }
             app.playbackTask = pending
             app.previous()
             #expect(app.personalQueueStamp.command != stamp.command)
@@ -737,10 +827,12 @@ extension MacPersonalJourney {
                 #expect(player.seeks == [0] && app.playbackTask == pending && !pending.isCancelled)
                 #expect(player.currentEntryID == entries[1].id && player.queueRevisionID == stamp.revision)
             } else {
+                #expect(!pending.isCancelled && app.playbackTask == pending)
+                await app.pendingPlaybackTask?.value
                 #expect(player.seeks.isEmpty && app.playbackTask != pending && pending.isCancelled)
             }
+            release.continuation.finish()
             await pending.value
-            await app.playbackTask?.value
             #expect(player.deliveries == (position > 3 ? 0 : 1))
         }
     }
@@ -828,7 +920,7 @@ extension MacPersonalJourney {
         }
 
         @MainActor func check(_ app: ChoiceHost, original: [QueueEntry]) async {
-            await app.playbackTask?.value
+            await app.latestPlaybackTask?.value
             #expect(app.playback.playedSelections == (self == .unchanged ? 1 : 0))
             #expect(app.playback.deliveries == (self == .nextFromAnotherWindow ? 1 : 0))
             if self != .unchanged {
@@ -859,6 +951,45 @@ extension MacPersonalJourney {
             }
             await change.check(app, original: original)
         }
+    }
+
+    @Test func deviceIntentPauseAfterReadKeepsOriginalPreparation() async throws {
+        let app = try await deviceHost()
+        let original = app.playback.model.snapshot
+        let release = AsyncStream<Void>.makeStream()
+        defer { release.continuation.finish() }
+        let first = Task.immediate { @MainActor in
+            for await _ in release.stream {}
+        }
+        app.playbackTask = first
+        app.beforeDispatch = { [weak app] in
+            app?.beforeDispatch = nil
+            app?.togglePlayback()
+        }
+        do {
+            try await app.intentPlayTrack(id: MacMusicIntentCatalog.mediaID(local.track.id),
+                                          expectedContextID: app.contextID)
+            Issue.record("Superseded intent reported a successful play")
+        } catch MacMusicIntentError.contextChanged {}
+        #expect(app.playback.pauses == 1 && app.playback.playedSelections == 0)
+        #expect(!first.isCancelled && app.playback.model.snapshot == original)
+        release.continuation.finish()
+        await first.value
+    }
+
+    @Test(arguments: [false, true])
+    func deviceCallerCanCancelOnlyBeforeDispatch(afterDispatch: Bool) async throws {
+        let app = try await deviceHost()
+        let original = app.playback.model.snapshot
+        let id = MacMusicIntentCatalog.mediaID(local.track.id)
+        let caller = Task { try await app.intentPlayTrack(id: id, expectedContextID: app.contextID) }
+        if afterDispatch { app.playback.beforeAttachment = { caller.cancel() } }
+        else { app.beforeDispatch = { caller.cancel() } }
+        await #expect(throws: CancellationError.self) { try await caller.value }
+        #expect(caller.isCancelled)
+        #expect(app.playback.playedSelections == (afterDispatch ? 1 : 0))
+        #expect((app.playback.model.snapshot != original) == afterDispatch)
+        if afterDispatch { #expect(app.playbackTask?.isCancelled == false) }
     }
 
     @Test func P10_searchClickMustNotOvertakeANewerQueueBeforeTheTaskStarts() async throws {
@@ -994,7 +1125,7 @@ extension MacPersonalJourney {
             #expect(shelf.lists.isWorking == (change == .unchanged))
             #expect((shelf.lists.verification != nil) == (change == .unchanged))
             let result = await work.value
-            await app.playbackTask?.value
+            await app.latestPlaybackTask?.value
             #expect((result != nil) == (change == .unchanged))
             #expect(app.playback.deliveries == (change == .next ? 1 : 0))
             #expect(app.playback.queue == original && !shelf.lists.isWorking && shelf.lists.verification == nil)

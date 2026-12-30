@@ -43,22 +43,35 @@ public extension Track {
     func matchesDiscoverySeed(_ selected: Track, retained: Track?) -> Bool {
         // Swift considers canonically equivalent strings equal. Resource
         // identity is byte-exact even when two names look identical.
+        if let artistID, let current = selected.artistID, !artistID.hasSameSource(as: current) { return false }
+        if let albumID, let current = selected.albumID, !albumID.hasSameSource(as: current) { return false }
         if !parts.isEmpty || !selected.parts.isEmpty {
             guard matchesRetainedOriginal(selected) else { return false }
         }
-        if self == selected { return true }
+        if matchesDisplayedTrack(selected) { return true }
         guard let retained, let bytes = retained.parts.first?.size,
               matchesRetainedOriginal(retained, bytes: bytes),
               selected.matchesRetainedOriginal(retained, bytes: bytes),
               let row = retainedEdition(bytes: bytes),
               let seed = selected.retainedEdition(bytes: bytes) else { return false }
-        return row == seed
+        return row.matchesDisplayedTrack(seed)
     }
 }
 
 /// Bounded on-device selection over an already authorized, playable catalogue.
 /// Run off the main actor. Suggestions never mutate history, queues or playlists.
 public enum PersonalDiscovery {
+    private static func belongs(_ id: MediaID, to scope: MediaID) -> Bool {
+        !id.key.isEmpty && id.hasSameScope(as: scope)
+    }
+
+    // Set membership uses Swift text equality. Check the actual stored
+    // spelling without scanning the entire set for every catalogue row.
+    private static func containsSource(_ id: MediaID, in ids: Set<MediaID>) -> Bool {
+        guard let index = ids.firstIndex(of: id) else { return false }
+        return ids[index].hasSameSource(as: id)
+    }
+
     /// UTC makes a day's rotation reproducible across devices and clock changes.
     public static func dayNumber(_ date: Date) -> Int {
         let seconds = date.timeIntervalSince1970
@@ -86,8 +99,7 @@ public enum PersonalDiscovery {
         }
         func scoped(_ related: MediaID?) -> Bool {
             guard let related else { return false }
-            return !related.key.isEmpty && related.account == track.id.account &&
-                related.server == track.id.server && related.library == track.id.library
+            return belongs(related, to: track.id)
         }
         return (scoped(track.artistID) && meaningful(track.artist, missing: "Unknown Artist")) ||
             (scoped(track.albumID) && meaningful(track.album, missing: "Unknown Album")) || genreName(track) != nil
@@ -112,13 +124,13 @@ public enum PersonalDiscovery {
         excluding: Set<MediaID> = [], offlineReady: Set<MediaID> = [], offlineOnly: Bool = false,
         history: [MediaID: DiscoveryListening] = [:], day: Date = .now, limit: Int = 12
     ) -> [DiscoveryPick] {
-        let witness = offlineReady.contains(anchor.id) ? retainedAnchor : nil
+        let witness = containsSource(anchor.id, in: offlineReady) ? retainedAnchor : nil
         guard let actual = catalog.track(for: anchor.id),
               actual.matchesDiscoverySeed(anchor, retained: witness) else { return [] }
         // Explicitly asking for a mix allows even a previously down-rated song
         // to serve as the anchor, without recording a favourite or suggesting it.
         var allowed = favourites
-        allowed.insert(actual.id)
+        allowed.update(with: actual.id)
         let picks = recommendations(in: catalog, favourites: allowed, seeds: [actual.id],
             excluding: excluding, offlineReady: offlineReady, offlineOnly: offlineOnly,
             playlistOnly: true, history: history, day: day, limit: limit)
@@ -160,7 +172,7 @@ public enum PersonalDiscovery {
                 let mid = low + (high - low) / 2
                 if tracks[order[mid]].id.key < id.key { low = mid + 1 } else { high = mid }
             }
-            guard low < order.count, tracks[order[low]].id == id else { return nil }
+            guard low < order.count, tracks[order[low]].id.hasSameSource(as: id) else { return nil }
             return low
         }
     }
@@ -169,10 +181,6 @@ public enum PersonalDiscovery {
     public static func prepare(_ tracks: [Track]) -> Catalog? {
         guard !Task.isCancelled, let scope = tracks.first?.id, tracks.count <= 250_000,
               !scope.account.isEmpty, !scope.server.isEmpty, !scope.library.isEmpty else { return nil }
-        func belongs(_ id: MediaID) -> Bool {
-            !id.key.isEmpty && id.account == scope.account && id.server == scope.server && id.library == scope.library
-        }
-
         // Sort integer offsets, never a second copy of a large Track catalogue.
         // Release the temporary lookup before allocating the packed C rows.
         let catalogue: [Int]
@@ -180,13 +188,15 @@ public enum PersonalDiscovery {
             var unique = [MediaID: Int](minimumCapacity: tracks.count)
             for (index, track) in tracks.enumerated() {
                 if index.isMultiple(of: 256), Task.isCancelled { return nil }
-                guard belongs(track.id) else { return nil }
+                guard belongs(track.id, to: scope) else { return nil }
                 if let previous = unique.updateValue(index, forKey: track.id),
                    !tracks[previous].matchesDiscoverySeed(track, retained: nil) { return nil }
             }
             catalogue = unique.values.sorted { tracks[$0].id.key < tracks[$1].id.key }
         }
-        var artists = Ordinals<ArtistCredit>(), albums = Ordinals<MediaID>(), genres = Ordinals<String>()
+        // Within one verified scope only the opaque key distinguishes
+        // artists and albums. Keep text matching for credits and genres.
+        var artists = Ordinals<ArtistCredit>(), albums = Ordinals<Data>(), genres = Ordinals<String>()
         var rows = [Int32]()
         rows.reserveCapacity(catalogue.count * 8)
         for (index, offset) in catalogue.enumerated() {
@@ -196,10 +206,12 @@ public enum PersonalDiscovery {
             let genre = genreName(track)?.folding(options: [.caseInsensitive, .diacriticInsensitive],
                                                   locale: Locale(identifier: "en_US_POSIX"))
             let artist = track.artistID.flatMap {
-                belongs($0) && meaningful(track.artist, missing: "Unknown Artist")
-                    ? ArtistCredit(id: $0, credit: track.artist) : nil
+                belongs($0, to: scope) && meaningful(track.artist, missing: "Unknown Artist")
+                    ? ArtistCredit(id: Data($0.key.utf8), credit: track.artist) : nil
             }
-            let album = track.albumID.flatMap { belongs($0) && meaningful(track.album, missing: "Unknown Album") ? $0 : nil }
+            let album = track.albumID.flatMap {
+                belongs($0, to: scope) && meaningful(track.album, missing: "Unknown Album") ? Data($0.key.utf8) : nil
+            }
             let year = track.year.flatMap { (1...9999).contains($0) ? Int32($0) : nil } ?? 0
             rows.append(Int32(index + 1))
             rows.append(artists.code(for: artist))
@@ -242,7 +254,7 @@ public enum PersonalDiscovery {
             } else {
                 for (index, offset) in catalogue.enumerated() {
                     if index.isMultiple(of: 256), Task.isCancelled { return false }
-                    if identities.contains(tracks[offset].id) { update(index) }
+                    if containsSource(tracks[offset].id, in: identities) { update(index) }
                 }
             }
             return true
@@ -274,7 +286,7 @@ public enum PersonalDiscovery {
             case 3:
                 guard let name = genreName(track) else { return nil }
                 reason = .genre(name)
-            case 4: reason = favourites.contains(track.id) ? .favourite : .highlyRated
+            case 4: reason = containsSource(track.id, in: favourites) ? .favourite : .highlyRated
             case 5: reason = .rediscover
             default: return nil
             }
@@ -285,7 +297,7 @@ public enum PersonalDiscovery {
     // A compilation's album artist can have one server ID and several
     // different track credits. Both must agree to say “More by …”.
     private struct ArtistCredit: Hashable {
-        let id: MediaID
+        let id: Data
         let credit: String
     }
 

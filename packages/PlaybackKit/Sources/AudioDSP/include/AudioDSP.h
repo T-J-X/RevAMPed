@@ -67,6 +67,9 @@ typedef struct {
     uint64_t epoch;
 } REVEQVisualizationLevels;
 
+/// Shared control and filter eligibility, including numerical separation from Nyquist.
+bool REVEQBandIsActive(double sampleRate, uint32_t band);
+
 /// Coefficients and response are calculated on the control thread, never in render.
 void REVEQMakeConfiguration(double sampleRate, const double gains[REVEQBandCount],
                             double preampDB, bool autoHeadroom, bool enabled,

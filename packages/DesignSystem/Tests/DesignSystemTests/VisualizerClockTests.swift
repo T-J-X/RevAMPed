@@ -3,6 +3,66 @@ import Testing
 @testable import DesignSystem
 
 @Suite struct VisualizerClockTests {
+    @Test func visualizerStartsMotionBeforeRequestingPlaybackLevels() {
+        for quality in PrismVisualizerQuality.allCases {
+            var status = PrismVisualizerStatus(quality: quality)
+            func activity() -> PrismVisualizerActivity {
+                .init(quality: quality, status: status, canRender: true, isActivelyPlaying: true, reduceMotion: false)
+            }
+            #expect(activity().requestsMotion)
+            #expect(!activity().requestsLevels)
+            status.isAnimating = true
+            #expect(activity() == .preparing)
+            status.actualWidth = quality.pixelWidth
+            #expect(activity() == .preparing)
+            status.actualHeight = quality.pixelHeight
+            #expect(activity().requestsMotion)
+            #expect(activity().requestsLevels)
+
+            status.drawableUnavailable()
+            #expect(activity() == .preparing)
+            #expect(activity().requestsMotion)
+            #expect(!activity().requestsLevels)
+            #expect(status.actualWidth == nil && status.actualHeight == nil)
+            status.actualWidth = quality.pixelWidth
+            status.actualHeight = quality.pixelHeight
+            #expect(activity() == .sampling)
+
+            let replacement: PrismVisualizerQuality = quality == .standard ? .fourK : .standard
+            let switching = PrismVisualizerActivity(quality: replacement, status: status, canRender: true,
+                                                     isActivelyPlaying: true, reduceMotion: false)
+            #expect(switching == .preparing)
+            status.actualHeight = replacement.pixelHeight
+            #expect(activity() == .preparing)
+            status.actualHeight = quality.pixelHeight
+            status.requestedWidth = replacement.pixelWidth
+            #expect(activity() == .preparing)
+        }
+    }
+
+    @Test func visualizerReleasesLevelsEvenBeforeTheLastAnimationReportChanges() {
+        var status = PrismVisualizerStatus(quality: .standard)
+        status.actualWidth = status.requestedWidth
+        status.actualHeight = status.requestedHeight
+        status.isAnimating = true
+        func activity(quality: PrismVisualizerQuality? = .standard, canRender: Bool = true,
+                      playing: Bool = true, reduceMotion: Bool = false) -> PrismVisualizerActivity {
+            .init(quality: quality, status: status, canRender: canRender,
+                  isActivelyPlaying: playing, reduceMotion: reduceMotion)
+        }
+        #expect(activity() == .sampling)
+        for suspended in [activity(quality: nil), activity(canRender: false),
+                          activity(playing: false), activity(reduceMotion: true)] {
+            #expect(!suspended.requestsMotion)
+            #expect(!suspended.requestsLevels)
+        }
+        status.isAnimating = false
+        #expect(activity() == .preparing)
+        status.isAnimating = true
+        status.failure = "Renderer unavailable"
+        #expect(activity() == .still)
+    }
+
     @Test(arguments: [0.0, -0.1, -Double.infinity, Double.nan, Double.infinity])
     func invalidElapsedDeltaPreservesEveryExistingClockComponent(_ delta: Double) {
         var clock = PrismBoundedClock()

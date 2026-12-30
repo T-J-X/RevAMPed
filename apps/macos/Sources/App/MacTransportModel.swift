@@ -13,6 +13,9 @@ final class MacTransportModel {
 
     var currentTrack: Track? { controller.currentTrack }
     var currentEntryID: UUID? { controller.currentEntryID }
+    var scrubContext: MacPlaybackScrub.Context? {
+        currentEntryID.map { .init(occurrence: $0, revision: controller.queueRevisionID) }
+    }
     var currentPlaybackPolicy: QueueEntryPlaybackPolicy { controller.currentEntry?.playbackPolicy ?? .automatic }
     var queueEntries: [QueueEntry] { controller.queue }
     var isPersonalQueue: Bool { controller.isPersonalQueue }
@@ -26,6 +29,14 @@ final class MacTransportModel {
     var error: String? { presentationError ?? controller.error }
     var sourceDescription: String { controller.sourceDescription }
     var processingDescription: String { controller.processingDescription }
+    var spatialAudioPreference: SpatialAudioPreference { controller.spatialAudioPreference }
+    func setSpatialAudioPreference(_ value: SpatialAudioPreference) {
+        controller.setSpatialAudioPreference(value)
+    }
+    var spatialSourceSummary: String? { controller.spatialSourceSummary }
+    var spatialRenderingSummary: String? { controller.spatialRenderingSummary }
+    var spatialTrackingSummary: String { controller.spatialTrackingSummary }
+    var systemAudioProcessingReason: String? { controller.systemAudioProcessingReason }
     var upcomingInspectionID: UUID? { controller.upcomingInspectionID }
 
     /// Inspect only the opening the playback authority has already validated.
@@ -43,7 +54,9 @@ final class MacTransportModel {
     var equalizerStatus: EqualizerProcessingStatus? { controller.equalizerStatus }
     var equalizerError: String? { controller.equalizerError }
     /// The observed PCM rate, independent of the source and physical output formats.
-    var equalizerSampleRate: Double? { controller.equalizerStatus?.sampleRate }
+    var equalizerSampleRate: Double? {
+        systemAudioProcessingReason == nil ? controller.equalizerStatus?.sampleRate : nil
+    }
     var sleepTimer: PlaybackSleepTimer { controller.sleepTimer }
     var sleepTimerDescription: String? {
         switch sleepTimer.mode {

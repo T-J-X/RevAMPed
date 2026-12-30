@@ -51,13 +51,14 @@ let package = Package(
     targets: [
         selection("WindowRouting", "apps/ios/Composition", files("MusicWindow"), []),
         selection("ListeningBridge", "apps/ios/Integrations",
-                  files("IntegrationBridge AppIntents/MusicIntentCatalog"), [domain, "PlaybackKit", "LibraryStore"]),
+                  files("IntegrationBridge AppIntents/MusicIntentCatalog"), [domain, "PlaybackKit", "LibraryStore", crypto]),
         .testTarget(name: "ServerAccessTests", dependencies: ["PlexKit", domain, "PlaybackKit"],
                     path: "tests/ServerAccessTests"),
         .testTarget(name: "ListeningBridgeTests", dependencies: ["ListeningBridge", "WindowRouting", domain, "PlaybackKit", "LibraryStore"],
                     path: "tests/ListeningBridgeTests"),
         selection("MacListening", "apps/macos/Sources/App", files("MacDailyListening MacServicePolicy MacPrivateListening MacPlaybackPresentation MacMusicSearch MacMusicStorage MacDeviceCollectionModel"), [domain, "LibraryStore"]),
-        .testTarget(name: "MacListeningTests", dependencies: ["MacListening", domain, "LibraryStore"],
+        selection("MacEQPolicy", "apps/macos/Sources/Views", files("EQReactivePolicy"), []),
+        .testTarget(name: "MacListeningTests", dependencies: ["MacListening", domain, "LibraryStore", "MacEQPolicy"],
                     path: "apps/macos/Tests/Portable"),
         selection("DailyListening", "apps/ios/Features", files("DailyListening"), [domain]),
         .testTarget(name: "DailyListeningTests", dependencies: ["DailyListening", domain],
@@ -69,14 +70,14 @@ let package = Package(
                 linkerSettings: [.linkedLibrary("m")]),
         selection("PlaybackKit", "packages/PlaybackKit/Sources/PlaybackKit", files("""
             QueuePolicy PlaybackSleepTimer PCMFrameReader PreparedPCMWindow PreparedBoundaryMeasurement PCMPlaybackTransport Equalizer EqualizerProfiles PlaybackSourceResolutionPolicy
-            EqualizerTap PlaybackVisualization SystemAirPlayPickerBinding MacOutputRouting MacOutputRouteTransaction CoreAudioOutputInventory
+            EqualizerTap PlaybackSpatialAudio PlaybackVisualization SystemAirPlayPickerBinding MacOutputRouting MacOutputRouteTransaction CoreAudioOutputInventory
             NetworkReceiverAdmission NetworkReceiverProducer PlaybackSourceAcquisition
             PlaybackOriginalByteReader ManagedLocalMediaLoader ReceiverMediaDeliveryAdmission AuthorizedMediaLoader
             """), [domain, crypto, "AudioDSP"]),
         selection("PlaybackKitTests", "packages/PlaybackKit/Tests/PlaybackKitTests", files("""
             CanonicalQueueRevisionTests QueuePolicyTests ListeningQueueTests PlaybackSleepTimerTests PCMFrameReaderTests PreparedBoundaryMeasurementTests FinitePCMFixture PCMPlaybackTransportTests EqualizerProfileTests PlaybackSourceAcquisitionTests
             PlaybackSourceResolutionPolicyTests NetworkReceiverAdmissionTests NetworkReceiverProducerTests AuthorizedMediaLoaderTests
-            PortableDSPFixtures EqualizerTests PCMTransitionRenderTests VisualizationStampedTests VisualizationMeterTests
+            PortableDSPFixtures EqualizerTests PlaybackSpatialAudioTests PCMTransitionRenderTests VisualizationStampedTests VisualizationMeterTests
             PlaybackOriginalByteReaderTests ReceiverMediaDeliveryAdmissionTests OutputRoutingPendingResolutionRetirementTests
             OutputRoutingSelectionAdmissionTests SystemAirPlayPickerBindingTests
             """), [domain, crypto, "PlaybackKit", "AudioDSP", "LibraryStore"], tests: true),
@@ -88,12 +89,12 @@ let package = Package(
         selection("ArtworkKitTests", "packages/ArtworkKit/Tests/ArtworkKitTests",
                   files("ArtworkPalettePixelTests"), [domain, "ArtworkKit"], tests: true),
         selection("DesignSystem", "packages/DesignSystem/Sources/DesignSystem", files("""
-            PlayerPresentation PrismAppIconChoice PrismPalette PrismPlayerAtmosphere Visualizer/PrismVisualizerColors
+            PlayerPresentation PrismAppIconChoice PrismPalette PrismPlayerAtmosphere PrismArtworkField EqualizerAxisLayout Visualizer/PrismVisualizerColors
             Visualizer/PrismVisualizer Visualizer/PrismMetalRenderer Visualizer/PrismVisualizerShader
             Visualizer/PrismVisualizerPreferences Visualizer/PrismVisualizerStyle
             """), [domain, crypto]),
         selection("DesignSystemTests", "packages/DesignSystem/Tests/DesignSystemTests",
-                  files("PlayerAtmosphereTests VisualizerClockTests VisualizerPreferencesTests VisualizerStyleTests"),
+                  files("EqualizerAxisLayoutTests PlayerAtmosphereTests VisualizerClockTests VisualizerPreferencesTests VisualizerStyleTests"),
                   [domain, "DesignSystem"], tests: true)
     ],
     swiftLanguageModes: [.v6]

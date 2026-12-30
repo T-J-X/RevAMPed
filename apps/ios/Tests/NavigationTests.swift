@@ -326,8 +326,8 @@ final class NavigationTests: XCTestCase {
         XCTAssertTrue(quality.waitForExistence(timeout: 5))
         let resolution = app.descendants(matching: .any)["visualizer.renderResolution"].firstMatch
         for (option, pattern, captureName) in [
-            ("Full HD · Lower power", ".*1.?920.*1.?080.*", "12-visualizer-full-hd"),
-            ("4K · Higher power", ".*3.?840.*2.?160.*", "13-visualizer-4k")
+            ("Standard · Full HD", ".*1.?920.*1.?080.*", "12-visualizer-full-hd"),
+            ("4K · Ultra HD", ".*3.?840.*2.?160.*", "13-visualizer-4k")
         ] {
             quality.tap()
             app.buttons[option].tap()
@@ -519,6 +519,40 @@ final class NavigationTests: XCTestCase {
         reveal(equalizer, in: app)
         equalizer.tap()
         XCTAssertTrue(app.navigationBars["Equalizer"].waitForExistence(timeout: 5))
+        let processing = app.staticTexts["equalizer.processingState"]
+        XCTAssertTrue(processing.waitForExistence(timeout: 5))
+        XCTAssertFalse(processing.label.isEmpty)
+        let modes = app.segmentedControls["equalizer.mode"]
+        let preset = app.buttons["equalizer.preset.choose"]
+        func selectMode(_ name: String, upwards: Bool = false) {
+            let option = modes.buttons[name]
+            reveal(option, in: app, upwards: upwards)
+            guard option.isHittable else { return XCTFail("Missing equalizer mode \(name)") }
+            option.tap()
+            XCTAssertTrue(option.isSelected)
+        }
+        func presetAction(_ name: String) {
+            reveal(preset, in: app, upwards: false)
+            guard preset.isHittable, preset.isEnabled else { return XCTFail("Preset menu unavailable") }
+            preset.tap()
+            let action = app.buttons[name].firstMatch
+            guard action.waitForExistence(timeout: 5) else { return XCTFail("Missing preset action \(name)") }
+            action.tap()
+        }
+
+        // The scene can reopen in Basic and a saved profile can have a locked group.
+        reveal(preset, in: app)
+        let savedPreset = try XCTUnwrap(preset.value as? String)
+        presetAction("Flat")
+        reveal(modes, in: app)
+        XCTAssertTrue(modes.isHittable)
+        let savedMode = modes.buttons["Basic"].isSelected ? "Basic" : "Full"
+        defer {
+            presetAction("Use saved output or default")
+            XCTAssertEqual(preset.value as? String, savedPreset)
+            selectMode(savedMode, upwards: true)
+        }
+        selectMode("Full", upwards: true)
         let reset = app.buttons["Reset 31 Hz gain"]
         reveal(reset, in: app)
         XCTAssertTrue(reset.isHittable)
@@ -554,6 +588,38 @@ final class NavigationTests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [fallbackChanged], timeout: 5), .completed,
                        "The accessible horizontal fallback must change the same real band gain.")
         capture("27-equalizer-horizontal-fallback", app: app)
+
+        // Start from the same neutral bands. Bass and the adjacent 250 Hz band are
+        // available at every supported rate, including an idle study with no rate yet.
+        reveal(reset, in: app, upwards: false)
+        reset.tap()
+        XCTAssertEqual(slider.value as? String, before)
+        selectMode("Basic")
+        let bass = app.sliders["equalizer.zone.bass"]
+        XCTAssertTrue(bass.waitForExistence(timeout: 5))
+        reveal(bass, in: app)
+        XCTAssertTrue(bass.isHittable)
+        let neutral = try XCTUnwrap(bass.value as? String)
+        bass.adjust(toNormalizedSliderPosition: 0.8)
+        let shifted = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value != %@", neutral), object: bass)
+        XCTAssertEqual(XCTWaiter.wait(for: [shifted], timeout: 5), .completed)
+        let edited = try XCTUnwrap(bass.value as? String)
+
+        selectMode("Full")
+        XCTAssertTrue(slider.waitForExistence(timeout: 5))
+        reveal(slider, in: app)
+        let low = try XCTUnwrap(slider.value as? String)
+        XCTAssertNotEqual(low, before)
+        for index in 1...3 {
+            let band = app.sliders["equalizer.band.\(index)"]
+            reveal(band, in: app)
+            XCTAssertTrue(band.isHittable)
+            XCTAssertEqual(band.value as? String, index == 3 ? before : low,
+                           "Bass must shift 31, 63 and 125 Hz together and leave 250 Hz unchanged.")
+        }
+        selectMode("Basic")
+        XCTAssertTrue(bass.waitForExistence(timeout: 5))
+        XCTAssertEqual(bass.value as? String, edited, "Switching modes must retain the edited average gain.")
     }
 
     @MainActor

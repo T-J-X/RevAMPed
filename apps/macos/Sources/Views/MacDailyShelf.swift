@@ -73,7 +73,6 @@ struct MacDailyRequest: Equatable {
     let input: MacDailyListening
     let favourites: Set<ListeningRecordingID>
     let history: [MediaID: DiscoveryListening]
-    var savedRevision: UUID? = nil
 }
 
 /// A shelf re-ranks only when its catalogue, listening facts, day, or queue changes.
@@ -102,15 +101,16 @@ struct MacDailyShelf<Fallback: View, SingleAlbumLink: View>: View {
 
     private var request: MacDailyRequest {
         let input = MacDailyListening(
-            source: source, tracks: model.deviceMusicProjection == nil ? model.tracks : [],
+            source: source, catalogRevision: model.musicSearchScope.revision,
+            queueRevision: model.personalQueueStamp.revision,
+            tracks: model.deviceMusicProjection == nil ? model.tracks : [],
             retained: model.downloadedTracks, readyIDs: model.downloadedIDs, playlists: model.playlists,
             savedPlaylists: model.localPlaylists.map(\.entries), devicePlaylists: model.deviceCollection.playlists,
             queue: model.transport.queueEntries, currentOccurrence: model.transport.currentEntryID,
             downloadsOnly: downloadsOnly, day: Date(timeIntervalSince1970: Double(dayNumber) * 86_400),
             editions: model.retainedOriginals, projection: model.deviceMusicProjection)
         return .init(presentation: model.libraryPresentationID, input: input,
-                     favourites: model.privateListening.favourites, history: model.listeningHistory.history,
-                     savedRevision: downloadsOnly ? model.musicSearchScope.revision : nil)
+                     favourites: model.privateListening.favourites, history: model.listeningHistory.history)
     }
 
     var body: some View {

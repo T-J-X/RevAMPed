@@ -36,16 +36,19 @@ struct VisualizerView: View {
                     }
                     if let quality = mode.quality {
                         VisualizerStage(model: model, quality: quality, isMounted: canRender,
-                                        isActive: shouldSample, colors: overrideColors,
+                                        activity: activity, colors: overrideColors,
                                         renderID: renderID, status: renderStatus)
                             .aspectRatio(16.0 / 9.0, contentMode: .fit)
                             .clipShape(.rect(cornerRadius: 20))
                             .onDisappear { surfaceVisible = false }
-                            .onScrollVisibilityChange(threshold: 0.05) { surfaceVisible = $0 }
+                            .onScrollVisibilityChange(threshold: PrismVisualizerActivity.minimumVisibleFraction) { surfaceVisible = $0 }
                         VisualizerRenderingStatus(status: status)
                         VisualizerSignalCaption(visualization: model.playback.visualization,
-                                                isSampling: shouldSample)
-                        if !model.playback.isPlaying {
+                                                activity: activity)
+                        if model.playback.phase == .buffering {
+                            Text("Buffering. Motion and audio response are paused.")
+                                .foregroundStyle(.secondary)
+                        } else if !model.playback.isPlaying {
                             Text("Play music to enable motion and audio response.")
                                 .foregroundStyle(.secondary)
                         } else if reduceMotion || !permitsMotion {
@@ -98,7 +101,7 @@ struct VisualizerView: View {
             updateEnergyPolicy()
         }
         .onDisappear { endSession() }
-        .onChange(of: shouldSample, initial: true) { _, enabled in
+        .onChange(of: activity.requestsLevels, initial: true) { _, enabled in
             model.playback.setVisualizationEnabled(enabled, requester: visualizationRequester)
         }
         .onChange(of: mode) { _, _ in restartRenderer() }
@@ -129,14 +132,18 @@ struct VisualizerView: View {
             && sessionContext == model.visualizerPreferences.contextID && permitsMotion && !showsControls
             && status.failure == nil
     }
-    private var shouldSample: Bool {
-        canRender && model.playback.isPlaying && !reduceMotion && status.failure == nil
+    private var activity: PrismVisualizerActivity {
+        .init(quality: mode.quality, status: status, canRender: canRender,
+              isActivelyPlaying: model.playback.phase == .playing, reduceMotion: reduceMotion)
     }
 
     private var renderStatus: Binding<PrismVisualizerStatus> {
         let ticket = renderID
+        let context = sessionContext
+        let requestedMode = mode
         return Binding(get: { status }, set: { updated in
-            guard ticket == renderID, canRender else { return }
+            guard ticket == renderID, mode == requestedMode, canRender,
+                  context == model.visualizerPreferences.contextID else { return }
             status = updated
         })
     }
@@ -211,7 +218,7 @@ struct VisualizerStage: View {
     let model: AppModel
     let quality: PrismVisualizerQuality
     let isMounted: Bool
-    let isActive: Bool
+    let activity: PrismVisualizerActivity
     let colors: PrismVisualizerColors?
     let renderID: UUID
     @Binding var status: PrismVisualizerStatus
@@ -222,7 +229,7 @@ struct VisualizerStage: View {
                 VisualizerSurface(palette: model.ambientPalette,
                                   visualization: model.playback.visualization,
                                   quality: quality, style: model.visualizerPreferences.style,
-                                  colors: colors, isActive: isActive, status: $status)
+                                  colors: colors, activity: activity, status: $status)
                     .id(renderID)
             } else {
                 Rectangle().fill(.quaternary)
@@ -240,17 +247,17 @@ private struct VisualizerSurface: View {
     let quality: PrismVisualizerQuality
     let style: PrismVisualizerStyle
     let colors: PrismVisualizerColors?
-    let isActive: Bool
+    let activity: PrismVisualizerActivity
     @Binding var status: PrismVisualizerStatus
 
     var body: some View {
-        let snapshot = isActive ? visualization.snapshot : .unavailable
+        let snapshot = activity.requestsLevels ? visualization.snapshot : .unavailable
         let hasLevels = snapshot.isAvailable && snapshot.rms.isFinite && snapshot.peak.isFinite
         PrismVisualizerView(palette: palette,
                             rms: hasLevels ? snapshot.rms : nil,
                             peak: hasLevels ? snapshot.peak : nil,
                             quality: quality, style: style, colors: colors,
-                            isActive: isActive, status: $status)
+                            isActive: activity.requestsMotion, status: $status)
             .accessibilityHidden(true)
     }
 }
@@ -299,15 +306,22 @@ struct VisualizerRetryControls: View {
 
 struct VisualizerSignalCaption: View {
     let visualization: PlaybackVisualization
-    let isSampling: Bool
+    let activity: PrismVisualizerActivity
+
+    private var caption: LocalizedStringKey {
+        switch activity {
+        case .still: return "Still colours. Audio response is paused."
+        case .preparing: return "Preparing audio response…"
+        case .sampling:
+            let snapshot = visualization.snapshot
+            return snapshot.isAvailable && snapshot.rms.isFinite && snapshot.peak.isFinite
+                ? "Responding to measured post-EQ PCM levels. These are playback samples, not measurements of your physical output."
+                : "Colour ambience only. Actual audio levels are unavailable."
+        }
+    }
 
     var body: some View {
-        let snapshot = isSampling ? visualization.snapshot : .unavailable
-        let hasLevels = snapshot.isAvailable && snapshot.rms.isFinite && snapshot.peak.isFinite
-        Text(hasLevels
-             ? "Responding to measured post-EQ PCM levels. These are playback samples, not measurements of your physical output."
-             : isSampling ? "Colour ambience only. Actual audio levels are unavailable."
-             : "Still colours. Audio response is paused.")
+        Text(caption)
             .font(.footnote)
             .foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)

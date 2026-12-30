@@ -289,40 +289,44 @@ enum MacTime {
     }
 }
 
-/// A slider drag belongs to a queue occurrence. After a track change, ignore the
-/// rest of that pointer gesture, including the final value, until editing ends.
+/// A selection can restart the same occurrence. Compare each callback's
+/// captured context with the live queue before touching a replacement drag.
 struct MacPlaybackScrub: Sendable {
-    private var editing = false
-    private var target: UUID?
-    private var position: Double = 0
+    struct Context: Hashable, Sendable {
+        let occurrence: UUID
+        let revision: UUID
+    }
+    private var editing: Context?
+    private var position: Double?
 
-    mutating func begin(occurrence: UUID?, position: Double) {
-        editing = true
-        target = occurrence
+    mutating func begin(from sender: Context?, current: Context?, position: Double) {
+        guard let sender, sender == current else { return }
+        editing = sender
         self.position = position.isFinite ? max(0, position) : 0
     }
 
-    mutating func cancelDrag() { target = nil }
+    // Discard the remaining pointer updates until this drag ends.
+    mutating func cancelDrag() { position = nil }
 
-    func display(occurrence: UUID?, live: Double, duration: Double) -> Double {
-        let shown = editing && target != nil && target == occurrence ? position : live
+    func display(current: Context?, live: Double, duration: Double) -> Double {
+        let shown = editing == current ? position ?? live : live
         guard shown.isFinite, duration.isFinite, duration > 0 else { return 0 }
         return min(max(shown, 0), duration)
     }
 
     /// A keyboard or accessibility adjustment has no pointer-edit lifetime.
-    mutating func update(_ value: Double, occurrence: UUID?, duration: Double) -> Double? {
-        guard value.isFinite, duration.isFinite, duration > 0, occurrence != nil else { return nil }
+    mutating func update(_ value: Double, from sender: Context?, current: Context?, duration: Double) -> Double? {
+        guard let sender, sender == current, value.isFinite, duration.isFinite, duration > 0 else { return nil }
         let clamped = min(max(0, value), duration)
-        if !editing { return clamped }
-        if occurrence == target { position = clamped }
-        else { cancelDrag() }
+        if editing != sender { return clamped }
+        if position != nil { position = clamped }
         return nil
     }
 
-    mutating func end(occurrence: UUID?, duration: Double) -> Double? {
+    mutating func end(from sender: Context?, current: Context?, duration: Double) -> Double? {
+        guard let sender, sender == current, editing == sender else { return nil }
         defer { self = .init() }
-        guard editing, target != nil, target == occurrence, duration.isFinite, duration > 0 else { return nil }
+        guard let position, duration.isFinite, duration > 0 else { return nil }
         return min(position, duration)
     }
 }

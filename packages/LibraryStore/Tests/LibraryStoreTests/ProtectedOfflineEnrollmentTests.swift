@@ -94,6 +94,8 @@ private actor OfflineStoreTransport: SyntheticOriginalTransport {
             body = #"{"MediaContainer":{"size":1,"Metadata":[{"ratingKey":"123","librarySectionID":"7","Media":[{"Part":[{"id":"11","key":"/library/parts/11/original.bin","size":512}]}]}]}}"#
         case "/library/metadata/124":
             body = #"{"MediaContainer":{"size":1,"Metadata":[{"ratingKey":"124","librarySectionID":"7","Media":[{"Part":[{"id":"11","key":"/library/parts/11/original.bin","size":512}]}]}]}}"#
+        case "/library/metadata/125":
+            body = #"{"MediaContainer":{"size":1,"Metadata":[{"ratingKey":"125","librarySectionID":"7","Media":[{"id":"501","Part":[{"id":"11","key":"/library/parts/11/original.bin","size":512}]}]}]}}"#
         default: throw MusicError.invalidResponse
         }
         let data = Data(body.utf8); try #require(data.count <= maximumBytes)
@@ -889,6 +891,40 @@ extension ProtectedOfflineAggregateTests {
         await #expect(throws: ProtectedOfflineError.clockRollback) {
             _ = try await reopened.unlockProtectedOfflineLibraryAccess(locator: pair.source, client: later)
         }
+    }
+
+    @Test func staleQueueAndPlaylistVersionCannotSelectSameLengthOriginal() async throws {
+        let f = try OfflineStoreFixture(); defer { f.remove() }
+        let id = MediaID(account: f.track.id.account, server: f.track.id.server, library: f.track.id.library, key: "125")
+        let part = f.track.parts[0]
+        func edition(_ version: String?) -> Track {
+            Track(id: id, title: "Edition", artist: "Synthetic", album: "Fixture",
+                parts: [.init(id: part.id, path: part.path, size: part.size, mediaVersionID: version)])
+        }
+        let tracks = [edition("501"), edition("502"), edition(nil), edition("501")]
+        let entries = tracks.map { QueueEntry(track: $0, playbackPolicy: .downloadedOnly) }
+        let saved = QueueSnapshot(entries: entries, currentID: entries[1].id, position: 10)
+        try await f.store.saveQueue(saved, account: id.account)
+        let list = MediaID(account: id.account, server: id.server, library: id.library, key: "700")
+        let rows = tracks.map { DownloadedPlaylistOccurrence(track: $0) }
+        try await f.store.saveDownloadedPlaylistSnapshot(collectionID: "editions", account: id.account,
+            title: "Editions", origin: .plex(list), occurrences: rows)
+        let input = try await f.publication(tracks[0])
+        let source = try await f.store.sealProtectedOfflineLibraryEnrollment(input.1, enrollment: input.0).locator
+        let (client, _) = try f.coldClient()
+        let paths = await f.transport.paths
+        let reopened = try LibraryStore(root: f.root)
+        let access = try await reopened.unlockProtectedOfflineLibraryAccess(locator: source, client: client)
+        let view = try access.projection.withCurrentAccess { $0 }
+        let expected: [ProtectedOfflineLibraryAvailability] = [.ready, .ambiguousRepresentation, .ready, .ready]
+        #expect(view.queue.occurrences.map(\.id) == entries.map(\.id))
+        #expect(view.queue.occurrences.map(\.availability) == expected)
+        #expect(view.queue.currentOccurrenceID == nil && view.queue.positionSeconds == 0)
+        let collection = try #require(view.collections.first)
+        #expect(collection.occurrences.map(\.id) == rows.map(\.id))
+        #expect(collection.occurrences.map(\.availability) == expected)
+        #expect(await reopened.queue(account: id.account) == saved)
+        #expect(await f.transport.paths == paths)
     }
 
     @Test func staleQueueFileSizeDoesNotSelectAnotherVersion() async throws {

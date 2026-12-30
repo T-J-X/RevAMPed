@@ -100,6 +100,35 @@ struct DownloadedCollectionOccurrenceTests {
         try bytes.write(to: file)
     }
 
+    @Test func byteDistinctProfilesKeepSeparateSavedPlaylistSelections() async throws {
+        let owner = "Café", other = "Cafe\u{301}"
+        let root = try directory(); defer { try? FileManager.default.removeItem(at: root) }
+        let store = try LibraryStore(root: root)
+        let song = track(account: owner), alias = track(account: other)
+        let source = try wave(at: root)
+        _ = try await store.importOriginalFile(source, track: song, part: song.parts[0], retentionID: "manual")
+        try await store.saveDownloadedPlaylistSnapshot(collectionID: "trip", account: owner,
+            title: "Trip", occurrences: [.init(track: song), .init(track: song)])
+        let displayed = try #require(try await store.downloadedPlaylistSnapshots(account: owner).first)
+        await #expect(throws: LibraryStoreError.invalidScope) {
+            try await store.verifiedDownloadedPlaylist(displayed, account: other)
+        }
+        #expect(throws: LibraryStoreError.missingOccurrence) {
+            try displayed.playbackOriginals(for: [QueueEntry(track: alias, playbackPolicy: .downloadedOnly)])
+        }
+        // A different profile may use the same list name or retention key independently.
+        for key in ["trip", "manual"] {
+            try await store.saveDownloadedPlaylistSnapshot(collectionID: key, account: other,
+                title: "Other", occurrences: [.init(track: alias)])
+        }
+        let reopened = try LibraryStore(root: root)
+        let separate = try await reopened.downloadedPlaylistSnapshots(account: other)
+        #expect(separate.map(\.id) == ["trip", "manual"])
+        #expect(separate.allSatisfy { $0.availableOccurrenceIDs.isEmpty })
+        #expect(try await reopened.verifiedDownloadedPlaylist(displayed, account: owner) == [song, song])
+        #expect(await reopened.leases.isEmpty)
+    }
+
     @Test func savedSelectionSurvivesReopenButNotReorderedRepeats() async throws {
         let root = try directory(); defer { try? FileManager.default.removeItem(at: root) }
         let source = try wave(at: root)

@@ -51,7 +51,9 @@ Use the handover and work queue as the current restart point. Older evidence rem
 
 ## Skills
 
-Read [skills.md](skills.md) and the applicable `SKILL.md` files under `.agents/skills/`. Run `python3 -B scripts/bootstrap_skills.py --check-project` offline. This checkout includes five authored trees for Plex, playlist sync, audio fidelity, native player experience and typography. The full historical check also expects 26 external trees. Preserve the original lock and report those omissions. With an authorized archive, follow [offline verification](skills.md#offline-verification-with-the-recovery-archive). Checking the historical bundle confers no tool access. Use installed SDK declarations and current official documentation for missing guidance. Do not fetch or substitute missing skills automatically.
+Read [skills.md](skills.md) and the applicable `SKILL.md` files under `.agents/skills/`. Run `python3 -B scripts/bootstrap_skills.py --check-project` offline. The original lock covers five project trees for Plex, playlist sync, audio fidelity, native player experience and typography. Six additional project skills have separate reviewed hashes. The full historical check also expects 26 external trees. Preserve the original lock and report those omissions. With an authorized archive, follow [offline verification](skills.md#offline-verification-with-the-recovery-archive). Checking the historical bundle confers no tool access. Use installed SDK declarations and current official documentation for missing guidance. Do not fetch or substitute missing skills automatically.
+
+Use [FFmpeg transport](.agents/skills/revamped-ffmpeg-transport/SKILL.md) for strict seeks and pipe replay, [codec qualification](.agents/skills/revamped-codec-qualification/SKILL.md) for format and container coverage and [spatial audio](.agents/skills/revamped-spatial-audio/SKILL.md) for EQ, output profiles and system rendering. For the Apple interface use [Prism materials](.agents/skills/revamped-prism-materials/SKILL.md) and [playback motion](.agents/skills/revamped-playback-motion/SKILL.md). For Daily Listening and Song Mix use [library intelligence](.agents/skills/revamped-library-intelligence/SKILL.md). Keep these six Markdown-only guides separate from the historical archive.
 
 For a playback change, follow [audio fidelity](.agents/skills/revamped-audio-fidelity/SKILL.md) and the [transport checks](docs/cloud/CODECS.md#exact-transport-comparison). Compare both fixture lengths with their own sequential decode. Report signal quality, sample equality and [reference route recovery](docs/cloud/CODECS.md#reference-routes-for-exact-seeking-and-delivery) separately. Keep the strict raw result visible. A Linux replay cannot qualify an Apple route.
 
@@ -88,6 +90,8 @@ For a playback change, follow [audio fidelity](.agents/skills/revamped-audio-fid
 ## Research, verification, and honesty
 
 Prefer current official Apple/Plex documentation and actual SDK interfaces. Public open-source client implementations are useful interoperability evidence, not promises that Plex supports every private endpoint forever. Keep versioned capability probes and fixtures.
+
+Keep the [isolated FFmpeg study](docs/cloud/CODECS.md#isolated-ffmpeg-transport-study) opt-in. Run both system checks first. Retain all four receipts separately. Measure raw output, declared timing and the actual source count independently. A successful exit with no decoded audio remains an unsupported delivery path. A patched decoder result cannot clear a stock failure or qualify a native route.
 
 Native audio first; evaluate open-source libraries when a supported format or playback requirement genuinely needs them. Record exact dependency versions, build configuration, selected decoder licences, notices, and binary impact. Do not reverse engineer closed-source internals merely to imitate a branding claim.
 

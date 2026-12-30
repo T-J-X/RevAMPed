@@ -71,7 +71,7 @@ extension ReviewHost {
 
     func settleSong() async {
         await savedPlayCheck?.value
-        await playbackTask?.value
+        await latestPlaybackTask?.value
     }
 }
 
@@ -218,7 +218,7 @@ extension MacPersonalJourney {
             try #require(appended)
             app.playback.model.undo()
         case .departure: app.contextID = UUID()
-        case .cancelled: (app.savedPlayCheck ?? app.playbackTask)?.cancel()
+        case .cancelled: (app.savedPlayCheck ?? app.latestPlaybackTask)?.cancel()
         case .newListing: app.catalogRevision = UUID()
         case .newerSavedPlaylist: app.downloadedPlaylistPlaybackRequest = UUID()
         default: break
@@ -262,6 +262,108 @@ extension MacPersonalJourney {
         #expect(app.message == nil)
     }
 
+    private enum ProposedPlay: CaseIterable {
+        case toggle, pause, twoThenPause, withdrawn, savedAlbum, savedPlaylist, replace
+    }
+
+    @Test(arguments: ProposedPlay.allCases)
+    private func proposedPlayKeepsCurrentPreparationUntilDispatch(action: ProposedPlay) async throws {
+        let app = try await songHost()
+        let entered = AsyncStream<Void>.makeStream(), release = AsyncStream<Void>.makeStream()
+        defer { release.continuation.finish() }
+        app.playback.beforeAttachment = {
+            entered.continuation.finish()
+            for await _ in release.stream {}
+        }
+        let automatic = MacQueueSelection(tracks: [retained.track], policy: .automatic, presentation: app.contextID)
+        try #require(app.play(automatic))
+        let first = try #require(app.latestPlaybackTask)
+        for await _ in entered.stream {}
+        let original = app.playback.snapshot
+        let revision = app.playback.queueRevisionID
+        // The same recording is a different occurrence on every replacement.
+        // For Store-backed paths interrupt the exact turn after verification.
+        if action == .savedAlbum || action == .savedPlaylist {
+            app.beforeDispatch = { [weak app] in
+                app?.beforeDispatch = nil
+                app?.togglePlayback()
+            }
+            if action == .savedAlbum {
+                let album = try await songChoice(.album, app: app, window: MacMusicSearchSession())
+                try #require(app.play(album))
+                await app.savedPlayCheck?.value
+            } else {
+                let scope = try #require(app.captureDownloadedPlaylistContext())
+                try await store.saveDownloadedPlaylistSnapshot(collectionID: "deferred", account: "person",
+                    title: "Synthetic", occurrences: [.init(track: retained.track)])
+                try await app.refreshDownloadedPlaylists(expectedContext: scope)
+                let saved = try #require(app.downloadedPlaylistSnapshots.first)
+                try await app.playDownloadedPlaylist(saved, expectedContext: scope)
+            }
+            #expect(app.beforeDispatch == nil)
+        } else {
+            try #require(app.play(automatic))
+            if action == .twoThenPause { try #require(app.play(automatic)) }
+            switch action {
+            case .pause: try await app.intentPause()
+            case .withdrawn: app.latestPlaybackTask?.cancel()
+            case .replace: break
+            default: app.togglePlayback()
+            }
+        }
+        if let proposed = app.latestPlaybackTask, proposed != first { await proposed.value }
+        release.continuation.finish()
+        await first.value
+        #expect(!app.playback.cancelledWhileCurrent)
+        if action == .replace {
+            #expect(first.isCancelled && app.playback.currentEntryID != original.currentID)
+            #expect(app.playback.playbackRequested && app.playback.pauses == 0)
+        } else {
+            #expect(!first.isCancelled)
+            #expect(app.playback.snapshot == original && app.playback.queueRevisionID == revision)
+            #expect(app.playback.attachedWhilePaused == (action != .withdrawn))
+            #expect(app.playback.pauses == (action == .withdrawn ? 0 : 1))
+        }
+        #expect(app.message == nil && app.playbackLeaseIDs.isEmpty)
+    }
+
+    @Test(arguments: [false, true])
+    func nextCallerCanCancelOnlyBeforeDispatch(afterDispatch: Bool) async throws {
+        let app = try await songHost()
+        let current = try #require(app.playback.currentEntryID)
+        let next = try #require(app.playback.queue.last?.id)
+        let stamp = app.personalQueueStamp
+        let caller = Task { try await app.intentNext(expectedCurrentEntryID: current, stamp: stamp) }
+        if afterDispatch { app.playback.beforeAttachment = { caller.cancel() } }
+        else { app.beforeDispatch = { caller.cancel() } }
+        await #expect(throws: CancellationError.self) { try await caller.value }
+        #expect(caller.isCancelled && !app.playback.cancelledWhileCurrent)
+        #expect(app.playback.currentEntryID == (afterDispatch ? next : current))
+        if afterDispatch { #expect(app.playbackTask?.isCancelled == false) }
+    }
+
+    @Test(arguments: [false, true])
+    func savedPlaylistCallerCanCancelOnlyBeforeDispatch(afterDispatch: Bool) async throws {
+        let app = try await songHost()
+        let original = app.playback.snapshot
+        let scope = try #require(app.captureDownloadedPlaylistContext())
+        try await store.saveDownloadedPlaylistSnapshot(collectionID: "cancel", account: "person",
+            title: "Synthetic", occurrences: [.init(track: retained.track)])
+        try await app.refreshDownloadedPlaylists(expectedContext: scope)
+        let saved = try #require(app.downloadedPlaylistSnapshots.first)
+        let caller = Task { try await app.playDownloadedPlaylist(saved, expectedContext: scope) }
+        if afterDispatch { app.playback.beforeAttachment = { caller.cancel() } }
+        else { app.beforeDispatch = { caller.cancel() } }
+        await #expect(throws: CancellationError.self) { try await caller.value }
+        #expect(caller.isCancelled && !app.playback.cancelledWhileCurrent)
+        #expect((app.playback.snapshot != original) == afterDispatch)
+        if afterDispatch {
+            #expect(app.playbackTask?.isCancelled == false)
+            let entry = try #require(app.playback.queue.first)
+            #expect(app.playback.selectedOriginalID(for: entry) == retained.artifactID)
+        }
+    }
+
     private enum CheckAction: CaseIterable { case cancel, staleCancel, playAnother, pause }
 
     @Test(arguments: [true, false], CheckAction.allCases)
@@ -276,7 +378,7 @@ extension MacPersonalJourney {
         let control = ReviewSavedPlayProgress(app, request: first)
         let checking = try #require(app.savedPlayCheck)
         #expect(first == app.downloadedPlaylistPlaybackRequest)
-        #expect(app.playback.snapshot == prior && app.commandID == command && app.playbackTask == nil)
+        #expect(app.playback.snapshot == prior && app.commandID == command && app.latestPlaybackTask == nil)
         #expect(app.message == nil)
         switch action {
         case .cancel:
@@ -348,7 +450,7 @@ extension MacPersonalJourney {
         await checking.value
         await app.queueSaveTask?.value
         #expect(app.playback.currentEntryID == next.id && app.playback.pauses == 0)
-        #expect(app.message == nil && app.playbackTask == nil)
+        #expect(app.message == nil && app.latestPlaybackTask == nil)
     }
 
     private enum RetiredDiscovery: CaseIterable { case play, refresh, saveQueue, acquire }

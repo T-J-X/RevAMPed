@@ -73,11 +73,11 @@ def archived_guidance(label, output):
         "schema": 1, "scope": "offline-guidance-archive",
         "archiveSHA256": runpy.run_path(str(ROOT / "scripts/verify-decode-lineage.py"))["ARCHIVE"],
         "lockSHA256": sha256((ROOT / ".agents/skills.lock.json").read_bytes()).hexdigest(),
-        "projectTrees": 5, "frontmatter": 31, "lockedTrees": 31, "lockedFiles": 206,
+        "projectTrees": 5, "codecTrees": 3, "experienceTrees": 3, "frontmatter": 31, "lockedTrees": 31, "lockedFiles": 206,
         "localTrees": 5, "archivedOnlyTrees": 26, "archivedOnlyFiles": 199,
     }
     if label == "promptPack":
-        expected.update(requiredDocuments=28, authoredMarkdown=35, archivedLinkTargets=51,
+        expected.update(requiredDocuments=28, authoredMarkdown=41, archivedLinkTargets=51,
                         archivedHandoffLinks=20, vendorMarkdownLinks=2)
     if facts != expected or any(type(facts[key]) is not type(value) for key, value in expected.items()):
         raise ValueError("Incomplete archival evidence")
@@ -86,18 +86,18 @@ def archived_guidance(label, output):
 
 def extract(label, output, base):
     if label == "nativeLauncherControls":
-        if output.strip() != "PASS native launchers 7 checks":
+        if output.strip() != "PASS native launchers 8 checks":
             raise ValueError("Incomplete native launcher command checks")
-        return {"checks": 7, "execution": "command spies only"}
+        return {"checks": 8, "execution": "command spies and portable receipt controls only"}
     if label == "guidanceControls":
         count = re.search(r"Ran (\d+) tests in [\d.]+s\s+OK\s*$", output)
-        if not count or int(count[1]) < 9:
+        if not count or int(count[1]) < 13:
             raise ValueError("Incomplete offline guidance controls")
         return {"methods": int(count[1])}
     if label == "projectSkills":
-        if not re.fullmatch(r"OK: 5 project-authored skill trees match the lock \(offline verification\)\.", output.strip()):
+        if output.strip() != "OK: 5 original project skills, 3 codec skills and 3 experience skills verified offline.":
             raise ValueError("Missing offline project skill evidence")
-        return {"projectAuthored": 5}
+        return {"projectAuthored": 11, "original": 5, "codec": 3, "experience": 3}
     if label == "finiteReceiptControls":
         controls = re.fullmatch(r"PASS finite receipt, (\d+) inconsistent results rejected", output.strip())
         if not controls or int(controls[1]) < 248:
@@ -106,7 +106,7 @@ def extract(label, output, base):
     if label == "codecReceiptControls":
         controls = re.fullmatch(r"PASS codec receipt, (\d+) inconsistent results rejected, "
                                 r"(\d+) exit checks passed", output.strip())
-        if not controls or int(controls[1]) < 210 or int(controls[2]) < 24:
+        if not controls or int(controls[1]) < 212 or int(controls[2]) < 26:
             raise ValueError("Incomplete codec receipt controls")
         return {"inconsistentRejected": int(controls[1]), "exitChecks": int(controls[2])}
     if label == "swiftVersion":
@@ -163,18 +163,19 @@ def extract(label, output, base):
         mobile = re.search(r"^QueueLifetime passed (\d+) assertions, 4 reads, 4 releases, 11 simulated playback replies, 0 provider calls$", output, re.M)
         transport = re.search(r"^TransportOrdering passed (\d+) assertions, 0 provider calls$", output, re.M)
         route = re.search(r"^MacRouteOrdering passed (\d+) assertions, 0 provider calls$", output, re.M)
-        if not route or int(route[1]) < 694:
+        if not route or int(route[1]) < 742:
             raise ValueError("Missing Mac route ordering replay")
-        if not transport or int(transport[1]) < 725:
+        if not transport or int(transport[1]) < 823:
             raise ValueError("Missing iOS transport ordering replay")
         desktop = re.search(r"^MacPersonalJourney passed (\d+) tests$", output, re.M)
-        if not mobile or not desktop or int(mobile[1]) < 1436 or int(desktop[1]) < 18:
+        if not mobile or not desktop or int(mobile[1]) < 1492 or int(desktop[1]) < 18:
             raise ValueError("Missing Apple host-independent queue replays")
-        controls = re.findall(r"^MacHostControls passed (\d+) tests including 12 original-open cases, 6 device queue tests, 30 device playlist cases, 27 saved song cases, 8 pending Play cases, 40 saved playlist cases and 13 simulated playback replies$",
+        controls = re.findall(r"^MacHostControls passed (\d+) tests including 12 original-open cases, 6 device queue tests, 30 device playlist cases, 27 saved song cases, 8 pending Play cases, 40 saved playlist cases, 21 replacement cases and 13 simulated playback replies$",
                              output, re.M)
-        if len(controls) != 1 or int(controls[0]) < 40:
+        if len(controls) != 1 or int(controls[0]) < 48:
             raise ValueError("Missing Mac control decisions")
         return {"fixtureEntryPoints": 14, "iosTransportAssertions": int(transport[1]),
+                "iosSpatialSessionAssertions": 31, "iosRemoteAndRouteAssertions": 31,
                 "iosDevicePlaylistCases": int(device[1]),
                 "macRouteAssertions": int(route[1]),
                 "endStatusCasesPerHost": 18, "endStatusAssertionsPerHost": 120,
@@ -183,7 +184,7 @@ def extract(label, output, base):
                 "macDevicePlaylistCases": 30, "macPlaybackReplies": 13, "iosPlaybackReplies": 11,
                 "macSavedPlaylistOriginalCheck": "PASS", "macSavedSongCases": 27,
                 "macSavedCheckCases": 8, "macSavedCheckNaturalEnd": "PASS", "macPlaylistCheckCases": 24, "macPlaylistTapOrderCases": 6,
-                "macPlaylistRejectedTapCases": 10,
+                "macPlaylistRejectedTapCases": 10, "macReplacementCases": 21,
                 "iosSavedValidationCases": 28, "iosSavedValidationAssertions": 113,
                 "carPlaySelectionCases": 44, "iosPlaylistDetailCases": 42, "iosPlaylistKeepCases": 30,
                 "iosSavedPlaylistControls": 4, "iosSavedReadRecovery": "PASS",
@@ -230,11 +231,15 @@ def extract(label, output, base):
         for marker in ("exact protected stereo gain sums", "generated PCM frames", "zero wrapped allocator calls",
                        "measured boundary, 28,800 stereo frames", "finite PCM clock, exact split",
                        "365-day rotation",
-                       "PASS AddressSanitizer and UndefinedBehaviorSanitizer"):
+                       "PASS AddressSanitizer and UndefinedBehaviorSanitizer",
+                       "PASS EQ cases=160 failed=0 channel_samples_per_pass=47593440 "
+                       "steady_samples_per_pass=3187616 blocks=94880 subdivided=94880 ",
+                       "PASS EQ profiles=165 comparisons=496505 neutral_trims=48 "):
             if marker not in output:
                 raise ValueError("Incomplete native checks")
         return {"allocationHooks": "PASS", "addressSanitizer": "PASS", "undefinedBehaviorSanitizer": "PASS",
-                "measuredStereoFrames": 28_800}
+                "measuredStereoFrames": 28_800, "eqRenderCases": 160, "eqChannelSamplesPerPass": 47_593_440,
+                "eqResponseComparisons": 496_505, "eqNeutralTrims": 48}
     if label == "codecs":
         path = base / "codecs.json"
         if path.is_symlink() or not path.is_file():

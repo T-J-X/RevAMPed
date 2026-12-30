@@ -1,6 +1,6 @@
 # Toolchain baseline
 
-## Current cloud checks · 28–29 December 2026
+## Current cloud checks · 28–30 December 2026
 
 Use the [active board](POLISH_WORK_QUEUE.md) and [reproduction guide](cloud/README.md). Verify the selected host on each resume. Preserve the original record below as a dated observation.
 
@@ -11,9 +11,11 @@ Use the [active board](POLISH_WORK_QUEUE.md) and [reproduction guide](cloud/READ
 | Windows | Cached .NET SDK 10.0.405 and x64 Windows reference packs outside the default PATH. [Cross-build](cloud/WINDOWS_REVIEW.md) and headless tests work. No Windows Desktop Runtime, DPAPI or physical player. |
 | Android | JDK 21, cached [pinned inputs](../apps/android/tools/cloud.lock) and JNI toolchain. [Two launch studies](cloud/ANDROID_REVIEW.md) use Robolectric API 35. No installed target device, system Gradle or sdkmanager on PATH. |
 | Connectors | The GitHub connector returned the branch and open reviews. The GitHub CLI confirmed the signed commit and tree. Git fetched that exact commit into the existing repository. Private Drive supplied the archive. Library accepts the owner handoff. Use current public provider documentation for capability review. No authorized live Plex connection. A design helper or browser does not provide a native SDK. |
-| Skills and workers | [Five authored skills](../skills.md) checked offline. The curated repository contains no active `.codex` role pack. Use actual host capacity, observed here as the lead plus three concurrent workers, and rotate independent tasks. |
+| Skills and workers | [Eleven project skills](../skills.md) checked offline, including three separately pinned audio guides and three experience guides. The curated repository contains no active `.codex` role pack. Use actual host capacity, observed here as the lead plus three concurrent workers, and rotate independent tasks. |
 
-On 29 December the GitHub and Library connectors were available. The Linux FFmpeg build exposed the fd protocol and input byte skipping for the [synthetic route checks](cloud/CODECS.md#reference-routes-for-exact-seeking-and-delivery). No Xcode or FFmpeg MCP was exposed. Use the [project audio skill](../.agents/skills/revamped-audio-fidelity/SKILL.md), installed CLI help and [official FFmpeg references](cloud/CODECS.md#exact-transport-comparison) for the portable matrix. SwiftUI, AVFoundation and physical routes still need an authorized Apple host.
+The 30 December session exposed GitHub and Library connectors. Its 221 listed host skills included no dedicated FFmpeg or codec skill. The repository supplies the relevant [project guides](../skills.md#active-cloud-inventory). The public FFmpeg Skill and Music Intelligence documents were reviewed as external references. Neither tool was installed. The Linux FFmpeg build exposed the fd protocol and input byte skipping for the [synthetic route checks](cloud/CODECS.md#reference-routes-for-exact-seeking-and-delivery). No Xcode or FFmpeg MCP was exposed. Use the [project audio skill](../.agents/skills/revamped-audio-fidelity/SKILL.md), installed CLI help and [official FFmpeg references](cloud/CODECS.md#exact-transport-comparison) for the portable matrix. SwiftUI, AVFoundation and physical routes still need an authorized Apple host.
+
+The optional [decoder comparison](cloud/CODECS.md#reproduce-the-four-reports) used a hash-checked FFmpeg 7.1.6 source archive and a private copy of Debian NASM 2.16.03-1. Both remain outside the app and the normal cloud checks. No system installation is needed.
 
 The preinstalled Swift toolchain is outside the default Linux `PATH` here. Set `SWIFT_BIN` to its approved executable directory for this shell, then check the commands the runner will inherit.
 

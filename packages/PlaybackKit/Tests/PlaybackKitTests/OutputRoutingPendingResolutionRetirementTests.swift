@@ -221,13 +221,17 @@ private final class PendingRetirementRig {
         }
     }
 
-    func start(_ mode: String, preference: OutputDevicePreference? = nil) -> PendingRetirementTask<PendingRetirementOutcome> {
+    func start(_ mode: String, preference: OutputDevicePreference? = nil,
+               cancelOnPersist: Bool = false) -> PendingRetirementTask<PendingRetirementOutcome> {
         let chosen = preference ?? .device(secondUID)
         let operation = PendingRetirementTask<PendingRetirementOutcome> {
             switch mode {
             case "guarded":
                 return .selection(await self.coordinator.select(chosen, in: self.context,
-                    admission: { self.ledger.permitsExplicitOutputChange }, persist: { self.saves.append($0) }))
+                    admission: { self.ledger.permitsExplicitOutputChange }, persist: {
+                        self.saves.append($0)
+                        if cancelOnPersist { withUnsafeCurrentTask { $0?.cancel() } }
+                    }))
             case "refresh":
                 await self.coordinator.refresh(reason: .retry, in: self.context)
             default:
@@ -282,6 +286,131 @@ private func retirementCommitted(_ outcome: PendingRetirementOutcome) throws -> 
 @Suite("Actual output request retirement; inert production AirPlay boundary", .serialized)
 @MainActor
 struct OutputRoutingPendingResolutionRetirementTests {
+    @Test(arguments: [false, true], [false, true])
+    func cancelledRetryPreservesAcceptedOutputAndCache(confirmsDevice: Bool, fails: Bool) async throws {
+        try await withPendingRetirementRig { rig in
+            rig.transport.confirmsDevice = confirmsDevice
+            let original = rig.snapshot()
+            rig.coordinator.inventoryChanged(original, in: rig.context)
+            let established = PendingRetirementStatus(rig.coordinator.status)
+            #expect(established == (confirmsDevice ? .confirmed(original.devices[0]) : .accepted(original.devices[0])))
+
+            let held = rig.start("refresh")
+            try await rig.provider.waitForRequests(1)
+            #expect(PendingRetirementStatus(rig.coordinator.status) == .resolving)
+            held.task.cancel()
+            #expect(await rig.provider.complete(0, with: rig.lossSnapshot("missing"), fails: fails))
+            _ = try await held.finished()
+            #expect(PendingRetirementStatus(rig.coordinator.status) == established)
+            #expect(rig.coordinator.inventory?.revision == original.revision && rig.coordinator.desired == .systemDefault)
+            #expect(rig.transport.commands.count == 1 && rig.transport.nativeWrites == 1)
+            #expect(rig.saves.isEmpty && rig.transport.pauses.isEmpty)
+
+            let sameOutput = rig.start("guarded", preference: .systemDefault)
+            try await rig.provider.waitForRequests(2)
+            #expect(await rig.provider.complete(1, with: rig.snapshot()))
+            let receipt = try retirementCommitted(try await sameOutput.finished())
+            #expect(receipt.isCurrent && receipt.usedCachedConfiguration && receipt.configurationResult == nil)
+            #expect(PendingRetirementStatus(rig.coordinator.status) == established)
+            #expect(rig.transport.nativeWrites == 1 && rig.transport.pauses.isEmpty)
+        }
+    }
+
+    @Test func overlappingCancelledRetriesOnlyRestoreTheCurrentRead() async throws {
+        try await withPendingRetirementRig { rig in
+            let original = rig.snapshot()
+            rig.coordinator.inventoryChanged(original, in: rig.context)
+            let first = rig.start("refresh")
+            try await rig.provider.waitForRequests(1)
+            let second = rig.start("refresh")
+            try await rig.provider.waitForRequests(2)
+            first.task.cancel()
+            #expect(await rig.provider.complete(0, with: rig.snapshot(), fails: true))
+            _ = try await first.finished()
+            #expect(PendingRetirementStatus(rig.coordinator.status) == .resolving)
+            second.task.cancel()
+            #expect(await rig.provider.complete(1, with: rig.lossSnapshot("missing")))
+            _ = try await second.finished()
+            #expect(PendingRetirementStatus(rig.coordinator.status) == .accepted(original.devices[0]))
+            #expect(rig.coordinator.inventory?.revision == original.revision)
+            #expect(rig.transport.nativeWrites == 1 && rig.transport.pauses.isEmpty)
+        }
+    }
+
+    @Test func preCancelledRetryDoesNotRetireALiveRead() async throws {
+        try await withPendingRetirementRig { rig in
+            let live = rig.start("refresh")
+            try await rig.provider.waitForRequests(1)
+            let cancelled = rig.start("refresh")
+            cancelled.task.cancel()
+            _ = try await cancelled.finished()
+            #expect(await rig.provider.requestCount == 1)
+            #expect(PendingRetirementStatus(rig.coordinator.status) == .resolving)
+            let current = rig.snapshot()
+            #expect(await rig.provider.complete(0, with: current))
+            _ = try await live.finished()
+            #expect(PendingRetirementStatus(rig.coordinator.status) == .accepted(current.devices[0]))
+            #expect(rig.transport.nativeWrites == 1 && rig.transport.pauses.isEmpty)
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func actualRetryFailurePausesAndRequiresFreshConfiguration(providerFails: Bool) async throws {
+        try await withPendingRetirementRig { rig in
+            let pinned = OutputDevicePreference.device(rig.firstUID)
+            let initial = rig.start("guarded", preference: pinned)
+            try await rig.provider.waitForRequests(1)
+            #expect(await rig.provider.complete(0, with: rig.snapshot()))
+            _ = try retirementCommitted(try await initial.finished())
+
+            let retry = rig.start("refresh")
+            try await rig.provider.waitForRequests(2)
+            #expect(await rig.provider.complete(1, with: rig.lossSnapshot("missing"), fails: providerFails))
+            _ = try await retry.finished()
+            let issue: OutputRouteIssue = providerFails ? .inventoryUnavailable : .deviceMissing
+            #expect(PendingRetirementStatus(rig.coordinator.status) == .unavailable(issue))
+            #expect(rig.transport.pauses.count == 1 && rig.transport.pauses.first?.0 == issue)
+            #expect(rig.transport.pauses.first?.1 == rig.context && rig.transport.nativeWrites == 1)
+            #expect(rig.coordinator.desired == pinned && rig.saves == [pinned])
+
+            let recovery = rig.start("refresh")
+            try await rig.provider.waitForRequests(3)
+            let current = rig.snapshot()
+            #expect(await rig.provider.complete(2, with: current))
+            _ = try await recovery.finished()
+            #expect(PendingRetirementStatus(rig.coordinator.status) == .accepted(current.devices[0]))
+            #expect(rig.transport.nativeWrites == 2 && rig.transport.commands.last?.reason == .retry)
+            #expect(rig.transport.pauses.count == 1 && rig.saves == [pinned])
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func cancellationInPersistCommitsOnlyIntentAndKeepsPriorDeviceCache(changesOutput: Bool) async throws {
+        try await withPendingRetirementRig { rig in
+            let original = rig.snapshot()
+            rig.coordinator.inventoryChanged(original, in: rig.context)
+            let choice: OutputDevicePreference = changesOutput ? .device(rig.secondUID) : .systemDefault
+            let interrupted = rig.start("guarded", preference: choice, cancelOnPersist: true)
+            try await rig.provider.waitForRequests(1)
+            #expect(await rig.provider.complete(0, with: rig.snapshot()))
+            let receipt = try retirementCommitted(try await interrupted.finished())
+            #expect(receipt.interruption == .cancelled && receipt.status == nil && !receipt.usedCachedConfiguration)
+            #expect(receipt.preference == choice && receipt.configurationResult == nil)
+            #expect(rig.coordinator.desired == choice && rig.saves == [choice])
+            #expect(rig.coordinator.inventory?.revision == original.revision)
+            #expect(PendingRetirementStatus(rig.coordinator.status) == (changesOutput ? .idle : .accepted(original.devices[0])))
+            #expect(rig.transport.nativeWrites == 1 && rig.transport.pauses.isEmpty)
+
+            let originalChoice = rig.start("guarded", preference: .systemDefault)
+            try await rig.provider.waitForRequests(2)
+            #expect(await rig.provider.complete(1, with: rig.snapshot()))
+            let restored = try retirementCommitted(try await originalChoice.finished())
+            #expect(restored.isCurrent && restored.usedCachedConfiguration)
+            #expect(PendingRetirementStatus(rig.coordinator.status) == .accepted(original.devices[0]))
+            #expect(rig.transport.nativeWrites == 1 && rig.transport.pauses.isEmpty)
+        }
+    }
+
     @Test(arguments: ["guarded-success", "guarded-error", "refresh-success", "refresh-error", "legacy-success", "legacy-error"])
     func genuineBeginEndABARetiresHeldSuccessAndErrorWithoutControlEffects(scenario: String) async throws {
         try await withPendingRetirementRig { rig in

@@ -38,6 +38,36 @@ struct TrackCatalogRefreshTests {
         #expect(catalogue.nextOffset == 0)
     }
 
+    @Test(arguments: ["account", "server", "library"])
+    func visuallyIdenticalScopesCannotReplaceCachedRowsOrCommitAPage(_ field: String) throws {
+        let exact = "Caf\u{e9}", other = "Cafe\u{301}"
+        func row(_ key: String, _ title: String, foreign: Bool = false) -> Track {
+            func value(_ component: String) -> String { foreign && field == component ? other : exact }
+            return track(key, title, account: value("account"), server: value("server"), library: value("library"))
+        }
+        let cached = row("b", "Cached"), a = row("a", "First"), b = row("b", "Updated")
+        let alias = row("b", "Other scope", foreign: true)
+        #expect(alias.id == cached.id)
+        var catalogue = TrackCatalogRefresh(account: exact, server: exact, library: exact, cached: [alias, cached])
+        #expect(catalogue.tracks == [cached])
+        try catalogue.append(page([a], next: 1), at: 0)
+        reject(page([b, row("c", "Other scope", foreign: true)], total: 3), at: 1,
+               in: &catalogue, with: .incompatibleResponse)
+        #expect(catalogue.tracks == [a, cached])
+        try catalogue.append(page([b], total: 2), at: 1)
+        #expect(catalogue.tracks == [a, b])
+        #expect(catalogue.nextOffset == nil)
+    }
+
+    @Test func missingRecordingKeyCannotEnterTheCacheOrAdvanceTheScan() throws {
+        let malformed = track(""), current = track("a")
+        var catalogue = refresh(cached: [malformed, current])
+        #expect(catalogue.tracks == [current])
+        reject(page([malformed], total: 1), at: 0, in: &catalogue, with: .incompatibleResponse)
+        try catalogue.append(page([current], total: 1), at: 0)
+        #expect(catalogue.tracks == [current])
+    }
+
     @Test func serverOrderAndFreshMetadataReplaceTheCacheAcrossShortPages() throws {
         let a = track("a"), b = track("b"), c = track("c"), d = track("d")
         let oldB = track("b", "Old B"), oldC = track("c", "Old C"), removed = track("gone")

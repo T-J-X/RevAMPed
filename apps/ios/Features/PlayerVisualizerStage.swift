@@ -1,5 +1,6 @@
 import SwiftUI
 import DesignSystem
+import PlaybackKit
 import RevAMPedDomain
 
 /// Created only after the person selects Visualizer in Now Playing.
@@ -37,13 +38,13 @@ struct PlayerVisualizerStage: View {
         let library = visualizerLibraryContext(model: model)
         VStack(alignment: .leading, spacing: 12) {
             VisualizerStage(model: model, quality: quality, isMounted: canRender,
-                            isActive: shouldSample, colors: overrideColors,
+                            activity: activity, colors: overrideColors,
                             renderID: renderID, status: renderStatus)
                 .aspectRatio(16.0 / 9.0, contentMode: .fit)
                 .clipShape(.rect(cornerRadius: 28))
                 .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? 240 : .infinity, alignment: .leading)
                 .onDisappear { surfaceVisible = false }
-                .onScrollVisibilityChange(threshold: 0.05) { surfaceVisible = $0 }
+                .onScrollVisibilityChange(threshold: PrismVisualizerActivity.minimumVisibleFraction) { surfaceVisible = $0 }
             PlayerVisualizerControls(quality: Binding(get: { quality }, set: { value in
                 guard isCurrentSession(context) else { return }
                 quality = value
@@ -59,7 +60,7 @@ struct PlayerVisualizerStage: View {
                     .accessibilityIdentifier("player.visualizer.designIssue")
             }
             PlayerVisualizerFacts(model: model, quality: quality, status: status,
-                                  canRender: canRender, isSampling: shouldSample)
+                                  canRender: canRender, activity: activity)
             if let issue = model.visualizerPreferences.persistenceIssue {
                 StatusMessage(title: issue)
             }
@@ -82,13 +83,15 @@ struct PlayerVisualizerStage: View {
                                                 playlistChoices: playlistChoices, artworkColors: artworkColors) {
                             if isCurrentSession(context) { showsControls = true }
                         }
-                        VisualizerSignalCaption(visualization: model.playback.visualization, isSampling: shouldSample)
+                        VisualizerSignalCaption(visualization: model.playback.visualization, activity: activity)
                         if status.failure == nil {
                             Text(status.detail).font(.footnote).foregroundStyle(.primary)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                         PlayerVisualizerRenderPolicy()
-                        if !model.playback.isPlaying {
+                        if model.playback.phase == .buffering {
+                            Text("Buffering. Motion and audio response are paused.")
+                        } else if !model.playback.isPlaying {
                             Text("Play music to enable motion and audio response.")
                         } else if reduceMotion || !permitsMotion {
                             Text("Motion is paused to respect your accessibility or energy settings.")
@@ -120,7 +123,7 @@ struct PlayerVisualizerStage: View {
             updateEnergyPolicy()
         }
         .onDisappear { endSession() }
-        .onChange(of: shouldSample, initial: true) { _, enabled in
+        .onChange(of: activity.requestsLevels, initial: true) { _, enabled in
             model.playback.setVisualizationEnabled(enabled, requester: visualizationRequester)
         }
         .onChange(of: showsControls, initial: true) { _, covered in
@@ -155,15 +158,17 @@ struct PlayerVisualizerStage: View {
             && sessionContext == model.visualizerPreferences.contextID && !showsControls
             && status.failure == nil
     }
-    private var shouldSample: Bool {
-        canRender && model.playback.isPlaying && !reduceMotion
+    private var activity: PrismVisualizerActivity {
+        .init(quality: quality, status: status, canRender: canRender,
+              isActivelyPlaying: model.playback.phase == .playing, reduceMotion: reduceMotion)
     }
 
     private var renderStatus: Binding<PrismVisualizerStatus> {
         let ticket = renderID
         let context = sessionContext
+        let requestedQuality = quality
         return Binding(get: { status }, set: { updated in
-            guard ticket == renderID, canRender,
+            guard ticket == renderID, quality == requestedQuality, canRender,
                   context == model.visualizerPreferences.contextID else { return }
             status = updated
         })
@@ -306,7 +311,7 @@ private struct PlayerVisualizerFacts: View {
     let quality: PrismVisualizerQuality
     let status: PrismVisualizerStatus
     let canRender: Bool
-    let isSampling: Bool
+    let activity: PrismVisualizerActivity
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -322,11 +327,11 @@ private struct PlayerVisualizerFacts: View {
                     .font(.caption.monospacedDigit())
                     .accessibilityIdentifier("player.visualizer.requestedResolution")
             }
-            let snapshot = isSampling ? model.playback.visualization.snapshot : .unavailable
+            let snapshot = activity.requestsLevels ? model.playback.visualization.snapshot : .unavailable
             let hasLevels = snapshot.isAvailable && snapshot.rms.isFinite && snapshot.peak.isFinite
-            if !isSampling {
+            if activity == .still {
                 Text("Audio response paused")
-            } else if !status.isAnimating {
+            } else if activity == .preparing {
                 Text("Preparing audio response…")
             } else if hasLevels {
                 Text("Playback levels available")

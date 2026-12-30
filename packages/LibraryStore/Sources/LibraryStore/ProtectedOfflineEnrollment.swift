@@ -544,10 +544,13 @@ private extension LibraryStore {
                 return try .init(id: id, ordinal: index, capturedSourceIntent: intent, availability: .foreignSource)
             }
             guard let item = selectedItems[track.id], let part = track.parts.first,
-                  part.id == item.sourcePartID, part.path == item.sourcePath else {
+                  part.id.utf8.elementsEqual(item.sourcePartID.utf8),
+                  part.path.utf8.elementsEqual(item.sourcePath.utf8) else {
                 return try .init(id: id, ordinal: index, capturedSourceIntent: intent, availability: .unsealed)
             }
-            if let size = part.size, size != item.item.bytes {
+            // A new edition can reuse the same part, path and byte count.
+            // Keep legacy rows eligible when either side lacks a version.
+            guard track.matchesRetainedOriginal(item.item.track, bytes: item.item.bytes) else {
                 return try .init(id: id, ordinal: index, capturedSourceIntent: intent, availability: .ambiguousRepresentation)
             }
             return try .init(id: id, ordinal: index, selectedArtifactID: item.item.artifactID,

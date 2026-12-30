@@ -174,11 +174,10 @@ extension LibraryStore {
             throw ReceiverDeliveryLeaseError.invalidSelection
         }
         guard !part.id.isEmpty, !part.path.isEmpty else { throw ReceiverDeliveryLeaseError.invalidSelection }
-        guard let record = manifest.artifacts.first(where: { $0.item.id == id && !$0.retentionIDs.isEmpty }) else { return nil }
+        guard let record = manifest.artifacts.first(where: { $0.item.id.hasSameSource(as: id) && !$0.retentionIDs.isEmpty }) else { return nil }
         try Self.validateMetadata(record.item.track)
         guard record.item.quality == .original, let stored = record.selectedOriginal?.parts.first,
-              stored == part, stored.id.utf8.elementsEqual(part.id.utf8),
-              stored.path.utf8.elementsEqual(part.path.utf8) else { throw ReceiverDeliveryLeaseError.invalidSelection }
+              stored.matchesOriginalPart(part) else { throw ReceiverDeliveryLeaseError.invalidSelection }
         return record
     }
 }

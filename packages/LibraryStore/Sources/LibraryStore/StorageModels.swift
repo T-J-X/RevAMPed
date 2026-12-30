@@ -255,7 +255,7 @@ public struct DownloadedPlaylistSnapshot: Sendable, Identifiable {
         var next = 0
         for row in occurrences where availableOccurrenceIDs.contains(row.id) {
             let entry = entries[next]
-            guard entry.track == row.track else { continue }
+            guard entry.track.matchesDisplayedTrack(row.track) else { continue }
             guard entry.listeningReference == nil, entry.playbackPolicy == .downloadedOnly,
                   let artifact = availableArtifacts[entry.track.id],
                   result.updateValue(artifact, forKey: entry.id) == nil else { throw LibraryStoreError.invalidPlaylist }
@@ -310,7 +310,7 @@ extension DownloadCollection {
     /// A fixed playlist keeps the same editions it could offer for offline play.
     /// Album and artist collections still follow the recording across replacements.
     func protects(_ selected: Track, bytes: Int64?, candidates: [Track]? = nil) -> Bool {
-        guard account == selected.id.account else { return false }
+        guard account.utf8.elementsEqual(selected.id.account.utf8) else { return false }
         return (candidates ?? tracks).contains {
             $0.id.hasSameSource(as: selected.id) && (kind != .playlist || $0.matchesRetainedOriginal(selected, bytes: bytes))
         }

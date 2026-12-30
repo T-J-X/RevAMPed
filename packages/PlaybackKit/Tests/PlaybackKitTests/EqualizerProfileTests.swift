@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import Testing
 @testable import PlaybackKit
 
@@ -101,6 +102,167 @@ private func profileDirectory() throws -> URL {
     #expect(profiles.settings.preampDB == -7)
     await #expect(throws: EqualizerProfileError.duplicateName) { try await profiles.savePreset(named: "FOCUS") }
     await #expect(throws: EqualizerProfileError.invalidName) { try await profiles.savePreset(named: "\n") }
+}
+
+@Test @MainActor func updatingThenDeletingAPresetRetainsTheLatestRevertPoint() async throws {
+    let directory = try profileDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let profiles = EqualizerProfiles()
+    try await profiles.load(from: directory.appending(path: "profiles.json"))
+    profiles.selectPreset(id: "factory.vocal")
+    let id = try await profiles.savePreset(named: "Listening")
+    var edited = profiles.settings
+    edited.preampDB = -7
+    profiles.edit(edited)
+    try await profiles.saveChangesToSelectedPreset()
+    try await profiles.deletePreset(id: id)
+    #expect(!profiles.hasUnsavedChanges)
+    #expect(profiles.selectedPresetID == nil)
+    profiles.edit(.bright)
+    profiles.revertChanges()
+    #expect(profiles.settings == edited)
+}
+
+@Test @MainActor func outputAssignmentRejectsAReusedDisplayAfterARouteRoundTrip() async throws {
+    let directory = try profileDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let url = directory.appending(path: "profiles.json")
+    let profiles = EqualizerProfiles()
+    try await profiles.load(from: url)
+    let original = try Data(contentsOf: url)
+    let first = EqualizerOutputIdentity.systemIdentifier("a", name: "Speakers", category: "usb", categoryName: "USB")
+    let second = EqualizerOutputIdentity.systemIdentifier("b", name: "Speakers", category: "usb", categoryName: "USB")
+    profiles.updateOutput(first)
+    let displayed = profiles.outputGeneration
+    profiles.selectPreset(id: "factory.bass")
+    for output in [second, first] {
+        profiles.updateOutput(output)
+        await #expect(throws: EqualizerProfileError.outputChanged) {
+            try await profiles.assignCurrentToOutput(expectedOutputGeneration: displayed)
+        }
+        #expect(profiles.assignments.isEmpty)
+        #expect(try Data(contentsOf: url) == original)
+    }
+    try await profiles.assignCurrentToOutput(expectedOutputGeneration: profiles.outputGeneration)
+    #expect(profiles.assignments.first?.id == first.id)
+    #expect(profiles.settings == .bassBoost)
+}
+
+@Test @MainActor func selectionGenerationFencesOldGesturesWithoutBreakingDraftEdits() async throws {
+    let directory = try profileDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let profiles = EqualizerProfiles()
+    try await profiles.load(from: directory.appending(path: "profiles.json"), migrating: .flat)
+    profiles.selectPreset(id: "factory.bass")
+    let first = profiles.selectionGeneration
+    let route = profiles.outputGeneration
+    for increment in [1.0, 2.0, -1.5] {
+        var draft = profiles.settings
+        draft.gains[0] += increment
+        profiles.edit(draft)
+        #expect(profiles.selectionGeneration == first)
+    }
+    profiles.selectPreset(id: "factory.vocal")
+    profiles.selectPreset(id: "factory.bass")
+    #expect(first != profiles.selectionGeneration)
+    #expect(profiles.outputGeneration == route)
+    let selected = profiles.selectionGeneration
+    profiles.revertChanges()
+    #expect(profiles.selectionGeneration != selected)
+    let saved = try await profiles.savePreset(named: "Desk")
+    let previous = profiles.selectionGeneration
+    try await profiles.renamePreset(id: saved, to: "Desk II")
+    #expect(profiles.selectionGeneration == previous)
+    try await profiles.deletePreset(id: saved)
+    #expect(profiles.selectionGeneration != previous)
+    #expect(profiles.settings == .bassBoost)
+    let cleared = profiles.selectionGeneration
+    profiles.clearSessionOverride()
+    #expect(profiles.selectionGeneration != cleared)
+    #expect(profiles.settings == .flat)
+}
+
+@Test @MainActor func unresolvedRouteForgetsAssignmentUntilItIsProvedAgain() async throws {
+    let directory = try profileDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let profiles = EqualizerProfiles()
+    try await profiles.load(from: directory.appending(path: "profiles.json"), migrating: .flat)
+    let output = EqualizerOutputIdentity.systemIdentifier("a", name: "A", category: "usb", categoryName: "USB")
+    profiles.updateOutput(output)
+    profiles.selectPreset(id: "factory.bass")
+    try await profiles.assignCurrentToOutput()
+    let old = profiles.outputGeneration
+    profiles.updateOutput(.systemDefault)
+    #expect(profiles.settings == .flat)
+    #expect(!profiles.hasSessionOverride)
+    await #expect(throws: EqualizerProfileError.noOutput) {
+        try await profiles.assignCurrentToOutput()
+    }
+    profiles.updateOutput(output)
+    #expect(profiles.settings == .bassBoost)
+    await #expect(throws: EqualizerProfileError.outputChanged) {
+        try await profiles.assignCurrentToOutput(expectedOutputGeneration: old)
+    }
+    profiles.selectPreset(id: "factory.vocal")
+    profiles.updateOutput(.systemDefault)
+    #expect(profiles.settings == .vocal)
+    profiles.updateOutput(output)
+    #expect(profiles.settings == .vocal)
+    profiles.clearSessionOverride()
+    #expect(profiles.settings == .bassBoost)
+    #expect(profiles.assignments.count == 1)
+}
+
+@Test @MainActor func categorySaveReevaluatesTheNewOutputWithoutReplacingANewerPreview() async throws {
+    for preview in [false, true] {
+        let directory = try profileDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let profiles = EqualizerProfiles()
+        try await profiles.load(from: directory.appending(path: "profiles.json"), migrating: .flat)
+        let first = EqualizerOutputIdentity.systemIdentifier("a", name: "A", category: "usb", categoryName: "USB")
+        let second = EqualizerOutputIdentity.systemIdentifier("b", name: "B", category: "usb", categoryName: "USB")
+        profiles.updateOutput(first)
+        profiles.selectPreset(id: "factory.vocal")
+        try await profiles.assignCurrentToOutput()
+        #expect(!profiles.hasSessionOverride)
+        // Synchronous observation changes the route after the target has been
+        // captured, with no sleeps or assumptions about file system latency.
+        withObservationTracking {
+            _ = profiles.isSaving
+        } onChange: {
+            MainActor.assumeIsolated {
+                profiles.updateOutput(second)
+                if preview { profiles.selectPreset(id: "factory.bright") }
+            }
+        }
+        try await profiles.assignCurrentToOutput(useCategory: true)
+        #expect(profiles.output == second)
+        #expect(profiles.settings == (preview ? EqualizerSettings.bright : .vocal))
+        #expect(profiles.hasSessionOverride == preview)
+        profiles.clearSessionOverride()
+        #expect(profiles.settings == .vocal)
+    }
+}
+
+@Test @MainActor func malformedOutputScopeCannotWidenAnAssignment() async throws {
+    let directory = try profileDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let url = directory.appending(path: "profiles.json")
+    let profiles = EqualizerProfiles()
+    try await profiles.load(from: url)
+    profiles.updateOutput(.category("speaker", name: "Speaker"))
+    try await profiles.assignCurrentToOutput()
+    let valid = try Data(contentsOf: url)
+    var document = try #require(JSONSerialization.jsonObject(with: valid) as? [String: Any])
+    var rows = try #require(document["assignments"] as? [[String: Any]])
+    rows[0]["scope"] = "systemIdentifier"
+    document["assignments"] = rows
+    let mismatched = try JSONSerialization.data(withJSONObject: document)
+    try mismatched.write(to: url)
+    let reopened = EqualizerProfiles()
+    await #expect(throws: EqualizerProfileError.invalidDocument) { try await reopened.load(from: url) }
+    #expect(!reopened.isLoaded && reopened.assignments.isEmpty)
+    #expect(try Data(contentsOf: url) == mismatched)
 }
 
 @Test @MainActor func corruptAndNewerProfileDocumentsArePreserved() async throws {

@@ -153,7 +153,7 @@ struct DevicePlaylistDetailView: View {
         Group {
             if let context, context.hasSameLifetime(in: model), playlistID.libraryID == context.libraryID {
                 List(selection: $selection) {
-                    if let snapshot {
+                    if let snapshot, snapshot.playlist.id == playlistID {
                         Section {
                             DevicePlaylistSummary(model: model, playlist: snapshot.playlist)
                             Button(playableEntries.count == snapshot.entries.count ? "Play playlist" : "Play available tracks", systemImage: "play.fill") {
@@ -173,19 +173,19 @@ struct DevicePlaylistDetailView: View {
                                 let track = entry.record.track
                                 let credit = SongCredit(track, untitled: String(localized: "Untitled song"))
                                 let playable = model.canPlay(track)
+                                let facts = labels.line(for: track, inspected: entry.record.sourceFormat)
+                                let unavailable = entry.record.availability == .removed ? Text("Original removed") : Text("Original unavailable")
                                 HStack(spacing: 12) {
                                     CoverArt(model: model, track: track, pixels: 160)
                                         .frame(width: 48, height: 48).accessibilityHidden(true)
                                     VStack(alignment: .leading, spacing: 4) {
                                         DevicePlaylistCaption(credit: credit)
-                                        if playable {
-                                            labels.line(for: track, inspected: entry.record.sourceFormat)
-                                        } else {
-                                            Text(entry.record.availability == .removed ? "Original removed" : "Original unavailable")
-                                                .font(.caption)
-                                        }
+                                        if playable { facts }
+                                        else { unavailable.font(.caption) }
                                     }.frame(maxWidth: .infinity, alignment: .leading)
                                     .accessibilityElement(children: .combine)
+                                    .accessibilityLabel("Track \(offset + 1) of \(snapshot.entries.count), \(credit.spokenName)")
+                                    .accessibilityValue(playable ? Text(verbatim: facts.spoken) : unavailable)
                                     if !editMode.isEditing && playable {
                                         Button { play(entry.id, context: context) } label: {
                                             Label("Play", systemImage: "play.fill")
@@ -206,11 +206,11 @@ struct DevicePlaylistDetailView: View {
                             .onMove { offsets, destination in
                                 guard model.deviceCollection.canEdit,
                                       let plan = DevicePlaylistEditOrdering.anchor(entries: snapshot.playlist.entries, offsets: offsets, destination: destination) else { return }
-                                move(plan.ids, after: plan.after, context: context)
+                                move(plan.ids, in: snapshot.playlist, after: plan.after, context: context)
                             }
                             .onDelete { offsets in
-                                guard model.deviceCollection.canEdit, offsets.allSatisfy(snapshot.entries.indices.contains) else { return }
-                                removal = .init(context: context, playlistID: playlistID, occurrences: Set(offsets.map { snapshot.entries[$0].id }))
+                                guard model.deviceCollection.canEdit, !offsets.isEmpty, offsets.allSatisfy(snapshot.entries.indices.contains) else { return }
+                                removal = .init(context: context, playlist: snapshot.playlist, occurrences: Set(offsets.map { snapshot.entries[$0].id }))
                             }
                             if snapshot.entries.isEmpty {
                                 ContentUnavailableView("Your playlist is ready for music", systemImage: "music.note.list",
@@ -224,7 +224,8 @@ struct DevicePlaylistDetailView: View {
                                                description: Text("Return to device playlists to recover a deleted playlist with Undo."))
                     }
                     if let error = model.deviceCollection.error {
-                        DevicePlaylistFailure(message: error) { load(context) }
+                        DevicePlaylistFailure(message: error, actionTitle: "Reload playlist") { reload(context) }
+                            .disabled(!canReload(context))
                     }
                     if let actionError { Text(actionError).fixedSize(horizontal: false, vertical: true) }
                     if model.deviceCollection.isWorking || mutationID != nil { ProgressView("Saving playlist change…") }
@@ -232,11 +233,15 @@ struct DevicePlaylistDetailView: View {
                 .listStyle(.insetGrouped).scrollContentBackground(.hidden)
                 .environment(\.editMode, $editMode)
                 .safeAreaInset(edge: .bottom) {
-                    if !selection.isEmpty {
-                        DevicePlaylistSelectionBar(count: selection.count, enabled: model.deviceCollection.canEdit && mutationID == nil,
-                            moveToStart: { move(selection, after: nil, context: context) },
-                            moveToEnd: { move(selection, after: DevicePlaylistEditOrdering.endAnchor(entries: snapshot?.playlist.entries ?? [], selected: selection), context: context) },
-                            remove: { removal = .init(context: context, playlistID: playlistID, occurrences: selection) })
+                    if let playlist = snapshot?.playlist, playlist.id == playlistID, !selection.isEmpty {
+                        let selected = selection
+                        DevicePlaylistSelectionBar(count: selected.count, enabled: model.deviceCollection.canEdit && mutationID == nil,
+                            moveToStart: { move(selected, in: playlist, after: nil, context: context) },
+                            moveToEnd: {
+                                let end = DevicePlaylistEditOrdering.endAnchor(entries: playlist.entries, selected: selected)
+                                move(selected, in: playlist, after: end, context: context)
+                            },
+                            remove: { removal = .init(context: context, playlist: playlist, occurrences: selected) })
                     }
                 }
                 .toolbar {
@@ -294,8 +299,9 @@ struct DevicePlaylistDetailView: View {
         }
         .confirmationDialog("Remove selected occurrences?", item: $removal, titleVisibility: .visible) { request in
             Button("Remove from playlist", role: .destructive) {
+                guard request.playlist.id == playlistID else { return }
                 mutate(request.context) {
-                    await model.deviceCollection.remove(request.occurrences, from: request.playlistID, expectedSessionID: request.context.sessionID)
+                    await model.deviceCollection.remove(request.occurrences, from: request.playlist, expectedSessionID: request.context.sessionID)
                 }
             }
         } message: { request in
@@ -327,7 +333,19 @@ struct DevicePlaylistDetailView: View {
         model.requestPlayback(entries.map { $0.record.track }, startingAtIndex: index,
                               expectedContextID: context.presentationID)
     }
-    private func load(_ context: DevicePlaylistViewContext) { Task { await read(context) } }
+    private func canReload(_ context: DevicePlaylistViewContext) -> Bool {
+        context.isCurrent(in: model) && mutationID == nil && !isReading
+            && !model.deviceCollection.isWorking && !model.deviceCollection.isLoading
+    }
+    private func reload(_ context: DevicePlaylistViewContext) {
+        Task {
+            guard !Task.isCancelled, canReload(context), model.deviceCollection.error != nil else { return }
+            // Refresh owns the shared error. A snapshot alone keeps the conflict visible.
+            await model.deviceCollection.refresh(records: model.localMusicRecords)
+            guard !Task.isCancelled, context.isCurrent(in: model), model.deviceCollection.error == nil else { return }
+            await read(context)
+        }
+    }
     private func read(_ context: DevicePlaylistViewContext) async {
         guard context.isCurrent(in: model), !model.deviceCollection.isWorking, !model.deviceCollection.isLoading else { return }
         let requestID = UUID(); readID = requestID; isReading = true
@@ -336,8 +354,8 @@ struct DevicePlaylistDetailView: View {
         guard !Task.isCancelled, context.isCurrent(in: model), readID == requestID else { return }
         snapshot = value; isReading = false
     }
-    private func move(_ ids: Set<UUID>, after anchor: UUID?, context: DevicePlaylistViewContext) {
-        mutate(context) { await model.deviceCollection.move(ids, in: playlistID, after: anchor, expectedSessionID: context.sessionID) }
+    private func move(_ ids: Set<UUID>, in playlist: DevicePlaylist, after anchor: UUID?, context: DevicePlaylistViewContext) {
+        mutate(context) { await model.deviceCollection.move(ids, in: playlist, after: anchor, expectedSessionID: context.sessionID) }
     }
     private func undo(_ context: DevicePlaylistViewContext) {
         mutate(context) { await model.deviceCollection.undo(playlistID, expectedSessionID: context.sessionID) }
@@ -351,7 +369,9 @@ struct DevicePlaylistDetailView: View {
             let success = await action()
             guard context.isCurrent(in: model), !Task.isCancelled, mutationID == id else { return }
             if success { selection = []; actionError = nil; await read(context) }
-            else { actionError = model.deviceCollection.error ?? String(localized: "The change could not be saved. Your playlist and selection remain available. Try again.") }
+            else if model.deviceCollection.error == nil {
+                actionError = String(localized: "The change could not be saved. Your playlist and selection remain available. Try again.")
+            }
         }
     }
     private func export(_ context: DevicePlaylistViewContext) {
@@ -647,7 +667,7 @@ private struct DevicePlaylistNameRequest: Identifiable {
 
 private struct DevicePlaylistOccurrenceRequest {
     let context: DevicePlaylistViewContext
-    let playlistID: DevicePlaylistID
+    let playlist: DevicePlaylist
     let occurrences: Set<UUID>
 }
 private struct DevicePlaylistDeleteRequest {
@@ -1128,11 +1148,12 @@ private struct DevicePlaylistSummary: View {
 
 private struct DevicePlaylistFailure: View {
     let message: String
+    var actionTitle: LocalizedStringKey = "Try again"
     let retry: () -> Void
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(message).fixedSize(horizontal: false, vertical: true)
-            Button("Try again", systemImage: "arrow.clockwise", action: retry).buttonStyle(.glass)
+            Button(actionTitle, systemImage: "arrow.clockwise", action: retry).buttonStyle(.glass)
         }.padding(.vertical, 6)
     }
 }

@@ -6,9 +6,7 @@ public struct TrackCatalogRefresh: Sendable {
     public private(set) var tracks: [Track]
     public private(set) var nextOffset: Int? = 0
 
-    private let account: String
-    private let server: String
-    private let library: String
+    private let scope: MediaID
     private let maximumTracks: Int?
     private var total: Int?
     private var admission: PlexServerGrants.Observation?
@@ -16,15 +14,18 @@ public struct TrackCatalogRefresh: Sendable {
 
     public init(account: String, server: String, library: String, cached: [Track] = [],
                 maximumTracks: Int? = nil) {
-        self.account = account
-        self.server = server
-        self.library = library
+        let scope = MediaID(account: account, server: server, library: library, key: "")
+        self.scope = scope
         self.maximumTracks = maximumTracks
         var kept = Set<MediaID>()
         tracks = cached.filter {
-            $0.id.account == account && $0.id.server == server && $0.id.library == library
-                && kept.insert($0.id).inserted
+            Self.accepts($0.id, in: scope) && kept.insert($0.id).inserted
         }
+    }
+
+    private static func accepts(_ id: MediaID, in scope: MediaID) -> Bool {
+        !id.account.isEmpty && !id.server.isEmpty && !id.library.isEmpty &&
+            !id.key.isEmpty && id.hasSameScope(as: scope)
     }
 
     /// Check the entire response before changing the visible list or the retry point.
@@ -47,7 +48,7 @@ public struct TrackCatalogRefresh: Sendable {
         var incoming = Set<MediaID>(minimumCapacity: page.items.count)
         for track in page.items {
             let id = track.id
-            guard id.account == account, id.server == server, id.library == library else {
+            guard Self.accepts(id, in: scope) else {
                 throw PlexError.incompatibleResponse
             }
             guard !received.contains(id), incoming.insert(id).inserted else { throw PlexError.paginationChanged }

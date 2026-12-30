@@ -57,7 +57,7 @@ public struct ReactiveEqualizerSurface<Controls: View>: View {
 
             if showsMeasuredLevels {
                 EQNativeSignalLeaf(readSignal: readSignal, windowController: windowController,
-                                   wantsDecoration: reactionEnabled, wantsMeasuredFeedback: true) { presentation in
+                                   wantsDecoration: false, wantsMeasuredFeedback: true) { presentation in
                     EQMeasuredLevelLabel(presentation: presentation)
                 }
                 .padding(.horizontal, 20)
@@ -73,7 +73,7 @@ public struct ReactiveEqualizerSurface<Controls: View>: View {
         }
         .background {
             EQNativeSignalLeaf(readSignal: readSignal, windowController: windowController,
-                               wantsDecoration: reactionEnabled, wantsMeasuredFeedback: showsMeasuredLevels) { presentation in
+                               wantsDecoration: reactionEnabled, wantsMeasuredFeedback: false) { presentation in
                 EQReactionField(colors: colors, presentation: presentation, compact: false)
             }
             .accessibilityHidden(true)
@@ -257,7 +257,8 @@ private struct EQNativeSignalLeaf<Content: View>: View {
             isAppActive: scenePhase == .active, lowPower: lowPower,
             thermalLimited: thermalState == .serious || thermalState == .critical,
             reduceMotion: reduceMotion, reduceTransparency: reduceTransparency, increasedContrast: contrast == .increased)
-        content(EQReactivePolicy.presentation(signal: readSignal(), conditions: conditions))
+        let presentation = EQReactivePolicy.presentation(conditions: conditions) { readSignal() }
+        content(presentation)
             .onAppear {
                 isVisible = true
                 refreshEnergyState()
@@ -278,26 +279,28 @@ private struct EQReactionField: View {
     let presentation: EQReactivePresentation
     let compact: Bool
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
         GeometryReader { geometry in
             ZStack {
-                if reduceTransparency {
+                if reduceTransparency || contrast == .increased {
                     Color(nsColor: .windowBackgroundColor)
+                } else {
+                    Ellipse()
+                        .fill(LinearGradient(colors: [colors.primary.opacity(scheme == .dark ? 0.22 : 0.12),
+                                                     colors.secondary.opacity(scheme == .dark ? 0.14 : 0.07)],
+                                             startPoint: .topLeading, endPoint: .bottomTrailing))
+                        .frame(width: geometry.size.width * 1.15, height: geometry.size.height * (compact ? 1.8 : 0.85))
+                        .scaleEffect(1 + presentation.decorationEnergy * 0.045)
+                        .offset(x: -geometry.size.width * 0.28, y: -geometry.size.height * 0.14)
+                    Ellipse()
+                        .fill(colors.secondary.opacity((scheme == .dark ? 0.08 : 0.045) + presentation.peakAccent * 0.07))
+                        .frame(width: geometry.size.width * 0.9, height: geometry.size.height * 0.65)
+                        .scaleEffect(1 + presentation.decorationEnergy * 0.025)
+                        .offset(x: geometry.size.width * 0.34, y: geometry.size.height * 0.48)
                 }
-                Ellipse()
-                    .fill(LinearGradient(colors: [colors.primary.opacity(scheme == .dark ? 0.22 : 0.12),
-                                                 colors.secondary.opacity(scheme == .dark ? 0.14 : 0.07)],
-                                         startPoint: .topLeading, endPoint: .bottomTrailing))
-                    .frame(width: geometry.size.width * 1.15, height: geometry.size.height * (compact ? 1.8 : 0.85))
-                    .scaleEffect(1 + presentation.decorationEnergy * 0.045)
-                    .offset(x: -geometry.size.width * 0.28, y: -geometry.size.height * 0.14)
-                Ellipse()
-                    .fill(colors.secondary.opacity((scheme == .dark ? 0.08 : 0.045) + presentation.peakAccent * 0.07))
-                    .frame(width: geometry.size.width * 0.9, height: geometry.size.height * 0.65)
-                    .scaleEffect(1 + presentation.decorationEnergy * 0.025)
-                    .offset(x: geometry.size.width * 0.34, y: geometry.size.height * 0.48)
             }
         }
         .clipped()

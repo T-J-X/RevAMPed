@@ -32,9 +32,17 @@ def compare(reference, actual):
 
 def probe(path, *fields, mode="file"):
     source = {"file": (path,), "pipe": ("pipe:0",), "nonseekableFile": ("-seekable", "0", "-i", path)}
-    raw = run("ffprobe", "-v", "error", *ALLOW, *fields, "-of", "json", *source[mode],
-              data=path.read_bytes() if mode == "pipe" else b"", allow_rejection=True)
-    return json.loads(raw) if raw else None
+    # ffprobe can emit an empty JSON object on a refused input. Only its
+    # metadata path accepts that envelope. Decoder stdout is always PCM.
+    child = proof["completed"]("ffprobe", "-v", "error", *ALLOW, *fields, "-of", "json", *source[mode],
+                               data=path.read_bytes() if mode == "pipe" else b"")
+    if child.returncode:
+        require(child.returncode == 1, "probe-process")
+        require(not child.stdout or json.loads(child.stdout) == {}, "rejected-after-partial-metadata")
+        return None
+    metadata = json.loads(child.stdout)
+    require(isinstance(metadata, dict) and bool(metadata), "missing-metadata")
+    return metadata
 
 
 def timing(path, mode):

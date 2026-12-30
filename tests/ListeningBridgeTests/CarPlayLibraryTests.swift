@@ -372,6 +372,63 @@ private func fixtureSource(allowHistory: Bool = true, count: Int = 200) throws -
         #expect(disabled.recent.isEmpty && disabled.favourites == result.favourites)
     }
 
+    @Test func displaySourceSeparatesOpaqueFieldsWithoutChangingTheVoiceID() {
+        func row(_ key: String, _ path: String, _ version: String?, size: Int64? = 64) -> IntegrationTrack {
+            var track = song(1)
+            track.parts = [.init(id: key, path: path, size: size, mediaVersionID: version)]
+            return .init(displaying: track)
+        }
+        let path = "/private-fixture-only"
+        let original = row("ab", path, nil)
+        #expect(original.id == MusicIntentCatalog.mediaID(song(1).id))
+        #expect(!String(reflecting: original).contains(path))
+        #expect(original == row("ab", path, nil))
+        #expect(original != row("a", "b" + path, nil))
+        #expect(original != row("ab", path, ""))
+        #expect(original != row("ab", path, nil, size: nil))
+        #expect(original != row("ab", path, nil, size: 65))
+        #expect(row("ab", path, "\u{e9}") != row("ab", path, "e\u{301}"))
+    }
+
+    @Test(.timeLimit(.minutes(1))) func staleHighlightsCannotResolveAReplacementBeforeObservation() async throws {
+        let f = CarPlayFixture()
+        let source = try fixtureSource()
+        f.personal = source
+        f.install()
+        let layout = CarPlayNavigation(maximumTabs: 4, maximumItems: 6, maximumSections: 3)
+        let (updates, continuation) = AsyncStream<IntegrationBridge.BrowsePage>.makeStream()
+        let id = f.bridge.observeLibrary { [weak f] in
+            guard let f, let page = layout.displayPage(from: f.bridge), !page.rows.recent.isEmpty else { return }
+            continuation.yield(page)
+        }
+        defer { f.bridge.removeObserver(id); continuation.finish() }
+        var iterator = updates.makeAsyncIterator()
+        let view = try #require(await iterator.next())
+        let favourite = try #require(view.rows.favourites.first)
+        let recent = try #require(view.rows.recent.first)
+        let choices: [CarPlayNavigation.Choice] = [.song(favourite, .favourites), .song(recent, .recent)]
+        let taps = try choices.map { choice in
+            try #require(f.bridge.captureDisplayedSelection(choice, in: view.scope) { view })
+        }
+        var tracks = source.tracks
+        for index in tracks.indices where [favourite.id, recent.id].contains(MusicIntentCatalog.mediaID(tracks[index].id)) {
+            tracks[index].parts = [.init(id: "new-part", path: "/library/parts/new/fixture.wav")]
+        }
+        // Unchanged consent and ranking revisions. The catalogue callback has yet to run.
+        f.personal = .init(identity: source.identity, source: source.source, tracks: tracks,
+                           favourites: source.favourites, history: source.history)
+        for (choice, tap) in zip(choices, taps) {
+            #expect(f.bridge.captureDisplayedSelection(choice, in: view.scope) { view } == nil)
+            await #expect(throws: IntegrationError.self) { try await f.bridge.playSelection(tap) }
+        }
+        #expect(f.calls.isEmpty)
+        f.bridge.listeningInputsChanged()
+        let refreshed = try #require(await iterator.next())
+        try await f.bridge.playTrack(id: favourite.id, from: .favourites, in: refreshed.scope)
+        try await f.bridge.playTrack(id: recent.id, from: .recent, in: refreshed.scope)
+        #expect(f.calls == ["library", "library"])
+    }
+
     @Test func devicePersonalRowsExcludeMissingAndUnregisteredRecordings() async throws {
         let library = DeviceLibraryID(rawValue: UUID())
         func record(_ title: String, availability: LocalMusicAvailability) -> LocalMusicRecord {
@@ -394,6 +451,17 @@ private func fixtureSource(allowHistory: Bool = true, count: Int = 200) throws -
         let result = try await source.highlights()
         #expect(result.favourites.map(\.title) == ["Present"])
         #expect(result.recent == result.favourites)
+        let held = try #require(result.favourites.first)
+        #expect(source.stillOffers(held))
+        let replaced = LocalMusicRecord(id: present.id, artifactID: UUID(), originalSHA256: present.originalSHA256,
+                                        bytes: present.bytes, displayFilename: present.displayFilename,
+                                        metadata: present.metadata, sourceFormat: present.sourceFormat, decoder: present.decoder)
+        let projection = try await DeviceMusicProjection.prepare(library: library, records: [replaced])
+        let fresh = CarPlayListening(identity: source.identity, source: .device(library, projection),
+                                     tracks: projection.tracks, favourites: source.favourites, history: plays)
+        #expect(!fresh.stillOffers(held))
+        let replacement = try #require(try await fresh.highlights().favourites.first)
+        #expect(held.id == replacement.id && held != replacement && fresh.stillOffers(replacement))
     }
 
     @Test(.timeLimit(.minutes(1))) func highlightsRetireOnConsentLossAndRequireTheirOwnCurrentSelection() async throws {

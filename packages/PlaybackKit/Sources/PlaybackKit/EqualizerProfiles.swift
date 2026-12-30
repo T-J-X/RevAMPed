@@ -57,10 +57,23 @@ public struct EqualizerOutputAssignment: Codable, Equatable, Sendable, Identifia
     public var scope: EqualizerOutputScope
     public var presetID: String?
     public var settings: EqualizerSettings
+
+    fileprivate var hasMatchingScope: Bool {
+        let prefix: String
+        switch scope {
+        case .category: prefix = "category:"
+        case .systemIdentifier: prefix = "output:"
+        case .systemDefault: return false
+        }
+        let suffix = id.utf8.dropFirst(prefix.utf8.count)
+        return id.hasPrefix(prefix) && suffix.count == 64 &&
+            suffix.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+    }
 }
 
 /// User-action errors are sanitized and leave the last durable document intact.
 public enum EqualizerProfileError: Error, Equatable, Sendable, LocalizedError {
+    case outputChanged
     case notLoaded, busy, invalidName, duplicateName, missingPreset, factoryPreset, noOutput, limitReached, invalidDocument, unsupportedVersion, readFailed, writeFailed
     public var errorDescription: String? {
         switch self {
@@ -70,6 +83,7 @@ public enum EqualizerProfileError: Error, Equatable, Sendable, LocalizedError {
         case .duplicateName: "A preset already uses that name. Choose another name."
         case .missingPreset: "That preset is no longer available."
         case .factoryPreset: "Factory presets cannot be changed. Save a custom copy instead."
+        case .outputChanged: "The audio output changed. Review the current output before saving."
         case .noOutput: "The system has not identified an output. Use the global default instead."
         case .limitReached: "The local limit of 128 presets or output assignments has been reached."
         case .invalidDocument: "Saved equalizer settings could not be read. The existing file has been preserved."
@@ -97,7 +111,7 @@ private struct EqualizerProfileDocument: Codable, Sendable {
               Set(names).count == names.count,
               Set(presets.map(\.id)).count == presets.count, Set(assignments.map(\.id)).count == assignments.count,
               presets.allSatisfy({ !$0.isFactory && $0.id.hasPrefix("custom.") && !$0.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && $0.name.count <= 80 && !$0.name.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) }),
-              assignments.allSatisfy({ $0.scope != .systemDefault && ($0.id.hasPrefix("output:") || $0.id.hasPrefix("category:")) }) else { throw EqualizerProfileError.invalidDocument }
+              assignments.allSatisfy(\.hasMatchingScope) else { throw EqualizerProfileError.invalidDocument }
         var result = self
         result.defaultSelection.settings = defaultSelection.settings.normalized
         for index in result.presets.indices { result.presets[index].settings = result.presets[index].settings.normalized }
@@ -146,6 +160,10 @@ public final class EqualizerProfiles {
     public private(set) var selectedPresetID: String?
     public private(set) var settings = EqualizerSettings()
     public private(set) var output = EqualizerOutputIdentity.systemDefault
+    /// A returned device can carry different settings even when its UID is unchanged.
+    public private(set) var outputGeneration = UUID()
+    /// A draft gesture may continue across its own edits, never across a new selection.
+    public private(set) var selectionGeneration = UUID()
     public private(set) var effectiveSource = "Global default"
     public private(set) var persistenceError: String?
     public private(set) var isSaving = false
@@ -206,6 +224,7 @@ public final class EqualizerProfiles {
     public func clearSessionOverride() { editRevision &+= 1; sessionOverride = nil; applyEffectiveSelection() }
     public func updateOutput(_ identity: EqualizerOutputIdentity) {
         guard output != identity else { return }
+        outputGeneration = UUID()
         output = identity; applyEffectiveSelection()
     }
     /// Saves a new named preset; edits made during the write remain an unsaved draft.
@@ -215,9 +234,9 @@ public final class EqualizerProfiles {
         let preset = EqualizerPreset(id: "custom.\(UUID().uuidString.lowercased())", name: title, settings: settings, isFactory: false)
         var candidate = document; candidate.presets.append(preset)
         let revision = editRevision
-        let expectedOutput = output.id
+        let route = outputGeneration
         try await persist(candidate)
-        if editRevision == revision, output.id == expectedOutput {
+        if editRevision == revision, outputGeneration == route {
             baseline = .init(presetID: preset.id, settings: preset.settings)
             sessionOverride = baseline; applyEffectiveSelection()
         }
@@ -231,6 +250,8 @@ public final class EqualizerProfiles {
         if candidate.defaultSelection.presetID == id { candidate.defaultSelection.settings = savedSettings }
         for index in candidate.assignments.indices where candidate.assignments[index].presetID == id { candidate.assignments[index].settings = savedSettings }
         try await persist(candidate)
+        if baseline.presetID == id { baseline.settings = savedSettings }
+        if !hasSessionOverride { applyEffectiveSelection() }
     }
     public func renamePreset(id: String, to name: String) async throws {
         let title = try validateName(name, excluding: id)
@@ -254,6 +275,7 @@ public final class EqualizerProfiles {
         for index in candidate.assignments.indices where candidate.assignments[index].presetID == id { candidate.assignments[index].presetID = nil }
         try await persist(candidate)
         if selectedPresetID == id {
+            selectionGeneration = UUID()
             baseline.presetID = nil; sessionOverride?.presetID = nil; selectedPresetID = nil
         }
     }
@@ -264,7 +286,10 @@ public final class EqualizerProfiles {
         if !hasSessionOverride { applyEffectiveSelection() }
     }
     /// Category assignment is an explicit broader choice when a system identifier is available.
-    public func assignCurrentToOutput(useCategory: Bool = false) async throws {
+    public func assignCurrentToOutput(useCategory: Bool = false, expectedOutputGeneration: UUID? = nil) async throws {
+        if let expectedOutputGeneration, expectedOutputGeneration != outputGeneration {
+            throw EqualizerProfileError.outputChanged
+        }
         guard output.scope != .systemDefault else { throw EqualizerProfileError.noOutput }
         let id = useCategory ? output.categoryID ?? output.id : output.id
         let name = useCategory ? output.categoryName ?? output.displayName : output.displayName
@@ -274,9 +299,12 @@ public final class EqualizerProfiles {
         if let index = candidate.assignments.firstIndex(where: { $0.id == id }) { candidate.assignments[index] = assignment }
         else { guard candidate.assignments.count < 128 else { throw EqualizerProfileError.limitReached }; candidate.assignments.append(assignment) }
         let revision = editRevision
-        let expectedOutput = output.id
+        let route = outputGeneration
         try await persist(candidate)
-        if editRevision == revision, output.id == expectedOutput { sessionOverride = nil; applyEffectiveSelection() }
+        if editRevision == revision, outputGeneration == route { sessionOverride = nil }
+        // A category assignment can also apply to the new device. Respect
+        // any preview made while the file was being written.
+        if !hasSessionOverride { applyEffectiveSelection() }
     }
     public func removeOutputAssignment(id: String) async throws {
         var candidate = document; candidate.assignments.removeAll { $0.id == id }
@@ -293,6 +321,7 @@ public final class EqualizerProfiles {
     }
     private func publishDocument() { presets = EqualizerPreset.factory + document.presets; assignments = document.assignments }
     private func applyEffectiveSelection() {
+        selectionGeneration = UUID()
         let selected: EqualizerSelection
         if let sessionOverride { selected = sessionOverride; effectiveSource = "Session override" }
         else if let assignment = assignments.first(where: { $0.id == output.id }) {

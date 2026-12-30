@@ -1,6 +1,6 @@
 # Codec and transition evidence
 
-**Linux cloud, 26–29 December 2026 · C14, C24b, C36, C77, C86, C90–C92**
+**Linux cloud, 26–30 December 2026 · C14, C24b, C36, C77, C86, C90–C93, C98**
 
 The [reference harness](../../scripts/verify-codecs.py) measures locally generated signals with FFmpeg and the app's [shared C renderer](../../packages/PlaybackKit/Sources/AudioDSP/AudioDSP.c). Sequential codec pairs and render checks passed. **Direct seeking and forward-only parity failed** on some reference paths. Native player qualification remains open.
 
@@ -46,6 +46,17 @@ The 67 non-tiny pairs also exercise the prepared balanced Smart and manual overl
 
 Fifty measured impulse responses cover all ten bands at five rates. Each check compares the center-frequency response to the configured ±6 dB gain with −3 dB preamp and to the curve function after ramp settling. The silent channel stays silent. Maximum observed absolute error was below 0.001 dB. These measurements do not establish true-peak protection or physical output fidelity.
 
+### Narrow-band headroom
+
+A 16 kHz boost on a 32,001 Hz stream can fall between every point of a logarithmic sweep. With a +12 dB setting the old estimate let the steady response reach about +11 dB. The control thread now checks each usable center in the full filter chain and refines the highest estimate. A band within one part in 1,048,576 of Nyquist stays dormant and keeps its saved gain. The graph and filter use the same availability check.
+
+Run `CC=gcc bash scripts/verify-native-core.sh` and repeat with `CC=clang` on Linux. Keep both results.
+
+- [Render check](../../tests/NativeCore/EqualizerHeadroom.c) exercises 160 cases with synthetic stereo signals in Float32 and Float64, planar and interleaved. It compares two block schedules over 47,593,440 channel samples each, including 3,187,616 settled samples. Check gain, overload reporting, guards and exact bypass. The prior implementation failed 56 cases.
+- [Response check](../../tests/NativeCore/EqualizerResponse.c) compares 165 profiles at 496,505 frequencies against a separate complex calculation. It also checks 48 boosts offset by the manual preamp. Record the reported reference precision alongside the largest error. On hosts where `long double` has only 53 mantissa bits, the reference has no extra precision.
+
+The 1 dB margin applies to the estimated steady frequency response. Transients, interpolation between samples, an actual route and system-managed rendering need separate measurements.
+
 ## Cases that stayed open
 
 | Check | Observed behavior with these short files |
@@ -83,6 +94,70 @@ python3 -B tests/NativeCodecs/transport_controls.py "$receipt_dir/revamped-codec
 The FFmpeg manuals explain [timestamp seeking](https://ffmpeg.org/ffmpeg.html), [file and pipe capabilities](https://ffmpeg.org/ffmpeg-protocols.html#file), [sample-count trimming](https://ffmpeg.org/ffmpeg-filters.html#atrim) and [libmp3lame options](https://ffmpeg.org/ffmpeg-codecs.html#libmp3lame). The measurements above apply to the recorded build and generated files.
 
 **Playback decision.** Qualify a direct path against sequential output for the actual codec, container and transport. For precise recovery, require a verified origin, end and occurrence, source identity and bounded reads. Discard incomplete or cancelled work. If only a forward stream with unresolved timing is available, leave precise seeking unavailable and retain the selection for explicit retry. Never infer download authority, guess padding or persist provider-managed streams.
+
+## Isolated FFmpeg transport study
+
+Can the original files pass the same strict command if only the decoder build changes? C93 and C98 compare the system tools with two private builds from the same [FFmpeg 7.1.6 archive](https://ffmpeg.org/releases/ffmpeg-7.1.6.tar.xz). The second build applies a [source patch](../../tests/NativeCodecs/ffmpeg-7.1.6-transport.patch) before compilation. Nothing is installed or linked into the app. The cloud gate continues to use the system decoder.
+
+| Decoder | Input seek failures | Pipe failures | Strict exit |
+| --- | ---: | ---: | ---: |
+| System 7.1.5 | 17 pairs, 34 parts | 3 pairs, 6 parts | 1 |
+| Upstream 7.1.6 | 17 pairs, 34 parts | 3 pairs, 6 parts | 1 |
+| Patched 7.1.6 | 0 of 114 parts | 0 of 114 parts | 0 |
+
+Both builds use the same options, system encoder, metadata probe and original files. Each run replays the system results on all 114 parts. Sequential PCM, packet timing, the 11 small-block FLAC encodes, truncation, DSP and EQ checks must agree with the baseline. Each input seek still places `-ss` before `-i`. Stdin receives the same compressed bytes in one direction. No file substitution, remux, output-side retry or per-case change of decoder is allowed.
+
+| Path | Why the baseline differed | What the patch measures |
+| --- | --- | --- |
+| Native FLAC | Timestamp search on short inputs with a partial last block could succeed with zero samples. | Build a generic index of parsed packets. Initial positioning may scan compressed data linearly. |
+| MP3 | A jump lacked reservoir and filter history. On stdin an unknown size became a huge unsigned value, so concatenation handling discarded Xing timing. | Use the indexed rate and frame size to bound history. C93 used four frames on the original pairs. Keep size errors signed and honor available timing. Six untagged controls retained their entire untrimmed decode. |
+| AAC-LC in M4A | Earlier signal checks missed differences from stateful decoding. | Start at the first indexed packet, including negative priming timestamps. This replays the preceding audio and offers no constant-time seek guarantee. |
+| Vorbis in Ogg | Single-page origin and block history affected the first emitted sample. | Account for the first window, keep previous block state within a page and allow half a long block of preroll. |
+| ALAC in CAF | The packet table follows the audio on these finite pipes. | Retain at most 1 MiB of audio plus 64 KiB of table and framing in the input buffer. Require a known extent, complete packet lengths, matching slots, no separate edits and EOF before output. This layout cannot establish low-latency live streaming. |
+
+The [extension checks](../../tests/NativeCodecs/ffmpeg_reference.py) cover all 18 affected pairs at both original lengths and 90,017 frames. All 1,080 additional seeks matched the sequential suffix byte for byte, including the raw tail. All 54 pipes matched. Ninety structurally damaged or unsupported CAF variants exited with no PCM. A separate control moves one byte from the second packet to the first without changing the total. At all three lengths the decoder emits a 4,096-frame prefix before failing with `-xerror`. Reject the entire transfer. The ordinary rejection check also fails if a nonzero exit follows any PCM. A structurally consistent table cannot guarantee valid audio. Transfer performance, long files, arbitrary encoder settings, Plex delivery and Apple decoder behavior need independent measurement.
+
+### Library layouts and timing
+
+The [additional controls](../../tests/NativeCodecs/library_transport.py) use generated non-musical PCM and a synthetic solid-colour cover. Each comparison keeps the same bytes and channel layout. The seek oracle includes every frame from the requested index through the end of the sequential decode. An empty return on success cannot establish a working pipe.
+
+| Case | Required observation |
+| --- | --- |
+| MPEG Layer III | 30 generated mono and stereo inputs across the nine indexed rates from 8 to 48 kHz. Include VBR, reservoir on and off, jumps around the history threshold and the final sample. Verify every packet time, the 1,105-frame initial skip for this encoder and the raw length. |
+| Attached picture | Six MP3, AAC and ALAC examples at 44.1 and 48 kHz, each containing one audio stream and one static PNG. Exclude timed thumbnails, moving video and ambiguous programmes. |
+| M4A layout | Eight AAC and ALAC examples over 64 KiB. With a leading index the pipe must match. For all four trailing indices, these two decoder builds returned success and no PCM on stdin. Record that as unsupported. Reopening the **same original** via a seekable file must match. Never append a failed prefix or change the recording. |
+| Invalid timing | Preserve both 12 kHz fixtures whose declared end trim loses six frames. Require a timing refusal. Keep their 20 raw seeks and two pipes outside the valid-file totals. |
+
+The valid cases require 320 exact input seeks and 40 exact forward-only comparisons. Compare the [policy probe](../../tests/NativeCodecs/TransportPolicyProbe.c) against the actual compiled helpers for 13 stream layouts, five input modes, 20 frame-history cases and ten absolute timestamps. Only normally seekable inputs can take this path. Approximate seeks are excluded. An anchor must never move beyond the requested timestamp.
+
+For MPEG audio, the minimum indexed bitrate for the version, header, possible CRC and largest side information bound the available reservoir payload. Three extra frames cover synthesis, overlap and rounding. This gives 8 to 258 packets of history, up to 6.192 seconds at 24 kHz. C93's four packets failed on nine of 54 additional reservoir-enabled low-rate checks. Eighteen of 20 earlier seeks with attached art also differed. These are finite synthetic tests. Free-format MP3, arbitrary files, network cost and battery performance remain unqualified.
+
+**Raw AAC comparison.** In the default movie timescale fixtures the 44.1 kHz original has 220,637 source frames, 220,632 declared frames and 221,184 raw decoded frames. At 48 kHz those counts are 240,137, 240,144 and 240,640. The receipt preserves the six AAC rows with skip and discard fields. No trim follows from this comparison. The original exact-timescale fixtures retain their strict presentation checks.
+
+**Encoder control.** For 84,137 input samples per channel at 12 kHz and 8 kb/s, the final encoder packet durations were 570 and zero. The FFmpeg muxer wrote a tag representing 576 frames of discard after decoder delay adjustment. The input needed 582. Both files therefore expose 84,143 decoded samples. Keep these failures even when a direct jump matches that raw suffix. The adjacent 84,144-sample fixtures carry usable timing.
+
+An optional independent CLI comparison uses the reviewed Debian amd64 LAME 3.100 executable from package `3.100-6+b3`. Its SHA-256 is `09b4b5c27915c767d9ad6591671e0d54705970ea694cfc4de0cb4df4c2133829`. With the verified executable already available on `PATH`, run `python3 -B tests/NativeCodecs/encoder_timing.py` in the same private environment and retain stdout separately. The tagged ABR 8 and CBR 32 controls recovered the source sample count in both channel configurations and lengths. All four untagged CBR 8 controls retained the full packet output. The reference records executable and version information. The two paths may share a codec library. Matching length alone establishes neither waveform identity nor the timing of untagged audio.
+
+A failed `ffprobe` invocation can emit an empty JSON object. The [transport diagnostics](../../tests/NativeCodecs/transport_controls.py) accept only exit 1 with empty output or an empty object as a metadata refusal. Signals, timeouts, partial metadata and **any** decoded prefix on a rejected PCM path still fail.
+
+### Reproduce the four reports
+
+Run [both stock commands](#reproduce) first, keeping their individual exits. The optional study used x86-64 Linux, Python 3.12, GCC 14, GNU make, patch and Debian amd64 NASM 2.16.03-1. Make the verified assembler available on `PATH`. Set `archive` to a separately reviewed local source archive. The [builder](../../tests/NativeCodecs/ffmpeg_reference.py) pins its inputs before use, limits the build to two jobs, disables network support and removes its temporary build. The decoder has only file and pipe protocols. No binaries or third-party archive are distributed here.
+
+- FFmpeg archive SHA-256 `d1406dea139dba8b99409d78222272fe25fe30cc5dad7e11c70874f45e4ed17f` matched the original tarball entry in Debian's signed trixie-security source index.
+- NASM executable SHA-256 `b0e9b463a6f800117de60c0a55507b7880dfa0d4dbf15f47e1350e23c54c0128` came from the package verified against the signed trixie package index. Keep the upstream licence files and notices with any private build.
+
+```bash
+stock="$receipt_dir/revamped-codecs.json"
+strict="$receipt_dir/revamped-codecs-strict.json"
+args=(--require-all-paths --ffmpeg-source "$archive" --baseline "$stock")
+python3 -B scripts/verify-codecs.py "${args[@]}" --json "$receipt_dir/upstream.json"
+# Record the unmodified exit before running the patched build.
+python3 -B scripts/verify-codecs.py "${args[@]}" --transport-patch --json "$receipt_dir/patched.json"
+python3 -B tests/verify-ffmpeg-study.py "$stock" "$strict" "$receipt_dir/upstream.json" "$receipt_dir/patched.json"
+```
+
+The [four-report check](../../tests/verify-ffmpeg-study.py) binds the study to this source and the baseline digest. The checker pins the previously recorded 54-part extension digest. The patched run rejects explicit seek-refusal diagnostics across both parts and records the fixture and target frame for an extension failure. Both experimental reports carry a separate scope. The ordinary receipt validator rejects them. Keep the unmodified failure evidence alongside the experiment when reviewing an Apple implementation.
 
 ## Reference routes for exact seeking and delivery
 

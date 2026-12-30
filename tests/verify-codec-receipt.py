@@ -42,6 +42,8 @@ def check_cloud_exits(original, rejected):
         (2, no_swift, "BLOCKED"), (2, dict(no_swift, missing=["swiftc", "swiftc"]), "FAILED"),
         (2, dict(no_swift, recovery=original["recovery"]), "FAILED"),
         (2, dict(blocked, parity=original["parity"]), "FAILED"),
+        (0, dict(original, scope="synthetic-ffmpeg-transport-study"), "FAILED"),
+        (0, dict(original, decoderStudy={"variant": "patched"}), "FAILED"),
         (0, no_parity, "FAILED"), (0, dict(original, parity={}), "FAILED"),
         (0, no_recovery, "FAILED"), (0, dict(original, recovery={}), "FAILED"),
         (0, dict(original, recovery=dict(original["recovery"], requires="forward-only")), "FAILED"),
@@ -319,12 +321,59 @@ def check_recovery(original, proof, reject):
             recompute(f"{name} {label}", row)
 
 
+def check_process_edges(proof):
+    """A nonzero exit after PCM is not a rejection before decoding."""
+    for code, stdout, stderr, expected in (
+        (1, b"partial", b"", "rejected-after-partial-output"),
+        (1, b"\0", b"", "rejected-after-partial-output"),
+        (1, b"{\n\n}\n", b"", "rejected-after-partial-output"),
+        (-9, b"", b"", "terminated-by-signal"),
+        (0, b"correct", b"Could not seek to position", "input-seek-refused"),
+    ):
+        with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], code, stdout, stderr)):
+            try:
+                proof["decode"]("synthetic", seek=0.04, allow_rejection=True, require_seek=True)
+            except proof["Failure"] as failure:
+                if str(failure) == expected:
+                    continue
+                raise
+        raise RuntimeError("Accepted partial or recovered decoder output")
+
+
+def check_metadata_edges():
+    controls = runpy.run_path(str(ROOT / "tests/NativeCodecs/transport_controls.py"))
+    for code, stdout, expected in (
+            (1, b"{\n\n}\n", None), (1, b"", None),
+            (1, b'{"packets":[{}]}', "rejected-after-partial-metadata"),
+            (0, b"{}", "missing-metadata"), (2, b"{}", "probe-process"),
+            (-9, b"{}", "terminated-by-signal")):
+        with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], code, stdout, b"")):
+            try:
+                result = controls["probe"](Path("synthetic"), "-show_packets")
+            except controls["proof"]["Failure"] as failure:
+                if str(failure) != expected:
+                    raise
+            else:
+                if expected is not None or result is not None:
+                    raise RuntimeError("Unexpected metadata result")
+    with patch.object(subprocess, "run", side_effect=subprocess.TimeoutExpired("ffprobe", 30)):
+        try:
+            controls["probe"](Path("synthetic"), "-show_packets")
+        except controls["proof"]["Failure"] as failure:
+            if str(failure) == "timeout":
+                return
+            raise
+    raise RuntimeError("A timed-out probe is not a format refusal")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("receipt", type=Path, help="JSON from the unmodified baseline run")
     path = parser.parse_args().receipt
     proof = runpy.run_path(str(ROOT / "scripts/verify-codecs.py"))
     validate = proof["validate_receipt"]
+    check_process_edges(proof)
+    check_metadata_edges()
     original = json.loads(path.read_bytes())
     validate(original)
 
@@ -339,6 +388,8 @@ def main():
             return
         raise RuntimeError(f"Accepted invalid codec evidence ({label})")
 
+    reject("study passed to stock gate", dict(original, scope="synthetic-ffmpeg-transport-study"))
+    reject("study marker on stock receipt", dict(original, decoderStudy={"variant": "patched"}))
     reject("statuses without measurements", {
         "status": "PASS", "directSeek": "PASS", "forwardOnly": "PASS", "summary": {},
     })

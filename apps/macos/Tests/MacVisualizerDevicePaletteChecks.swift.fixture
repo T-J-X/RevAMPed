@@ -15,6 +15,71 @@ private func paletteRecord(_ library: DeviceLibraryID) -> LocalMusicRecord {
 
 @MainActor
 struct MacVisualizerDevicePaletteChecks {
+    @Test func resizeKeepsOnlyTheSameAccessibleCoverAndStillRequestsNewPixels() {
+        let visit = UUID()
+        func request(_ pixels: Int, presentation: UUID? = nil, key: String = "caf\u{E9}",
+                     path: String = "/thumb/caf\u{E9}", allowed: Bool = true, cacheOnly: Bool = false)
+            -> MacTrackArtwork.RequestIdentity {
+            let media = MediaID(account: "fixture", server: "server", library: "music", key: key)
+            return .init(source: .init(libraryPresentationID: presentation ?? visit, canUseLibrary: allowed,
+                deviceLibraryID: nil, resource: .init(id: media, path: path), artifactID: nil, availability: nil,
+                originalSHA256: nil, localArtwork: nil, cacheOnly: cacheOnly, reference: nil, lifetime: nil), pixels: pixels)
+        }
+
+        let small = request(128), large = request(1_024)
+        #expect(small != large)
+        #expect(large.canDisplay(small))
+        #expect(small.canDisplay(large))
+        #expect(!large.source.invalidatesOnLoadFailure)
+        for other in [request(256, presentation: UUID()), request(256, key: "another"),
+                      request(256, key: "cafe\u{301}"), request(256, path: "/thumb/cafe\u{301}"),
+                      request(256, path: ""), request(256, allowed: false), request(256, cacheOnly: true)] {
+            #expect(!other.canDisplay(small))
+        }
+        let locked = request(128, allowed: false)
+        #expect(!locked.canDisplay(locked))
+    }
+
+    @Test func replacementRemovalAndPersonalLifetimeInvalidateResizedCovers() throws {
+        let visit = UUID(), artifact = UUID(), profile = UUID()
+        let library = DeviceLibraryID(rawValue: UUID()), record = paletteRecord(library)
+        let original = try VerifiedOriginalContentID(sha256: record.originalSHA256, bytes: record.bytes)
+        let reference = try ListeningRecordingReference(recordingID: .device(record.id),
+            representation: .deviceOriginal(evidence: .originalContent(original)))
+        func request(_ pixels: Int, replacement: UUID? = nil, availability: LocalMusicAvailability = .ready,
+                     revision: String = "a", personal: Bool = false, lifetime: UUID? = nil)
+            -> MacTrackArtwork.RequestIdentity {
+            .init(source: .init(libraryPresentationID: visit, canUseLibrary: true, deviceLibraryID: library,
+                resource: .init(id: record.id.mediaID, path: nil), artifactID: replacement ?? artifact,
+                availability: availability, originalSHA256: record.originalSHA256,
+                localArtwork: .init(sha256: String(repeating: revision, count: 64), bytes: 8), cacheOnly: true,
+                reference: personal ? reference : nil, lifetime: lifetime), pixels: pixels)
+        }
+
+        let loaded = request(256)
+        #expect(!loaded.source.invalidatesOnLoadFailure)
+        #expect(request(512).canDisplay(loaded))
+        #expect(!request(512, replacement: UUID()).canDisplay(loaded))
+        #expect(!request(512, availability: .removed).canDisplay(loaded))
+        #expect(!request(512, revision: "b").canDisplay(loaded))
+        let saved = request(256, personal: true, lifetime: profile)
+        #expect(!saved.canDisplay(loaded))
+        #expect(request(512, personal: true, lifetime: profile).canDisplay(saved))
+        #expect(!request(512, personal: true, lifetime: UUID()).canDisplay(saved))
+        #expect(!request(512, personal: true).canDisplay(saved))
+
+        // A personal list in the Plex context can contain an imported recording.
+        // Only the asynchronous edition check can validate its current bytes.
+        let crossSource = MacTrackArtwork.ArtworkSource(libraryPresentationID: visit, canUseLibrary: true,
+            deviceLibraryID: nil, resource: .init(id: record.id.mediaID, path: nil), artifactID: nil,
+            availability: nil, originalSHA256: nil, localArtwork: nil, cacheOnly: true,
+            reference: reference, lifetime: profile)
+        let thumbnail = MacTrackArtwork.RequestIdentity(source: crossSource, pixels: 128)
+        let resized = MacTrackArtwork.RequestIdentity(source: crossSource, pixels: 512)
+        #expect(resized.canDisplay(thumbnail))
+        #expect(resized.source.invalidatesOnLoadFailure)
+    }
+
     @Test func actualTypedPlaylistProjectionPreservesOrderAndStableScopedUUIDKeys() throws {
         let library = DeviceLibraryID(rawValue: UUID()), record = paletteRecord(library)
         let a = DevicePlaylist(id: .init(libraryID: library, rawValue: UUID()), title: "Repeated selections",

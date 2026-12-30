@@ -169,13 +169,33 @@ final class MacDeviceCollectionModel {
         await edit(id, intent: .rename(title), expectedSessionID: expectedSessionID)
     }
 
-    func remove(_ occurrenceIDs: Set<UUID>, from id: DevicePlaylistID, expectedSessionID: UUID? = nil) async -> Bool {
-        await edit(id, intent: .remove(occurrenceIDs.sorted { $0.uuidString < $1.uuidString }), expectedSessionID: expectedSessionID)
+    private struct PlaylistChanged: Error {}
+
+    func remove(_ occurrenceIDs: Set<UUID>, from reviewed: DevicePlaylist, expectedSessionID: UUID? = nil) async -> Bool {
+        await editRows(occurrenceIDs, in: reviewed, expectedSessionID: expectedSessionID) { .remove($0) }
     }
 
-    func move(_ occurrenceIDs: Set<UUID>, in id: DevicePlaylistID, after anchor: UUID?, expectedSessionID: UUID? = nil) async -> Bool {
-        await edit(id, intent: .move(occurrenceIDs.sorted { $0.uuidString < $1.uuidString }, after: anchor),
-                   expectedSessionID: expectedSessionID)
+    func move(_ occurrenceIDs: Set<UUID>, in reviewed: DevicePlaylist, after anchor: UUID?, expectedSessionID: UUID? = nil) async -> Bool {
+        await editRows(occurrenceIDs, in: reviewed, expectedSessionID: expectedSessionID) { .move($0, after: anchor) }
+    }
+
+    private func editRows(_ occurrenceIDs: Set<UUID>, in reviewed: DevicePlaylist, expectedSessionID: UUID?,
+                          intent: ([UUID]) -> DevicePlaylistIntent) async -> Bool {
+        guard accepts(expectedSessionID), reviewed.id.libraryID == libraryID, !occurrenceIDs.isEmpty else { return false }
+        guard !isLoading, playlist(reviewed.id) == reviewed else {
+            error = Self.safeMessage(PlaylistChanged())
+            return false
+        }
+        let change = intent(occurrenceIDs.sorted { $0.uuidString < $1.uuidString })
+        return await mutate(expectedSessionID: expectedSessionID, editing: reviewed.id) { store, library in
+            // A second window can change the order without retiring any of the
+            // selected occurrences or the anchor. Compare and edit in one store turn.
+            guard try store.devicePlaylists(in: library).first(where: { $0.id == reviewed.id }) == reviewed else {
+                throw PlaylistChanged()
+            }
+            let result = try store.editDevicePlaylist(reviewed.id, in: library, intent: change)
+            return MutationOutcome(playlist: result, id: reviewed.id)
+        } != nil
     }
 
     func delete(_ id: DevicePlaylistID, expectedSessionID: UUID? = nil) async -> Bool {
@@ -316,6 +336,7 @@ final class MacDeviceCollectionModel {
     }
 
     private static func safeMessage(_ error: any Error) -> String {
+        if error is PlaylistChanged { return "The playlist changed. Reload it and review the selected songs and their order before trying again." }
         if let error = error as? DevicePlaylistError { return error.localizedDescription }
         if error is CancellationError { return "The playlist task was cancelled. Saved music remains available." }
         return "The playlist task could not finish. Saved playlists and originals have been preserved."

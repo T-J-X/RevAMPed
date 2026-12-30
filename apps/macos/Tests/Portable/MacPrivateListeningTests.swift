@@ -383,7 +383,7 @@ struct MacPrivateListeningTests {
             #expect(unrelated.id != playlist.id)
             #expect(action.accepts(scope: scope, ready: [], originals: [:], currentPlaylist: nil,
                                    projection: projection, deviceCollection: collection))
-            try #require(await collection.remove([ids[1]], from: playlist.id))
+            try #require(await collection.remove([ids[1]], from: playlist))
             #expect(collection.librarySessionID == session && projection.canPlay(track, in: library))
             #expect(!action.accepts(scope: scope, ready: [], originals: [:], currentPlaylist: nil,
                                     projection: projection, deviceCollection: collection))
@@ -393,6 +393,68 @@ struct MacPrivateListeningTests {
             let remaining = try #require(MacDevicePlaylistAdmission(current, session: session, selecting: [ids[0]]))
             #expect(remaining.selection(presentation: scope.presentation).accepts(scope: scope, ready: [],
                      originals: [:], projection: projection, deviceCollection: collection))
+        }
+    }
+
+    @Test func deviceRemovalRechecksPlaylistOrderAtCommitWithoutBlockingUnrelatedChanges() async throws {
+        try await withSavedSong { store, source, _, _ in
+            let library = try await store.deviceLibrary()
+            _ = try await store.importLocalMusic([source], into: library, batchID: UUID(), policy: .init(minimumFreeBytes: 0))
+            let record = try #require(await store.localMusic(in: library).first)
+            let copies = [record.id, record.id]
+            for samePlaylist in [true, false] {
+                let reviewed = try await store.createDevicePlaylist(title: "Reviewed", recordings: copies, in: library)
+                let other = try await store.createDevicePlaylist(title: "Other", recordings: copies, in: library)
+                let target = samePlaylist ? reviewed : other
+                let model = MacDeviceCollectionModel(store: store, beforeCommit: {
+                    // The IDs survive this edit, but the second copy now comes first.
+                    _ = try? await store.editDevicePlaylist(target.id, in: library,
+                                                           intent: .move([target.entries[1].id], after: nil))
+                })
+                await model.activate(library: library, records: [record])
+                let prior = model.journal.count
+                let removed = await model.remove([reviewed.entries[1].id], from: reviewed,
+                                                 expectedSessionID: model.librarySessionID)
+                #expect(removed == !samePlaylist)
+                let changed = try await store.devicePlaylist(target.id, in: library)
+                #expect(changed?.playlist.entries == Array(target.entries.reversed()))
+                let current = try await store.devicePlaylist(reviewed.id, in: library)
+                #expect(current?.playlist.entries == (samePlaylist ? Array(reviewed.entries.reversed()) : [reviewed.entries[0]]))
+                let journal = try await store.devicePlaylistJournal(in: library)
+                #expect(journal.count == prior + (samePlaylist ? 1 : 2))
+                #expect((model.error != nil) == samePlaylist)
+            }
+        }
+    }
+
+    @Test(arguments: [true, false])
+    func deviceMoveRechecksTheAnchorOrderAtCommit(samePlaylist: Bool) async throws {
+        try await withSavedSong { store, source, _, _ in
+            let library = try await store.deviceLibrary()
+            _ = try await store.importLocalMusic([source], into: library, batchID: UUID(), policy: .init(minimumFreeBytes: 0))
+            let record = try #require(await store.localMusic(in: library).first)
+            let copies = Array(repeating: record.id, count: 3)
+            let reviewed = try await store.createDevicePlaylist(title: "Reviewed", recordings: copies, in: library)
+            let other = try await store.createDevicePlaylist(title: "Other", recordings: copies, in: library)
+            let target = samePlaylist ? reviewed : other
+            let ids = reviewed.entries.map(\.id), order = target.entries.map(\.id)
+            let model = MacDeviceCollectionModel(store: store, beforeCommit: {
+                // Swap the last two copies. Every ID survives, but the reviewed end anchor is now in the middle.
+                _ = try? await store.editDevicePlaylist(target.id, in: library, intent: .move([order[2]], after: order[0]))
+            })
+            await model.activate(library: library, records: [record])
+            let prior = model.journal
+            let moved = await model.move([ids[0]], in: reviewed, after: ids[2], expectedSessionID: model.librarySessionID)
+            #expect(moved == !samePlaylist)
+            #expect((model.error != nil) == samePlaylist)
+            let changed = try await store.devicePlaylist(target.id, in: library)
+            #expect(changed?.playlist.entries.map(\.id) == [order[0], order[2], order[1]])
+            let current = try await store.devicePlaylist(reviewed.id, in: library)
+            let expected = samePlaylist ? [ids[0], ids[2], ids[1]] : [ids[1], ids[2], ids[0]]
+            #expect(current?.playlist.entries.map(\.id) == expected)
+            let journal = try await store.devicePlaylistJournal(in: library)
+            #expect(Array(journal.prefix(prior.count)) == prior)
+            #expect(journal.dropFirst(prior.count).map(\.playlistID) == (samePlaylist ? [target.id] : [target.id, reviewed.id]))
         }
     }
 

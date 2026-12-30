@@ -90,6 +90,109 @@ struct PersonalDiscoveryTests {
         #expect(PersonalDiscovery.recommendations(tracks: [seed, forged], seeds: [seed.id]).isEmpty)
     }
 
+    @Test func songMixRechecksEveryPartOfTheSelectedRecording() throws {
+        var seed = track("seed", artist: "North")
+        seed.parts = [.init(id: "main", path: "/study/main"),
+                      .init(id: "other", path: "/study/Caf\u{e9}")]
+        let related = track("related", artist: "North")
+        let catalog = try #require(PersonalDiscovery.prepare([seed, related]))
+        let measured = try #require(seed.retainedEdition(bytes: 512))
+        func mix(_ selection: Track) -> [DiscoveryPick] {
+            PersonalDiscovery.songMix(around: selection, in: catalog, retainedAnchor: measured,
+                                      offlineReady: [seed.id], day: date)
+        }
+        #expect(mix(seed).map(\.id) == [related.id])
+        #expect(mix(measured).first?.anchor == measured)
+        for original in [seed, measured] {
+            var changed = original
+            changed.parts[1] = .init(id: "other", path: "/study/Cafe\u{301}")
+            #expect(original == changed)
+            #expect(PersonalDiscovery.prepare([original, changed]) == nil)
+            #expect(mix(changed).isEmpty)
+        }
+    }
+
+    @Test func partlessSelectionCannotBorrowAnotherRecordingKey() {
+        let seed = track("Caf\u{e9}", artist: "North")
+        let other = track("Cafe\u{301}", artist: "North")
+        #expect(seed == other)
+        #expect(PersonalDiscovery.prepare([seed, other]) == nil)
+        #expect(PersonalDiscovery.songMix(around: other, tracks: [seed, track("related", artist: "North")],
+                                          day: date).isEmpty)
+    }
+
+    @Test func visuallyIdenticalScopesCannotSupplyCatalogueRowsOrRelationships() {
+        let owner = "Café", other = "Cafe\u{301}"
+        let scope = id("a", person: owner, server: owner, library: owner)
+        let seed = Track(id: scope, title: "One", artist: "North", album: "Unknown")
+        for foreign in [id("b", person: other, server: owner, library: owner),
+                        id("b", person: owner, server: other, library: owner),
+                        id("b", person: owner, server: owner, library: other)] {
+            let row = Track(id: foreign, title: "Two", artist: "North", album: "Unknown")
+            #expect(PersonalDiscovery.prepare([seed, row]) == nil)
+            var linked = seed
+            linked.artistID = foreign
+            #expect(!PersonalDiscovery.acceptsHistorySignal(for: linked, fact: .init(qualifyingPlays: 1),
+                                                           favourite: false, day: date))
+        }
+    }
+
+    // A single signal takes the dense set path with 2 rows and binary search with 32.
+    @Test(arguments: [0, 30])
+    func evidenceUsesTheExactStoredRecordingKey(_ extraRows: Int) throws {
+        let seed = track("seed", artist: "North")
+        let related = track("Café", artist: "North")
+        let other = id("Cafe\u{301}")
+        let rows = [seed, related] + (0..<extraRows).map { track("other-\($0)") }
+        let catalog = try #require(PersonalDiscovery.prepare(rows))
+        #expect(catalog.track(for: other) == nil)
+        #expect(PersonalDiscovery.recommendations(in: catalog, favourites: [other], day: date).isEmpty)
+        #expect(PersonalDiscovery.recommendations(in: catalog, seeds: [other], day: date).isEmpty)
+        #expect(PersonalDiscovery.recommendations(in: catalog, history: [other: .init(qualifyingPlays: 2)],
+                                                  day: date).isEmpty)
+        #expect(PersonalDiscovery.songMix(around: seed, in: catalog, offlineReady: [other],
+                                          offlineOnly: true, day: date).isEmpty)
+        let saved = PersonalDiscovery.songMix(around: seed, in: catalog, excluding: [other],
+                                               offlineReady: [related.id], offlineOnly: true, day: date)
+        #expect(saved.map(\.id) == [related.id])
+        let rated = PersonalDiscovery.recommendations(tracks: [track("Café", rating: 9)],
+                                                       favourites: [other], day: date)
+        #expect(rated.first?.reason == .highlyRated)
+    }
+
+    @Test func songMixCannotBorrowLengthEvidenceFromAnotherKey() throws {
+        var seed = track("Café", artist: "North", rating: 1)
+        seed.parts = [.init(id: "part", path: "/study/main")]
+        let related = track("related", artist: "North")
+        let other = id("Cafe\u{301}")
+        let catalog = try #require(PersonalDiscovery.prepare([seed, related]))
+        let measured = try #require(seed.retainedEdition(bytes: 512))
+        #expect(PersonalDiscovery.songMix(around: measured, in: catalog, retainedAnchor: measured,
+                                          offlineReady: [other], day: date).isEmpty)
+        let picks = PersonalDiscovery.songMix(around: measured, in: catalog, retainedAnchor: measured,
+                                               favourites: [other], offlineReady: [seed.id], day: date)
+        #expect(picks.map(\.id) == [related.id])
+        #expect(picks.first?.anchor == measured)
+    }
+
+    @Test func artistAndAlbumExplanationsRequireExactRelationshipKeys() {
+        var seed = track("seed", artist: "North", album: "One")
+        seed.artistID = id("Café")
+        seed.albumID = id("Café")
+        var other = track("other", artist: "North", album: "One")
+        other.artistID = id("Cafe\u{301}")
+        other.albumID = id("Cafe\u{301}")
+        #expect(PersonalDiscovery.songMix(around: seed, tracks: [seed, other], day: date).isEmpty)
+        var changed = seed
+        changed.artistID = other.artistID
+        #expect(!seed.matchesDiscoverySeed(changed, retained: nil))
+        changed = seed
+        changed.albumID = other.albumID
+        #expect(!seed.matchesDiscoverySeed(changed, retained: nil))
+        other.albumID = seed.albumID
+        #expect(PersonalDiscovery.songMix(around: seed, tracks: [seed, other], day: date).first?.reason == .album)
+    }
+
     @Test func stableWithinUTCDayIndependentOfInputPermutation() {
         let tracks = (0..<90).map { track("t\($0)", artist: "r\($0)", genre: "Jazz") }
         let id = tracks[0].id

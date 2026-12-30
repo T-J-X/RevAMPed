@@ -500,6 +500,140 @@ private enum UnsafeMediaURL: CaseIterable, Sendable {
 }
 
 extension AuthorizedMediaLoaderTests {
+    @Test(arguments: [false, true])
+    func aLargeTailCanArriveBeforeTheHeader(declared: Bool) async throws {
+        let total: Int64 = 4_294_967_312
+        let start = total - 8
+        let authorization = AuthorizedRequest(url: URL(string: "https://range-fixture.invalid/original.m4a")!,
+            headers: [:], expectedOriginalBytes: declared ? total : nil, isCurrent: { true }, reject: { true })
+        let replies = ScriptedRangeReplies([
+            rangeReply(offset: start, total: total, tag: "\"tail\"", bytes: [1, 2, 3]),
+            rangeReply(offset: start + 3, total: total, tag: "\"tail\"", bytes: [4, 5, 6, 7, 8]),
+            rangeReply(offset: 0, total: total, tag: "\"tail\"", bytes: [9, 10])
+        ])
+        let loader = try AuthorizedMediaLoader(authorization: authorization, transport: { request, limit in
+            try await replies.send(request, limit: limit)
+        })
+        defer { loader.cancel() }
+        let sink = RangeSink()
+        #expect(loader.rangeConsistency == .notStarted)
+        try await loader.readWindow(requestedOffset: start, currentOffset: 0, requestedLength: .max,
+                                    allToEnd: true, deliver: sink.append)
+        try await loader.readWindow(requestedOffset: 0, currentOffset: 0, requestedLength: 2,
+                                    allToEnd: false, deliver: sink.append)
+        #expect(sink.bytes == Data([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]))
+        let firstCount: Int64 = declared ? 8 : 256 * 1024
+        let sent = await replies.requests
+        #expect(await replies.limits == [firstCount, 5, 2])
+        #expect(sent.map { $0.value(forHTTPHeaderField: "Range") } == [
+            "bytes=\(start)-\(start + firstCount - 1)", "bytes=\(start + 3)-\(total - 1)", "bytes=0-1"
+        ])
+        #expect(sent.map { $0.value(forHTTPHeaderField: "If-Range") } == [nil, "\"tail\"", "\"tail\""])
+        #expect(loader.rangeConsistency == .strongValidator && !loader.hasActiveByteOperations)
+    }
+
+    @Test func resumingAFiniteWindowKeepsItsOriginalEndAcrossChunks() async throws {
+        let chunk = 256 * 1024
+        let replies = ScriptedRangeReplies([
+            rangeReply(offset: 17, total: 500_000, tag: "\"A\"", bytes: Array(repeating: 1, count: chunk)),
+            rangeReply(offset: 17 + Int64(chunk), total: 500_000, tag: "\"A\"", bytes: [2, 3, 4])
+        ])
+        let loader = try fixtureLoader { request, limit in try await replies.send(request, limit: limit) }
+        defer { loader.cancel() }
+        let sink = RangeSink()
+        try await loader.readWindow(requestedOffset: 10, currentOffset: 17, requestedLength: Int64(chunk + 10),
+                                    allToEnd: false, deliver: sink.append)
+        #expect(await replies.limits == [Int64(chunk), 3])
+        #expect(sink.deliveries.map(\.range.start) == [17, 17 + Int64(chunk)])
+        #expect(sink.bytes == Data(repeating: 1, count: chunk) + Data([2, 3, 4]))
+    }
+
+    @Test func completedAndImpossibleWindowsDoNotDispatchAnUnsatisfiableRange() async throws {
+        let replies = ScriptedRangeReplies([rangeReply(offset: 7, total: 8, tag: "\"A\"", bytes: [8])])
+        let authorization = AuthorizedRequest(url: URL(string: "https://range-fixture.invalid/original")!,
+            headers: [:], expectedOriginalBytes: 8, isCurrent: { true }, reject: { true })
+        let loader = try AuthorizedMediaLoader(authorization: authorization, transport: { request, limit in
+            try await replies.send(request, limit: limit)
+        })
+        defer { loader.cancel() }
+        let sink = RangeSink()
+        try await loader.readWindow(requestedOffset: 8, currentOffset: 8, requestedLength: .max,
+                                    allToEnd: true, deliver: sink.append)
+        try await loader.readWindow(requestedOffset: 2, currentOffset: 6, requestedLength: 4,
+                                    allToEnd: false, deliver: sink.append)
+        for current: Int64 in [-1, 1, 7, 9] {
+            await #expect(throws: MusicError.invalidResponse) {
+                try await loader.readWindow(requestedOffset: 2, currentOffset: current, requestedLength: 4,
+                                            allToEnd: false, deliver: sink.append)
+            }
+        }
+        #expect(await attempt(loader, sink: sink, offset: 9) == .failure(.invalidResponse))
+        #expect(await attempt(loader, sink: sink, offset: .max, count: 1) == .failure(.invalidResponse))
+        #expect(await replies.requests.isEmpty)
+        #expect(sink.deliveries.isEmpty && loader.rangeConsistency == .notStarted)
+        try await loader.readRange(offset: 7, count: 4, deliver: sink.append)
+        #expect(await attempt(loader, sink: sink, offset: 8) == .failure(.invalidResponse))
+        #expect(await replies.limits == [1])
+        #expect(await replies.requests.first?.value(forHTTPHeaderField: "Range") == "bytes=7-7")
+        #expect(sink.bytes == Data([8]))
+    }
+
+    @Test func unboundedCursorCannotProveAnUnknownEndOfFile() async throws {
+        let replies = ScriptedRangeReplies([])
+        let authorization = AuthorizedRequest(url: URL(string: "https://range-fixture.invalid/original")!,
+            headers: [:], isCurrent: { true }, reject: { true })
+        let loader = try AuthorizedMediaLoader(authorization: authorization, transport: { request, limit in
+            try await replies.send(request, limit: limit)
+        })
+        defer { loader.cancel() }
+        let sink = RangeSink()
+        await #expect(throws: MusicError.invalidResponse) {
+            try await loader.readWindow(requestedOffset: 4, currentOffset: .max, requestedLength: .max,
+                                        allToEnd: true, deliver: sink.append)
+        }
+        #expect(await replies.requests.isEmpty)
+        #expect(sink.deliveries.isEmpty && !loader.hasActiveByteOperations)
+        #expect(loader.rangeConsistency == .notStarted)
+    }
+
+    @Test func anEmptyContinuationCannotFinishTheWindowOrDisplaceThePin() async throws {
+        let replies = ScriptedRangeReplies([
+            rangeReply(offset: 4, total: 8, tag: "\"A\"", bytes: [5, 6]),
+            .init(statusCode: 206, contentRange: "bytes 6-7/8", entityTag: "\"A\"", mimeType: nil, data: Data()),
+            rangeReply(offset: 6, total: 8, tag: "\"A\"", bytes: [7, 8])
+        ])
+        let loader = try fixtureLoader { request, limit in try await replies.send(request, limit: limit) }
+        defer { loader.cancel() }
+        let sink = RangeSink()
+        await #expect(throws: MusicError.invalidResponse) {
+            try await loader.readWindow(requestedOffset: 4, currentOffset: 4, requestedLength: 4,
+                                        allToEnd: false, deliver: sink.append)
+        }
+        #expect(sink.bytes == Data([5, 6]) && !loader.hasActiveByteOperations)
+        #expect(await replies.requests.count == 2)
+        try await loader.readWindow(requestedOffset: 4, currentOffset: 6, requestedLength: 4,
+                                    allToEnd: false, deliver: sink.append)
+        #expect(await replies.limits == [4, 2, 2])
+        #expect(await replies.requests.last?.value(forHTTPHeaderField: "If-Range") == "\"A\"")
+        #expect(sink.bytes == Data([5, 6, 7, 8]))
+    }
+
+    @Test func cancelledWindowStopsBeforeTheNextPartialRead() async throws {
+        let replies = ScriptedRangeReplies([rangeReply(offset: 4, total: 8, tag: "\"A\"", bytes: [5])])
+        let loader = try fixtureLoader { request, limit in try await replies.send(request, limit: limit) }
+        defer { loader.cancel() }
+        let sink = RangeSink()
+        await #expect(throws: CancellationError.self) {
+            try await loader.readWindow(requestedOffset: 4, currentOffset: 4, requestedLength: .max,
+                                        allToEnd: true, requestIsCancelled: { sink.requestIsCancelled }) { reply in
+                sink.append(reply)
+                sink.requestIsCancelled = true
+            }
+        }
+        #expect(await replies.requests.count == 1)
+        #expect(sink.bytes == Data([5]) && !loader.hasActiveByteOperations)
+    }
+
     @Test func allDataToEndNeverAddsASentinelLength() throws {
         let unknown = try MediaRequestWindow.upperBound(offset: 5, requestedLength: .max, allToEnd: true, knownLength: nil)
         #expect(unknown == Int64.max)
@@ -512,6 +646,9 @@ extension AuthorizedMediaLoaderTests {
         }
         #expect(throws: MusicError.invalidResponse) {
             _ = try MediaRequestWindow.upperBound(offset: 65, requestedLength: 5, allToEnd: true, knownLength: 64)
+        }
+        #expect(throws: MusicError.invalidResponse) {
+            _ = try MediaRequestWindow.upperBound(offset: .max, requestedLength: .max, allToEnd: true, knownLength: nil)
         }
     }
 

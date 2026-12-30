@@ -1,0 +1,275 @@
+RevAMPed offline decoder experiment, 2026-12-29. Applies only to FFmpeg 7.1.6.
+SPDX-License-Identifier: LGPL-2.1-or-later
+See COPYING.LGPLv2.1 and the original author notices in the upstream source.
+No executable or decoder library is included in RevAMPed.
+
+CAF portions copyright (c) 2007 Justin Ruggles, 2009 Peter Ross.
+FLAC and MP3 portions copyright (c) 2001, 2003 Fabrice Bellard.
+Original Ogg Vorbis notice follows.
+/*
+ * Copyright (C) 2005  Michael Ahlberg, Måns Rullgård
+ *
+ * Permission is hereby granted, free of charge, to any person
+ * obtaining a copy of this software and associated documentation
+ * files (the "Software"), to deal in the Software without
+ * restriction, including without limitation the rights to use, copy,
+ * modify, merge, publish, distribute, sublicense, and/or sell copies
+ * of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ *  The above copyright notice and this permission notice shall be
+ *  included in all copies or substantial portions of the Software.
+ *
+ *  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+ *  EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+ *  MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+ *  NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT
+ *  HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
+ *  WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ *  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+ *  DEALINGS IN THE SOFTWARE.
+ */
+
+--- a/fftools/ffmpeg_demux.c
++++ b/fftools/ffmpeg_demux.c
+@@ -1683,4 +1683,61 @@
+ }
+
++/* Attached cover art has no playback clock of its own. This experiment
++ * stays out of multi-programme, subtitle and moving-picture seeks. */
++static AVStream *single_audio_program(const AVFormatContext *ic)
++{
++    AVStream *audio = NULL;
++    if (!ic->pb || !(ic->pb->seekable & AVIO_SEEKABLE_NORMAL) ||
++        (ic->flags & AVFMT_FLAG_FAST_SEEK) || ic->nb_programs > 1)
++        return NULL;
++    for (unsigned i = 0; i < ic->nb_streams; i++) {
++        AVStream *st = ic->streams[i];
++        if (st->codecpar->codec_type == AVMEDIA_TYPE_VIDEO &&
++            (st->disposition & AV_DISPOSITION_ATTACHED_PIC) &&
++            !(st->disposition & AV_DISPOSITION_TIMED_THUMBNAILS) &&
++            st->attached_pic.data && st->attached_pic.size > 0)
++            continue;
++        if (audio || st->codecpar->codec_type != AVMEDIA_TYPE_AUDIO)
++            return NULL;
++        audio = st;
++    }
++    return audio;
++}
++
++/* Use the smallest legal indexed bitrate for each MPEG version, even for
++ * VBR. Reserve the header, CRC and largest stereo side information. Back up
++ * enough whole frames to refill a full bit reservoir, then three more for
++ * the overlap, synthesis history and rounding at the requested boundary. */
++static int64_t layer3_history(const AVCodecParameters *par)
++{
++    int capacity, reservoir;
++
++    switch (par->sample_rate) {
++    case 32000: case 44100: case 48000:
++        if (par->frame_size != 1152)
++            return 0;
++        capacity  = 144 * 32000 / par->sample_rate - 4 - 2 - 32;
++        reservoir = 511;
++        break;
++    case 8000: case 11025: case 12000:
++    case 16000: case 22050: case 24000:
++        if (par->frame_size != 576)
++            return 0;
++        capacity  = 72 * 8000 / par->sample_rate - 4 - 2 - 17;
++        reservoir = 255;
++        break;
++    default:
++        return 0;
++    }
++    return (int64_t)par->frame_size * (3 + (reservoir + capacity - 1) / capacity);
++}
++
++/* Preroll must never advance an absolute target, even with negative
++ * stream timestamps. A rescale overflow has the AV_NOPTS_VALUE sentinel. */
++static int64_t earlier_anchor(int64_t target, int64_t candidate)
++{
++    return candidate != AV_NOPTS_VALUE && candidate < target ? candidate : target;
++}
++
+ int ifile_open(const OptionsContext *o, const char *filename, Scheduler *sch)
+ {
+@@ -1908,4 +1965,30 @@
+         int64_t seek_timestamp = timestamp;
+
++        /* Seek compressed packets far enough back for the decoder while
++         * retaining the requested presentation time for accurate trimming. */
++        AVStream *st = single_audio_program(ic);
++        if (o->accurate_seek && !o->seek_timestamp && !copy_ts &&
++            start_time >= 0 && st) {
++            const AVCodecParameters *par = st->codecpar;
++            int64_t samples = 0;
++
++            if (par->codec_id == AV_CODEC_ID_VORBIS)
++                samples = par->seek_preroll;
++            else if (par->codec_id == AV_CODEC_ID_MP3)
++                samples = layer3_history(par);
++            if (samples > 0 && par->sample_rate > 0) {
++                int64_t roll = av_rescale(samples, AV_TIME_BASE, par->sample_rate);
++                seek_timestamp = earlier_anchor(timestamp, FFMAX(0, av_sat_sub64(timestamp, roll)));
++            } else if (par->codec_id == AV_CODEC_ID_AAC) {
++                /* AAC noise substitution is stateful. For these finite
++                 * inputs retain the full history, including negative PTS. */
++                const AVIndexEntry *e = avformat_index_get_entry(st, 0);
++                if (e && e->timestamp != AV_NOPTS_VALUE &&
++                    st->time_base.num > 0 && st->time_base.den > 0)
++                    seek_timestamp = earlier_anchor(timestamp,
++                        av_rescale_q(e->timestamp, st->time_base, AV_TIME_BASE_Q));
++            }
++        }
++
+         if (!(ic->iformat->flags & AVFMT_SEEK_TO_PTS)) {
+             int dts_heuristic = 0;
+--- a/libavformat/cafdec.c
++++ b/libavformat/cafdec.c
+@@ -29,4 +29,5 @@
+
+ #include "avformat.h"
++#include "avio_internal.h"
+ #include "demux.h"
+ #include "internal.h"
+@@ -283,4 +284,72 @@
+ }
+
++/* A small variable-size ALAC stream can put its index just after the
++ * audio. Retain that bounded window in AVIO, without seeking the source.
++ * Refuse unknown extents, other layouts and incomplete packet tables. */
++static int read_trailing_pakt(AVFormatContext *s)
++{
++    const int64_t max_table = 64 * 1024;
++    AVIOContext *pb = s->pb;
++    CafContext *caf = s->priv_data;
++    int64_t size, table_start;
++    uint64_t packets, valid;
++    uint32_t priming, remainder;
++    int ret;
++
++    if (caf->frames_per_packet <= 0 || caf->data_size <= 0 || caf->data_size > 1024 * 1024)
++        return AVERROR_INVALIDDATA;
++    ret = ffio_ensure_seekback(pb, caf->data_size + 12 + max_table + 1);
++    if (ret < 0)
++        return ret;
++    if (avio_skip(pb, caf->data_size) < 0 ||
++        avio_rb32(pb) != MKBETAG('p', 'a', 'k', 't'))
++        return AVERROR_INVALIDDATA;
++    size = avio_rb64(pb);
++    if (size < 24 || size > max_table)
++        return AVERROR_INVALIDDATA;
++    /* This layout describes complete fixed-duration packet slots. It
++     * carries no separate priming or remainder edit. Never infer the
++     * number of actual decoded samples in the last slot from its size. */
++    table_start = avio_tell(pb);
++    packets     = avio_rb64(pb);
++    valid       = avio_rb64(pb);
++    priming     = avio_rb32(pb);
++    remainder   = avio_rb32(pb);
++    if (!packets || packets > (uint64_t)size - 24 || priming || remainder ||
++        valid != packets * caf->frames_per_packet)
++        return AVERROR_INVALIDDATA;
++
++    /* Validate the boundaries before the shared parser reads any entry.
++     * Its four-byte length reader cannot report an unterminated length. */
++    for (uint64_t i = 0; i < packets; i++) {
++        unsigned length = 0;
++        for (int j = 0; ; j++) {
++            int byte;
++            if (j == 4 || avio_tell(pb) - table_start >= size)
++                return AVERROR_INVALIDDATA;
++            byte = avio_r8(pb);
++            length = (length << 7) | (byte & 0x7f);
++            if (!(byte & 0x80))
++                break;
++        }
++        if (!length)
++            return AVERROR_INVALIDDATA;
++    }
++    if (pb->error || avio_feof(pb) || avio_tell(pb) - table_start != size)
++        return AVERROR_INVALIDDATA;
++    /* This finite layout ends at the table. Do not discard trailing data. */
++    avio_r8(pb);
++    if (pb->error || !avio_feof(pb) || avio_seek(pb, table_start, SEEK_SET) < 0)
++        return AVERROR_INVALIDDATA;
++
++    ret = read_pakt_chunk(s, size);
++    if (ret < 0)
++        return ret;
++    if (pb->error || avio_feof(pb) || caf->num_bytes != caf->data_size ||
++        avio_seek(pb, caf->data_start, SEEK_SET) < 0)
++        return AVERROR_INVALIDDATA;
++    return 0;
++}
++
+ /** Read information chunk */
+ static void read_info_chunk(AVFormatContext *s, int64_t size)
+@@ -354,4 +423,11 @@
+             if (caf->data_size > 0 && (pb->seekable & AVIO_SEEKABLE_NORMAL))
+                 avio_skip(pb, caf->data_size);
++            else if (!(pb->seekable & AVIO_SEEKABLE_NORMAL) &&
++                     st->codecpar->codec_id == AV_CODEC_ID_ALAC &&
++                     !caf->bytes_per_packet && !ffstream(st)->nb_index_entries) {
++                ret = read_trailing_pakt(s);
++                if (ret < 0)
++                    return ret;
++            }
+             found_data = 1;
+             break;
+--- a/libavformat/flacdec.c
++++ b/libavformat/flacdec.c
+@@ -378,5 +378,7 @@
+     .p.name         = "flac",
+     .p.long_name    = NULL_IF_CONFIG_SMALL("raw FLAC"),
+-    .p.flags        = AVFMT_GENERIC_INDEX,
++    /* Index complete parsed packets. A partial final block is not
++     * a reliable timestamp anchor for binary search on short inputs. */
++    .p.flags        = AVFMT_GENERIC_INDEX | AVFMT_NOBINSEARCH,
+     .p.extensions   = "flac",
+     .p.priv_class   = &ff_raw_demuxer_class,
+--- a/libavformat/mp3dec.c
++++ b/libavformat/mp3dec.c
+@@ -173,7 +173,8 @@
+     MP3DecContext *mp3 = s->priv_data;
+     static const int64_t xing_offtbl[2][2] = {{32, 17}, {17,9}};
+-    uint64_t fsize = avio_size(s->pb);
++    /* A size error on a pipe is not evidence of concatenation. */
++    int64_t fsize = avio_size(s->pb);
+     int64_t pos = avio_tell(s->pb);
+-    fsize = fsize >= pos ? fsize - pos : 0;
++    fsize = pos >= 0 && fsize >= pos ? fsize - pos : 0;
+
+     /* Check for Xing / Info tag */
+--- a/libavformat/oggparsevorbis.c
++++ b/libavformat/oggparsevorbis.c
+@@ -371,4 +371,6 @@
+         st->codecpar->codec_type = AVMEDIA_TYPE_AUDIO;
+         st->codecpar->codec_id   = AV_CODEC_ID_VORBIS;
++        /* The overlap needs the preceding packet, up to half a long window. */
++        st->codecpar->seek_preroll = 1 << (bs1 - 1);
+
+         if (srate > 0) {
+@@ -430,5 +432,8 @@
+      * the total duration to the page granule to find the encoder delay and
+      * set the first timestamp */
+-    if ((!os->lastpts || os->lastpts == AV_NOPTS_VALUE) && !(os->flags & OGG_FLAG_EOS) && (int64_t)os->granule>=0) {
++    /* Once per page. Resetting on each packet loses the previous
++     * block size at a long-to-short transition. */
++    if (!os->pstart && (!os->lastpts || os->lastpts == AV_NOPTS_VALUE) &&
++        !(os->flags & OGG_FLAG_EOS) && (int64_t)os->granule>=0) {
+         int seg, d;
+         uint8_t *last_pkt  = os->buf + os->pstart;
+@@ -489,5 +494,11 @@
+         }
+         os->pduration = duration;
++        /* With only one audio page, the first window primes the decoder.
++         * The first emitted sample begins one measured packet later. */
++        if ((os->flags & OGG_FLAG_EOS) && !os->pstart && !os->lastpts &&
++            os->page_pos == ffformatcontext(s)->data_offset && duration > 0 &&
++            s->streams[idx]->start_time == AV_NOPTS_VALUE)
++            s->streams[idx]->start_time = duration;
+     }
+
+     /* final packet handling
